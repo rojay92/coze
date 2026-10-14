@@ -43,12 +43,35 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
     }
 
     client = get_supabase_client()
+    table = client.table("report_records")
+    response = None
     try:
-        response = client.table("report_records").upsert(row, on_conflict="report_id").execute()
+        # 优先使用 ON CONFLICT 原子 upsert（要求 report_id 存在唯一约束）
+        response = table.upsert(row, on_conflict="report_id").execute()
     except APIError as e:
-        raise Exception(f"报告数据入库失败: {e.message}")
+        message = (e.message or "").lower()
+        if "no unique or exclusion constraint" not in message and "on conflict" not in message:
+            raise Exception(f"报告数据入库失败: {e.message}")
+        # 线上表缺少 report_id 唯一约束导致 ON CONFLICT 不可用，回退为「先查-增-改」，
+        # 该方式不依赖唯一约束，保证无约束的库上也能正常入库。
+        try:
+            existing = (
+                table.select("id")
+                .eq("report_id", state.report_id)
+                .limit(1)
+                .execute()
+            )
+            rows = existing.data if hasattr(existing, "data") else []
+            if rows and isinstance(rows, list) and rows:
+                upd = table.update(row).eq("report_id", state.report_id).execute()
+                response = upd
+            else:
+                ins = table.insert(row).execute()
+                response = ins
+        except APIError as fe:
+            raise Exception(f"报告数据入库失败: {fe.message}")
 
-    inserted = getattr(response, "data", None)
+    inserted = getattr(response, "data", None) if response is not None else None
     db_id = None
     if isinstance(inserted, list) and inserted and isinstance(inserted[0], dict):
         db_id = inserted[0].get("id")
