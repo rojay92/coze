@@ -5,11 +5,10 @@
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| report_parse | `nodes/report_parse_node.py` | agent | 解析检测报告全文文本（无文本层/图片型报告走多模态OCR兜底） | - | `config/report_parse_llm_cfg.json` |
+| classify_doc | `nodes/classify_doc_node.py` | agent | 文档类型自动识别（入口节点）：读取上传文件内容自动判定属于检测报告/委托单/原始记录并提取全文文本；支持未指定类型的 files 列表批量识别 或 report/commission/original_record 槽位 | 识别结果归入报告/委托单/原始记录三条解析链路 | `config/classify_doc_llm_cfg.json` |
 | knowledge_store | `nodes/knowledge_store_node.py` | task | 报告文本存入知识库（向量化），返回知识库文档ID | - | - |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 抽取报告审核所需结构化数据并生成报告业务ID(report_id) | - | `config/structured_extract_llm_cfg.json` |
 | db_store | `nodes/db_store_node.py` | task | 报告结构化审核数据按 report_id 写入数据库 report_records 表 | - | - |
-| doc_parse | `nodes/doc_parse_node.py` | task | 解析委托单、原始记录并检查上传情况，输出文本与文件URL | - | - |
 | aux_knowledge_store | `nodes/aux_knowledge_store_node.py` | task | 委托单、原始记录文本存入知识库，返回各自文档ID | - | - |
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据（与报告按 report_id 关联） | - | `config/aux_structured_extract_llm_cfg.json` |
 | aux_db_store | `nodes/aux_db_store_node.py` | task | 委托单/原始记录结构化数据按 report_id 分别写入 commission_records、original_record_records 表 | - | - |
@@ -33,9 +32,10 @@
 | - | - | - | - |
 
 ### 技能使用
+- classify_doc 文档类型自动识别节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`，用于判定上传文件属于检测报告/委托单/原始记录并提取文本
 - format_audit 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - 其余 7 个审核维度（keyinfo/commission_crosscheck/record_crosscheck/instrument/standard/coding/qualification）为代码化节点（task 类型），基于 reference_data（LIMS/结构化数据库）与抽取的结构化字段做确定性比对，不使用大模型
-- 报告/委托单/原始记录解析使用 `utils.file.file.FileOps.extract_text` 文档解析能力
+- 报告/委托单/原始记录文本提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；图片型文件走多模态大模型识别/OCR
 - knowledge_store / aux_knowledge_store 使用知识库技能（KnowledgeClient），将报告、委托单、原始记录文本导入 `coze_doc_knowledge` 数据集
 - db_store / aux_db_store 使用数据库技能（Supabase SDK），分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`（load_json/norm/parse_date/validate_code/build_result 等）

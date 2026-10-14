@@ -8,8 +8,7 @@ from graphs.state import (
     GraphOutput,
     ShouldRunRecordInput,
 )
-from graphs.nodes.report_parse_node import report_parse_node
-from graphs.nodes.doc_parse_node import doc_parse_node
+from graphs.nodes.classify_doc_node import classify_doc_node
 from graphs.nodes.knowledge_store_node import knowledge_store_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.db_store_node import db_store_node
@@ -41,9 +40,8 @@ def should_run_record(state: ShouldRunRecordInput) -> str:
 # 创建状态图（指定图的入参 input_schema 与出参 output_schema）
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# 0. 资料准备节点
-builder.add_node("report_parse", report_parse_node, metadata={"type": "agent", "llm_cfg": "config/report_parse_llm_cfg.json"})
-builder.add_node("doc_parse", doc_parse_node)
+# 0. 文档类型自动识别（入口：判定上传文件属于检测报告/委托单/原始记录，并提取文本）
+builder.add_node("classify_doc", classify_doc_node, metadata={"type": "agent", "llm_cfg": "config/classify_doc_llm_cfg.json"})
 
 # 0.5 报告入库链路（并行：存知识库 + 抽取结构化数据）
 builder.add_node("knowledge_store", knowledge_store_node, metadata={"type": "task"})
@@ -71,19 +69,16 @@ builder.add_node("qualification_audit", qualification_audit_node, metadata={"typ
 builder.add_node("summary_audit", summary_audit_node)
 
 # 设置入口
-builder.set_entry_point("report_parse")
+builder.set_entry_point("classify_doc")
 
-# 0 -> 报告解析后并行进入入库链路（存知识库 + 抽取结构化）
-builder.add_edge("report_parse", "knowledge_store")
-builder.add_edge("report_parse", "structured_extract")
+# 文档识别后并行进入报告入库链路（存知识库 + 抽取结构化）
+builder.add_edge("classify_doc", "knowledge_store")
+builder.add_edge("classify_doc", "structured_extract")
 builder.add_edge("structured_extract", "db_store")
 
-# 入库链路完成（知识库存入 + 数据库入库均完成后）再进入委托资料解析
-builder.add_edge(["knowledge_store", "db_store"], "doc_parse")
-
-# 委托资料解析完成后，并行进入委托单/原始记录入库链路
-builder.add_edge("doc_parse", "aux_knowledge_store")
-builder.add_edge("doc_parse", "aux_structured_extract")
+# 报告入库链路完成（知识库存入 + 数据库入库均完成后）再进入委托单/原始记录入库链路
+builder.add_edge(["knowledge_store", "db_store"], "aux_knowledge_store")
+builder.add_edge(["knowledge_store", "db_store"], "aux_structured_extract")
 builder.add_edge(["aux_knowledge_store", "aux_structured_extract"], "aux_db_store")
 
 # 委托单/原始记录入库完成后，进入七个始终执行的并行审核维度

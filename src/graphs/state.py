@@ -12,6 +12,7 @@ class GlobalState(BaseModel):
     original_record_text: str = Field(default="", description="原始记录解析出的全文文本")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据(用于封面一致性比对)")
     reference_data: str = Field(default="", description="参考数据：标准规范、人员、仪器设备、资质范围、编码规则等")
+    doc_classify: dict = Field(default={}, description="上传文档的类型自动识别结果(判定文件属于报告/委托单/原始记录)")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     report_no: str = Field(default="", description="报告编号")
@@ -45,10 +46,11 @@ class GlobalState(BaseModel):
 
 class GraphInput(BaseModel):
     """工作流输入"""
-    report: File = Field(..., description="待审核的检测报告文件(PDF/DOCX等)")
+    report: Optional[File] = Field(default=None, description="待审核的检测报告文件(兼容指定类型上传)")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据，用于封面一致性审核")
-    commission: Optional[File] = Field(default=None, description="委托单文件(可选)")
-    original_record: Optional[File] = Field(default=None, description="原始记录文件(可选)")
+    commission: Optional[File] = Field(default=None, description="委托单文件(兼容指定类型上传)")
+    original_record: Optional[File] = Field(default=None, description="原始记录文件(兼容指定类型上传)")
+    files: Optional[List[File]] = Field(default=None, description="待识别的上传文件列表(不指定类型，工作流自动判定每个文件为报告/委托单/原始记录)")
     reference_data: str = Field(default="", description="参考数据JSON/文本：标准规范及状态、仪器设备及检定有效期、人员及证书职称、机构资质范围、编码规则")
 
 
@@ -67,6 +69,8 @@ class GraphOutput(BaseModel):
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
     commission_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
     record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
+    # ---- 文档类型识别 ----
+    doc_classify: dict = Field(default={}, description="上传文档类型自动识别结果：每份文件判定为报告/委托单/原始记录")
     # ---- 审核结果 ----
     upload_check: dict = Field(..., description="委托单/原始记录等补充资料上传检查结果")
     format_result: dict = Field(..., description="格式规范与完整性审核结果")
@@ -81,6 +85,26 @@ class GraphOutput(BaseModel):
 
 
 # ---------------- 节点独立出入参定义 ----------------
+
+class ClassifyDocInput(BaseModel):
+    """文档类型自动识别节点输入"""
+    report: Optional[File] = Field(default=None, description="已指定为检测报告的文件")
+    commission: Optional[File] = Field(default=None, description="已指定为委托单的文件")
+    original_record: Optional[File] = Field(default=None, description="已指定为原始记录的文件")
+    files: Optional[List[File]] = Field(default=None, description="未指定类型的文件列表，需自动判定归属")
+
+
+class ClassifyDocOutput(BaseModel):
+    """文档类型自动识别节点输出"""
+    doc_classify: dict = Field(..., description="识别结果：每份文件的类型判定(检测报告/委托单/原始记录)及来源槽位")
+    report_text: str = Field(default="", description="识别为检测报告的文件全文文本")
+    commission_text: str = Field(default="", description="识别为委托单的文件全文文本")
+    original_record_text: str = Field(default="", description="识别为原始记录的文件全文文本")
+    report_url: str = Field(default="", description="识别为检测报告的文件URL")
+    commission_url: str = Field(default="", description="识别为委托单的文件URL")
+    original_record_url: str = Field(default="", description="识别为原始记录的文件URL")
+    upload_check: dict = Field(default={}, description="资料上传检查(含类型识别情况)")
+
 
 class ReportParseInput(BaseModel):
     """报告解析节点输入"""
