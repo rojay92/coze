@@ -113,6 +113,9 @@ class ExtractInputsOutput(BaseModel):
     entrust_url: str = Field(default="", description="委托单文件地址")
     original_record_urls: list = Field(default=[], description="各原始记录文件地址列表")
     original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
+    report_library: list = Field(default=[], description="报告存入知识库的文档ID列表")
+    entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
+    original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
     upload_check: dict = Field(default={}, description="报告/委托单/原始记录上传情况")
 
 
@@ -153,17 +156,25 @@ class StructuredExtractOutput(BaseModel):
 
 
 class DbStoreInput(BaseModel):
-    """报告数据库入库节点输入"""
+    """审核数据统一数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
     report_no: str = Field(..., description="报告编号")
     report_url: str = Field(default="", description="报告文件地址")
-    structured_data: dict = Field(..., description="审核所需结构化数据")
+    structured_data: dict = Field(default={}, description="审核所需结构化数据")
     report_library: list = Field(default=[], description="报告知识库文档ID列表")
+    entrust_url: str = Field(default="", description="委托单文件地址")
+    original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
+    entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
+    entrust_library: list = Field(default=[], description="委托单知识库文档ID列表")
+    original_records_library: list = Field(default=[], description="原始记录知识库文档ID列表")
 
 
 class DbStoreOutput(BaseModel):
-    """报告数据库入库节点输出"""
-    db_store_result: dict = Field(..., description="结构化数据存入数据库的结果（含数据库记录ID）")
+    """审核数据统一数据库入库节点输出"""
+    db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果（含数据库记录ID）")
+    entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
+    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
 
 
 class AuxKnowledgeStoreInput(BaseModel):

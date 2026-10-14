@@ -1,4 +1,4 @@
-"""输入文本提取节点：按类型化输入(报告/委托单/原始记录数组)对每份文件做健壮文本提取"""
+"""输入文本提取节点：按类型化输入(报告/委托单/原始记录数组)对每份文件做健壮文本提取，并统一存入知识库"""
 import os
 import json
 import logging
@@ -8,6 +8,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from langchain_core.messages import SystemMessage, HumanMessage
 from coze_coding_dev_sdk import LLMClient
+from coze_coding_dev_sdk import KnowledgeClient, Config, KnowledgeDocument, DataSourceType, ChunkConfig
 from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.state import ExtractInputsInput, ExtractInputsOutput
@@ -110,6 +111,26 @@ def _ocr_images(ctx: Context, image_urls: List[str]) -> str:
     return "\n".join(parts).strip()
 
 
+def _store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
+    """将单份文本存入知识库（向量化存储），返回文档ID列表；空文本跳过"""
+    doc_ids: List[str] = []
+    if not text or not str(text).strip():
+        logger.info(f"{title}文本为空，跳过知识库存入")
+        return doc_ids
+    client = KnowledgeClient(config=Config(), ctx=ctx)
+    doc = KnowledgeDocument(source=DataSourceType.TEXT, raw_data=str(text).strip())
+    chunk_config = ChunkConfig(separator="\n", max_tokens=2000, remove_extra_spaces=False)
+    response = client.add_documents(documents=[doc], table_name="coze_doc_knowledge", chunk_config=chunk_config)
+    if response is None or getattr(response, "code", None) not in (0, None):
+        msg = getattr(response, "msg", "未知错误")
+        raise Exception(f"{title}存入知识库失败: {msg}")
+    raw_ids = getattr(response, "doc_ids", None)
+    if isinstance(raw_ids, list):
+        doc_ids = [str(i) for i in raw_ids if i]
+    logger.info(f"{title}已存入知识库，文档ID: {doc_ids}")
+    return doc_ids
+
+
 def _extract_file_text(ctx: Context, file_obj: File) -> str:
     """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别"""
     if file_obj is None:
@@ -180,6 +201,19 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
     ]
     upload_check = {"passed": bool(report_text.strip()), "items": items}
 
+    # 统一存入知识库（报告/委托单/原始记录分别存入）
+    report_library = []
+    if report_text.strip():
+        report_library = _store_knowledge_doc(ctx, report_text, "报告")
+    entrust_library = []
+    if entrust_text.strip():
+        entrust_library = _store_knowledge_doc(ctx, entrust_text, "委托单")
+    record_library: List[str] = []
+    for idx, rt in enumerate(record_texts, start=1):
+        if rt.strip():
+            record_library.extend(_store_knowledge_doc(ctx, rt, f"原始记录{idx}"))
+    record_library = list(dict.fromkeys(record_library))
+
     return ExtractInputsOutput(
         report_text=report_text,
         entrust_text=entrust_text,
@@ -189,5 +223,8 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
         entrust_url=entrust_url,
         original_record_urls=record_urls,
         original_record_url=original_record_url,
+        report_library=report_library,
+        entrust_library=entrust_library,
+        original_records_library=record_library,
         upload_check=upload_check,
     )

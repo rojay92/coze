@@ -1,17 +1,14 @@
 ## 项目概述
 - **名称**: 检测报告智能审核工作流
-- **功能**: 输入检测报告、委托单（可空）、原始记录（可空/多份），三类资料分别存入知识库并抽取结构化数据到数据库；三份资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
+- **功能**: 输入检测报告、委托单（可空）、原始记录（可空/多份），三类资料统一存入知识库并抽取结构化数据到数据库；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
 
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| extract_inputs | `nodes/input_extract_node.py` | task | 入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），输出 report_text/entrust_text/original_record_texts | - | - |
-| knowledge_store | `nodes/knowledge_store_node.py` | task | 报告文本存入知识库 `report_library`，返回文档ID；空文本优雅降级不中断 | - | - |
+| extract_inputs | `nodes/input_extract_node.py` | task | 入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 抽取报告结构化数据并生成 report_id | - | `config/structured_extract_llm_cfg.json` |
-| db_store | `nodes/db_store_node.py` | task | 报告结构化数据按 report_id 写入 `report_records` 表 | - | - |
-| aux_knowledge_store | `nodes/aux_knowledge_store_node.py` | task | 委托单、多份原始记录文本存入知识库，输出 `entrust_library`、`original_records_library` | - | - |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据 | - | `config/aux_structured_extract_llm_cfg.json` |
-| aux_db_store | `nodes/aux_db_store_node.py` | task | 委托单/原始记录结构化数据按 report_id 写入 `commission_records`、`original_record_records` 表 | - | - |
+| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据（以 report_id 关联） | - | `config/aux_structured_extract_llm_cfg.json` |
+| db_store | `nodes/db_store_node.py` | task | 统一入库：报告/委托单/原始记录结构化数据按 report_id 分别写入 `report_records`、`commission_records`、`original_record_records` 表 | - | - |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 封面内容审核（关键字段提取齐全性） | - | `config/cover_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | 文档格式审核（封面一致性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 错别字与语言逻辑审核 | - | `config/typo_logic_audit_llm_cfg.json` |
@@ -29,9 +26,9 @@
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
 ### 主图 DAG 结构（graph.py）
-extract_inputs → [knowledge_store, structured_extract] → db_store → 三份资料入库收敛后 →
-下一阶段：知识库/结构化/入库（aux_*）完成后 → 12 个审核节点（cover/format/typo_logic/keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/coding/qualification）并行执行 → summary_audit → END
-- 入口仅 `extract_inputs`；三类资料（report_library / entrust_library/original_records_library、DB三表）全部处理完成后才进入审核阶段（agent 类：structured_extract、aux_structured_extract、cover、format、typo_logic）
+extract_inputs(文本提取+知识库存入) → structured_extract(报告结构化抽取) → aux_structured_extract(委托/原始结构化抽取) → db_store(统一数据库入库) →
+12 个审核节点（cover/format/typo_logic/keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/coding/qualification）并行执行 → summary_audit → END
+- 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，数据库入库在 db_store 完成后三类资料才全部就绪，之后才进入审核阶段（agent 类：structured_extract、aux_structured_extract、cover、format、typo_logic）
 
 ### 子图清单
 | 子图名 | 文件位置 | 功能描述 | 被调用节点 |
@@ -40,9 +37,9 @@ extract_inputs → [knowledge_store, structured_extract] → db_store → 三份
 
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
+- extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 report_library/entrust_library/original_records_library
 - cover_audit / format_audit / typo_logic_audit / structured_extract / aux_structured_extract 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - 其余审核维度（keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/coding/qualification）为代码化节点（task），基于 reference_data 与结构化字段做确定性比对
 - 文本/图片提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；多模态OCR与图片识别用大语言模型视觉能力
-- knowledge_store / aux_knowledge_store 使用知识库技能（KnowledgeClient），报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集
-- db_store / aux_db_store 使用数据库技能（Supabase SDK），分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
+- db_store 使用数据库技能（Supabase SDK），将报告/委托单/原始记录结构化数据分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`
