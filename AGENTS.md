@@ -33,6 +33,7 @@
 
 ### 技能使用
 - classify_doc 文档类型自动识别节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`，用于判定上传文件属于检测报告/委托单/原始记录并提取文本
+  - **图片型/扫描件兜底**：当文档文本层为空且为图片时，classify_doc 自动调用多模态 OCR（复用 `config/report_parse_llm_cfg.json`，即 `_ocr_image`），提取图片全文后再判定类型，保证 `report_text` 非空、可存入知识库
 - format_audit 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - 其余 7 个审核维度（keyinfo/commission_crosscheck/record_crosscheck/instrument/standard/coding/qualification）为代码化节点（task 类型），基于 reference_data（LIMS/结构化数据库）与抽取的结构化字段做确定性比对，不使用大模型
 - 报告/委托单/原始记录文本提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；图片型文件走多模态大模型识别/OCR

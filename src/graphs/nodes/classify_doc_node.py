@@ -26,6 +26,9 @@ def _load_cfg(config: RunnableConfig) -> Dict[str, Any]:
         return json.load(fd)
 
 
+OCR_CFG_PATH = "config/report_parse_llm_cfg.json"
+
+
 def _extract_text(file_obj: File) -> str:
     """尝试从文档文本层提取文本（DOCX/文字层PDF/TXT等）"""
     if file_obj is None:
@@ -37,6 +40,34 @@ def _extract_text(file_obj: File) -> str:
     except Exception as e:  # noqa: BLE001
         logger.warning(f"文档文本层提取异常: {e}")
     return ""
+
+
+def _is_image_url(url: str) -> bool:
+    if not url:
+        return False
+    lowered = url.lower()
+    return lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))
+
+
+def _ocr_image(ctx: Context, image_url: str) -> str:
+    """使用多模态大模型对图片型/无文字层文件进行OCR，提取全文文字"""
+    cfg_file = os.path.join(os.getenv("COZE_WORKSPACE_PATH", ""), OCR_CFG_PATH)
+    with open(cfg_file, "r", encoding="utf-8") as fd:
+        _cfg = json.load(fd)
+    llm_config = dict(_cfg.get("config", {}))
+    model = llm_config.pop("model", "doubao-seed-2-0-pro-260215")
+    sp = _cfg.get("sp", "")
+    up = _cfg.get("up", "")
+    messages = [
+        SystemMessage(content=sp),
+        HumanMessage(content=[
+            {"type": "text", "text": up},
+            {"type": "image_url", "image_url": {"url": image_url}},
+        ]),
+    ]
+    client = LLMClient(ctx=ctx)
+    response = client.invoke(messages=messages, model=model, **llm_config)
+    return get_text_content(response.content).strip()
 
 
 def _classify_one(ctx: Context, config: RunnableConfig, text: str, file_obj: File) -> Dict[str, Any]:
@@ -55,7 +86,7 @@ def _classify_one(ctx: Context, config: RunnableConfig, text: str, file_obj: Fil
 
     user_prompt = up.replace("{{doc_text}}", text if text else "（文件为图片或无文本层，请直接根据图片内容识别）")
     parts: List[Dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-    if category == "image" or file_obj.url.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")):
+    if category == "image" or _is_image_url(file_obj.url):
         parts.append({"type": "image_url", "image_url": {"url": file_obj.url}})
 
     messages = [
@@ -137,6 +168,17 @@ def classify_doc_node(state: ClassifyDocInput, config: RunnableConfig, runtime: 
         file_obj: File = c["file"]
         hint = c["hint"]
         text = _extract_text(file_obj)
+        # 当文档文本层为空且为图片/无文字层时，补充多模态OCR提取全文，保证后续知识库入库与审核有可用的报告文本
+        if not text and file_obj is not None:
+            try:
+                category, _ext = infer_file_category(file_obj.url)
+            except Exception:  # noqa: BLE001
+                category = "default"
+            if category == "image" or _is_image_url(file_obj.url):
+                logger.info("文档无文字层且为图片，启用多模态OCR提取全文")
+                ocr_text = _ocr_image(ctx, file_obj.url)
+                if ocr_text:
+                    text = ocr_text
         try:
             result = _classify_one(ctx, config, text, file_obj)
         except Exception as e:  # noqa: BLE001
