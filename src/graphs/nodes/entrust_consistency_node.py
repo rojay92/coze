@@ -35,47 +35,23 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     _compare_field(checks, issues, suggestions, "检测机构",
                    first_str(sd.get("检测机构")), first_str(esd.get("检测机构")))
 
-    # 参建单位一致性
-    report_units = norm_items(sd.get("参建单位"))
-    entrust_units = norm_items(esd.get("参建单位"))
-    if report_units and entrust_units:
-        missing = [u for u in report_units if not any(u in x or x in u for x in entrust_units)]
-        if missing:
-            issues.append(f"报告中参建单位 {missing} 未在委托单中出现")
-            suggestions.append("核实报告与委托单的参建单位信息一致性")
-            checks.append({"比对项": "参建单位", "报告": "、".join(report_units), "委托单": "、".join(entrust_units),
-                           "status": "不一致", "detail": f"报告多出/缺失 {missing}"})
-        else:
-            checks.append({"比对项": "参建单位", "报告": "、".join(report_units), "委托单": "、".join(entrust_units),
-                           "status": "一致", "detail": "参建单位一致"})
+    # 参建单位一致性（双向比对）
+    _compare_list_field(
+        checks, issues, suggestions, "参建单位",
+        norm_items(sd.get("参建单位")), norm_items(esd.get("参建单位"))
+    )
 
-    # 检测项目一致性
-    report_items = norm_items(sd.get("检测项目"))
-    entrust_items = norm_items(esd.get("检测项目"))
-    if report_items and entrust_items:
-        missing = [u for u in report_items if not any(u in x or x in u for x in entrust_items)]
-        if missing:
-            issues.append(f"报告检测项目 {missing} 未在委托单中体现")
-            suggestions.append("核实报告检测项目与委托检测项目的一致性")
-            checks.append({"比对项": "检测项目", "报告": "、".join(report_items), "委托单": "、".join(entrust_items),
-                           "status": "不一致", "detail": f"报告检测项目 {missing} 不在委托单中"})
-        else:
-            checks.append({"比对项": "检测项目", "报告": "、".join(report_items), "委托单": "、".join(entrust_items),
-                           "status": "一致", "detail": "检测项目一致"})
+    # 检测项目一致性（双向比对）
+    _compare_list_field(
+        checks, issues, suggestions, "检测项目",
+        norm_items(sd.get("检测项目")), norm_items(esd.get("检测项目"))
+    )
 
-    # 检测依据一致性
-    report_basis = norm_items(sd.get("检测依据"))
-    entrust_basis = norm_items(esd.get("检测依据"))
-    if report_basis and entrust_basis:
-        missing = [u for u in report_basis if not any(u in x or x in u for x in entrust_basis)]
-        if missing:
-            issues.append(f"报告检测依据 {missing} 未在委托单中体现")
-            suggestions.append("核实报告与委托单检测依据的一致性")
-            checks.append({"比对项": "检测依据", "报告": "、".join(report_basis), "委托单": "、".join(entrust_basis),
-                           "status": "不一致", "detail": f"报告检测依据 {missing} 不在委托单中"})
-        else:
-            checks.append({"比对项": "检测依据", "报告": "、".join(report_basis), "委托单": "、".join(entrust_basis),
-                           "status": "一致", "detail": "检测依据一致"})
+    # 检测依据一致性（双向比对）
+    _compare_list_field(
+        checks, issues, suggestions, "检测依据",
+        norm_items(sd.get("检测依据")), norm_items(esd.get("检测依据"))
+    )
 
     # 委托编号一致性
     report_commission_no = first_str(sd.get("委托编号"))
@@ -104,3 +80,38 @@ def _compare_field(checks, issues, suggestions, name, report_val, entrust_val):
         checks.append({"比对项": name, "报告": report_val, "委托单": "未解析", "status": "待确认", "detail": "委托单未能解析该字段"})
     elif not report_val and entrust_val:
         checks.append({"比对项": name, "报告": "未解析", "委托单": entrust_val, "status": "待确认", "detail": "报告未能解析该字段"})
+
+
+def _compare_list_field(checks, issues, suggestions, name, report_items, entrust_items):
+    """列表字段双向一致性比对：检查双方互相缺失的项"""
+    report_items = report_items or []
+    entrust_items = entrust_items or []
+    if not report_items and not entrust_items:
+        return
+
+    report_only = [r for r in report_items if not any(r in e or e in r for e in entrust_items)]
+    entrust_only = [e for e in entrust_items if not any(e in r or r in e for r in report_items)]
+
+    if report_only or entrust_only:
+        detail_parts: list = []
+        if report_only:
+            detail_parts.append(f"报告中存在委托单未包含的{name}：{report_only}")
+        if entrust_only:
+            detail_parts.append(f"委托单中存在报告未包含的{name}：{entrust_only}")
+        issues.append(f"{name}不一致：{'；'.join(detail_parts)}")
+        suggestions.append(f"核实报告与委托单{name}的一致性")
+        checks.append({
+            "比对项": name,
+            "报告": "、".join(report_items) if report_items else "未解析",
+            "委托单": "、".join(entrust_items) if entrust_items else "未解析",
+            "status": "不一致",
+            "detail": "；".join(detail_parts),
+        })
+    else:
+        checks.append({
+            "比对项": name,
+            "报告": "、".join(report_items) if report_items else "未解析",
+            "委托单": "、".join(entrust_items) if entrust_items else "未解析",
+            "status": "一致",
+            "detail": f"{name}一致",
+        })

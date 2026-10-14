@@ -24,7 +24,8 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
 
     # 未携带原始记录时直接跳过（交由文件完整性审核反馈缺失）
-    if not state.original_record_text or not state.original_record_text.strip():
+    osd_empty = not osd or len(osd) == 0
+    if (not state.original_record_text or not state.original_record_text.strip()) and osd_empty:
         return RecordCrosscheckOutput(record_result=build_result(True, [], [], checks=[], skipped=True, reason="未携带原始记录，已跳过原始记录一致性审核"))
 
     issues: list = []

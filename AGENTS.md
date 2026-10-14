@@ -7,15 +7,15 @@
 |-------|---------|------|---------|---------|---------|
 | extract_inputs | `nodes/input_extract_node.py` | task | 入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 抽取报告结构化数据并生成 report_id | - | `config/structured_extract_llm_cfg.json` |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据（以 report_id 关联） | - | `config/aux_structured_extract_llm_cfg.json` |
+| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据（以 report_id 关联）；委托单与原始记录文本均为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
 | db_store | `nodes/db_store_node.py` | task | 统一入库：报告/委托单/原始记录结构化数据按 report_id 分别写入 `report_records`、`commission_records`、`original_record_records` 表 | - | - |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 封面内容审核（关键字段提取齐全性） | - | `config/cover_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | 文档格式审核（封面一致性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 错别字与语言逻辑审核 | - | `config/typo_logic_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（工程/参建单位/检测依据废止/人员证书职称/仪器/委托编号） | - | - |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
-| entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目比对），无委托单时跳过 | - | - |
-| record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录时跳过 | - | - |
+| entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单或内容为空时跳过 | - | - |
+| record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录且结构化数据为空时跳过 | - | - |
 | date_logic_audit | `nodes/date_logic_audit_node.py` | task | 日期逻辑审核（委托/检测/原始记录/报告出具日期先后逻辑） | - | - |
 | instrument_audit | `nodes/instrument_audit_node.py` | task | 仪器适配与超期审核（检定有效期vs检测日期） | - | - |
 | standard_audit | `nodes/standard_audit_node.py` | task | 标准适配及是否废止审核 | - | - |

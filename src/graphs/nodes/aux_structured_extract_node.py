@@ -21,6 +21,15 @@ def aux_structured_extract_node(
     """
     ctx = runtime.context
 
+    # 委托单和原始记录均无内容时，直接返回空结构化数据，不调用 LLM，避免幻觉数据污染下游
+    entrust_empty = not state.entrust_text or not state.entrust_text.strip()
+    record_empty = not state.original_record_text or not state.original_record_text.strip()
+    if entrust_empty and record_empty:
+        return AuxStructuredExtractOutput(
+            entrust_structured_data={},
+            original_record_structured_data={},
+        )
+
     result = call_review_llm(
         ctx, config,
         up_params={
