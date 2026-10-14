@@ -2,6 +2,7 @@
 import os
 import json
 import logging
+import re
 from typing import Any, Dict, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -48,6 +49,19 @@ def _classify(report) -> Tuple[str, str]:
         return "default", ""
 
 
+def _try_extract_report_no(text: str) -> str:
+    """从报告文本中尽量提取报告编号（BG+日期+序号形式）"""
+    if not text:
+        return ""
+    m = re.search(r"(报告编号|编号)[:：\s]*([A-Za-z0-9\-]+)", text)
+    if m:
+        return m.group(2)
+    m2 = re.search(r"\b(BG\d{6,})\b", text)
+    if m2:
+        return m2.group(1)
+    return ""
+
+
 def report_parse_node(state: ReportParseInput, config: RunnableConfig, runtime: Runtime[Context]) -> ReportParseOutput:
     """
     title: 报告文本解析
@@ -65,8 +79,11 @@ def report_parse_node(state: ReportParseInput, config: RunnableConfig, runtime: 
     except Exception as e:  # noqa: BLE001
         logger.warning(f"报告文本层提取异常: {e}")
 
+    report_url = state.report.url or ""
+    report_no = _try_extract_report_no(text)
+
     if text:
-        return ReportParseOutput(report_text=text)
+        return ReportParseOutput(report_text=text, report_no=report_no, report_url=report_url)
 
     # 第二步：文本为空/失败，判断文件类别
     category, ext = _classify(state.report)
@@ -75,7 +92,7 @@ def report_parse_node(state: ReportParseInput, config: RunnableConfig, runtime: 
         logger.info("报告为图片型(无文字层)，启用多模态OCR识别")
         ocr_text = _ocr_image(ctx, config, state.report.url)
         if ocr_text.strip():
-            return ReportParseOutput(report_text=ocr_text.strip())
+            return ReportParseOutput(report_text=ocr_text.strip(), report_no=_try_extract_report_no(ocr_text), report_url=report_url)
         raise Exception("报告为图片但未能识别出文字，请上传文字清晰的报告图片")
 
     # 第三步：其他无文字层类型（如扫描版PDF）给出明确、可操作的提示

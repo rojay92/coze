@@ -12,6 +12,13 @@ class GlobalState(BaseModel):
     original_record_text: str = Field(default="", description="原始记录解析出的全文文本")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据(用于封面一致性比对)")
     reference_data: str = Field(default="", description="参考数据：标准规范、人员、仪器设备、资质范围、编码规则等")
+    # ---- 报告入库（知识库 + 数据库） ----
+    report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
+    report_no: str = Field(default="", description="报告编号")
+    report_url: str = Field(default="", description="报告文件地址")
+    structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
+    knowledge_doc_ids: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
+    db_store_result: dict = Field(default={}, description="结构化数据存入数据库的结果")
     # ---- 资料上传检查 ----
     upload_check: dict = Field(default={}, description="委托单/原始记录等补充资料上传情况")
     # ---- 各维度审核结果 ----
@@ -38,6 +45,13 @@ class GraphInput(BaseModel):
 
 class GraphOutput(BaseModel):
     """工作流输出"""
+    # ---- 报告入库结果 ----
+    report_id: str = Field(..., description="报告业务ID（关联数据库记录）")
+    report_no: str = Field(..., description="报告编号")
+    knowledge_doc_ids: list = Field(..., description="报告存入知识库的文档ID列表")
+    structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
+    db_store_result: dict = Field(..., description="结构化数据存入数据库的结果")
+    # ---- 审核结果 ----
     upload_check: dict = Field(..., description="委托单/原始记录等补充资料上传检查结果")
     format_result: dict = Field(..., description="格式规范与完整性审核结果")
     keyinfo_result: dict = Field(..., description="关键信息一致性审核结果")
@@ -60,6 +74,46 @@ class ReportParseInput(BaseModel):
 class ReportParseOutput(BaseModel):
     """报告解析节点输出"""
     report_text: str = Field(..., description="报告全文文本")
+    report_no: str = Field(default="", description="报告编号")
+    report_url: str = Field(default="", description="报告文件地址")
+
+
+class KnowledgeStoreInput(BaseModel):
+    """知识库存入节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    report_no: str = Field(default="", description="报告编号")
+
+
+class KnowledgeStoreOutput(BaseModel):
+    """知识库存入节点输出"""
+    knowledge_doc_ids: list = Field(..., description="报告存入知识库后返回的文档ID列表")
+
+
+class StructuredExtractInput(BaseModel):
+    """审核结构化数据抽取节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
+
+
+class StructuredExtractOutput(BaseModel):
+    """审核结构化数据抽取节点输出"""
+    report_id: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
+    report_no: str = Field(..., description="报告编号")
+    structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
+
+
+class DbStoreInput(BaseModel):
+    """数据库入库节点输入"""
+    report_id: str = Field(..., description="报告业务ID（关联键）")
+    report_no: str = Field(..., description="报告编号")
+    report_url: str = Field(default="", description="报告文件地址")
+    structured_data: dict = Field(..., description="审核所需结构化数据")
+    knowledge_doc_ids: list = Field(default=[], description="知识库文档ID列表")
+
+
+class DbStoreOutput(BaseModel):
+    """数据库入库节点输出"""
+    db_store_result: dict = Field(..., description="结构化数据存入数据库的结果（含数据库记录ID）")
 
 
 class DocParseInput(BaseModel):

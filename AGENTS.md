@@ -6,6 +6,9 @@
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
 | report_parse | `nodes/report_parse_node.py` | agent | 解析检测报告全文文本（无文本层/图片型报告走多模态OCR兜底） | - | `config/report_parse_llm_cfg.json` |
+| knowledge_store | `nodes/knowledge_store_node.py` | task | 报告文本存入知识库（向量化），返回知识库文档ID | - | - |
+| structured_extract | `nodes/structured_extract_node.py` | agent | 抽取审核所需结构化数据并生成报告业务ID(report_id) | - | `config/structured_extract_llm_cfg.json` |
+| db_store | `nodes/db_store_node.py` | task | 结构化审核数据按 report_id 写入数据库 report_records 表 | - | - |
 | doc_parse | `nodes/doc_parse_node.py` | task | 解析委托单、原始记录并检查上传情况 | - | - |
 | format_audit | `nodes/format_audit_node.py` | agent | 格式规范与完整性审核（封面一致性/页眉页脚/页码/章节/错别字/格式） | - | `config/format_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | agent | 关键信息一致性审核（工程/参建单位/检测依据/证书编号/职称） | - | `config/keyinfo_audit_llm_cfg.json` |
@@ -29,3 +32,5 @@
 ### 技能使用
 - LLM 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - 报告/委托单/原始记录解析使用 `utils.file.file.FileOps.extract_text` 文档解析能力
+- knowledge_store 使用知识库技能（KnowledgeClient），将报告文本导入 `coze_doc_knowledge` 数据集
+- db_store 使用数据库技能（Supabase SDK），写入 `report_records` 表（`src/storage/database/shared/model.py` 定义）

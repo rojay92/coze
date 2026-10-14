@@ -10,6 +10,9 @@ from graphs.state import (
 )
 from graphs.nodes.report_parse_node import report_parse_node
 from graphs.nodes.doc_parse_node import doc_parse_node
+from graphs.nodes.knowledge_store_node import knowledge_store_node
+from graphs.nodes.structured_extract_node import structured_extract_node
+from graphs.nodes.db_store_node import db_store_node
 from graphs.nodes.format_audit_node import format_audit_node
 from graphs.nodes.keyinfo_audit_node import keyinfo_audit_node
 from graphs.nodes.commission_crosscheck_node import commission_crosscheck_node
@@ -39,6 +42,11 @@ builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOu
 builder.add_node("report_parse", report_parse_node, metadata={"type": "agent", "llm_cfg": "config/report_parse_llm_cfg.json"})
 builder.add_node("doc_parse", doc_parse_node)
 
+# 0.5 报告入库链路（并行：存知识库 + 抽取结构化数据）
+builder.add_node("knowledge_store", knowledge_store_node, metadata={"type": "task"})
+builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})
+builder.add_node("db_store", db_store_node, metadata={"type": "task"})
+
 # 1. 七个始终执行的并行审核维度 Agent 节点
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "agent", "llm_cfg": "config/keyinfo_audit_llm_cfg.json"})
@@ -57,8 +65,13 @@ builder.add_node("summary_audit", summary_audit_node)
 # 设置入口
 builder.set_entry_point("report_parse")
 
-# 0 -> 资料解析
-builder.add_edge("report_parse", "doc_parse")
+# 0 -> 报告解析后并行进入入库链路（存知识库 + 抽取结构化）
+builder.add_edge("report_parse", "knowledge_store")
+builder.add_edge("report_parse", "structured_extract")
+builder.add_edge("structured_extract", "db_store")
+
+# 入库链路完成（知识库存入 + 数据库入库均完成后）再进入委托资料解析
+builder.add_edge(["knowledge_store", "db_store"], "doc_parse")
 
 # 资料解析完成后，进入七个始终执行的并行审核维度
 builder.add_edge("doc_parse", "format_audit")
