@@ -36,7 +36,7 @@ def should_run_record(state: ShouldRunRecordInput) -> str:
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
 # 0. 资料准备节点
-builder.add_node("report_parse", report_parse_node)
+builder.add_node("report_parse", report_parse_node, metadata={"type": "agent", "llm_cfg": "config/report_parse_llm_cfg.json"})
 builder.add_node("doc_parse", doc_parse_node)
 
 # 1. 七个始终执行的并行审核维度 Agent 节点

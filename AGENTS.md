@@ -5,7 +5,7 @@
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| report_parse | `nodes/report_parse_node.py` | task | 解析检测报告全文文本 | - | - |
+| report_parse | `nodes/report_parse_node.py` | agent | 解析检测报告全文文本（无文本层/图片型报告走多模态OCR兜底） | - | `config/report_parse_llm_cfg.json` |
 | doc_parse | `nodes/doc_parse_node.py` | task | 解析委托单、原始记录并检查上传情况 | - | - |
 | format_audit | `nodes/format_audit_node.py` | agent | 格式规范与完整性审核（封面一致性/页眉页脚/页码/章节/错别字/格式） | - | `config/format_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | agent | 关键信息一致性审核（工程/参建单位/检测依据/证书编号/职称） | - | `config/keyinfo_audit_llm_cfg.json` |

@@ -130,6 +130,7 @@ class ShouldRunRecordInput(BaseModel):
 class RecordSkipInput(BaseModel):
     """原始记录跳过节点输入"""
     original_record_text: str = Field(default="", description="原始记录文本")
+    upload_check: dict = Field(default={}, description="资料上传检查结果，含原始记录上传状态")
 
 
 class RecordSkipOutput(BaseModel):
