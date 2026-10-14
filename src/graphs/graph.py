@@ -29,6 +29,7 @@ from graphs.nodes.multi_group_node import multi_group_node
 from graphs.nodes.compliance_group_node import compliance_group_node
 from graphs.nodes.qualification_group_node import qualification_group_node
 from graphs.nodes.summary_audit_node import summary_audit_node
+from graphs.nodes.report_webview_node import report_webview_node
 
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
@@ -68,6 +69,9 @@ builder.add_node("qualification_group", qualification_group_node)  # 资质审�
 # ---- 阶段五：汇总 ----
 builder.add_node("summary", summary_audit_node)
 
+# ---- 阶段六：审核结果网页应用展示 ----
+builder.add_node("report_webview", report_webview_node, metadata={"type": "task"})
+
 # ---- 边编排 ----
 builder.set_entry_point("extract_inputs")
 
@@ -102,6 +106,7 @@ builder.add_edge("qualification_audit", "qualification_group")
 
 # 四类审核分组汇聚 → 汇总
 builder.add_edge(["basic_group", "multi_group", "compliance_group", "qualification_group"], "summary")
-builder.add_edge("summary", END)
+builder.add_edge("summary", "report_webview")
+builder.add_edge("report_webview", END)
 
 main_graph = builder.compile()

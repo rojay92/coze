@@ -55,6 +55,7 @@ class GlobalState(BaseModel):
     qualification_group_result: dict = Field(default={}, description="资质审核分组汇总结果")
     # ---- 最终汇总 ----
     final_report: dict = Field(default={}, description="最终汇总审核报告")
+    report_url: str = Field(default="", description="审核结果网页应用的访问URL")
 
 
 class GraphInput(BaseModel):
@@ -97,6 +98,7 @@ class GraphOutput(BaseModel):
     coding_result: dict = Field(..., description="编码合规审核结果")
     qualification_result: dict = Field(..., description="检测项目与参数资质范围审核结果")
     final_report: dict = Field(..., description="最终汇总审核报告")
+    report_url: str = Field(..., description="审核结果网页应用的访问URL")
 
 
 # ---------------- 节点独立出入参定义 ----------------
@@ -471,3 +473,13 @@ class SummaryAuditInput(BaseModel):
 class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
     final_report: dict = Field(..., description="最终汇总审核报告")
+
+
+class ReportWebviewInput(BaseModel):
+    """审核结果网页展示节点输入"""
+    final_report: dict = Field(..., description="最终汇总审核报告")
+
+
+class ReportWebviewOutput(BaseModel):
+    """审核结果网页展示节点输出"""
+    report_url: str = Field(..., description="审核结果网页应用的访问URL")

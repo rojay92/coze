@@ -26,13 +26,14 @@
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组汇聚：汇总仪器/标准/编码三子维度 | - | - |
 | qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组汇聚：汇总项目与参数资质范围子维度 | - | - |
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总四类分组的子维度结果生成 final_report（categories 按四大类组织） | - | - |
+| report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
 ### 主图 DAG 结构（graph.py）
 extract_inputs(文本提取+知识库存入) → structured_extract(报告结构化抽取) → aux_structured_extract(委托/原始结构化抽取) → db_store(统一数据库入库) →
 四类审核并行：[基础信息审核(cover/format/typo_logic/keyinfo → basic_group)]、[多源数据审核(completeness/entrust_consistency/record_crosscheck/date_logic → multi_group)]、[合规性审核(instrument/standard/coding → compliance_group)]、[资质审核(qualification → qualification_group)] →
-basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 → summary_audit → END
+basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - 各分类下子维度节点并行执行，汇聚到对应分组节点；四分组节点再汇聚到 summary
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，数据库入库在 db_store 完成后三类资料才全部就绪，之后才进入审核阶段（agent 类：structured_extract、aux_structured_extract、cover、format、typo_logic）
 
@@ -49,4 +50,5 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 - 其余审核维度（keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/coding/qualification）为代码化节点（task），基于 reference_data 与结构化字段做确定性比对
 - 文本/图片提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；多模态OCR与图片识别用大语言模型视觉能力
 - db_store 使用数据库技能（Supabase SDK），将报告/委托单/原始记录结构化数据分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
+- report_webview 使用对象存储技能（S3SyncStorage），将渲染的 HTML 网页上传并返回签名 URL
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`
