@@ -34,6 +34,8 @@ def doc_parse_node(state: DocParseInput, config: RunnableConfig, runtime: Runtim
 
     commission_text = _safe_extract(state.commission, "委托单")
     original_record_text = _safe_extract(state.original_record, "原始记录")
+    commission_url = getattr(state.commission, "url", "") or ""
+    original_record_url = getattr(state.original_record, "url", "") or ""
 
     issues: list = []
     if state.commission is None:
@@ -57,5 +59,7 @@ def doc_parse_node(state: DocParseInput, config: RunnableConfig, runtime: Runtim
     return DocParseOutput(
         commission_text=commission_text,
         original_record_text=original_record_text,
+        commission_url=commission_url,
+        original_record_url=original_record_url,
         upload_check=upload_check,
     )

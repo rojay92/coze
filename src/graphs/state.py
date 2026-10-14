@@ -19,6 +19,15 @@ class GlobalState(BaseModel):
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     knowledge_doc_ids: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="结构化数据存入数据库的结果")
+    # ---- 委托单/原始记录入库（知识库 + 数据库，以 report_id 关联） ----
+    commission_url: str = Field(default="", description="委托单文件地址")
+    original_record_url: str = Field(default="", description="原始记录文件地址")
+    commission_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    commission_knowledge_doc_ids: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表")
+    original_record_knowledge_doc_ids: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
+    commission_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
+    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
     # ---- 资料上传检查 ----
     upload_check: dict = Field(default={}, description="委托单/原始记录等补充资料上传情况")
     # ---- 各维度审核结果 ----
@@ -51,6 +60,13 @@ class GraphOutput(BaseModel):
     knowledge_doc_ids: list = Field(..., description="报告存入知识库的文档ID列表")
     structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
     db_store_result: dict = Field(..., description="结构化数据存入数据库的结果")
+    # ---- 委托单/原始记录入库结果 ----
+    commission_knowledge_doc_ids: list = Field(default=[], description="委托单存入知识库的文档ID列表")
+    original_record_knowledge_doc_ids: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
+    commission_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    commission_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
+    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
     # ---- 审核结果 ----
     upload_check: dict = Field(..., description="委托单/原始记录等补充资料上传检查结果")
     format_result: dict = Field(..., description="格式规范与完整性审核结果")
@@ -116,6 +132,51 @@ class DbStoreOutput(BaseModel):
     db_store_result: dict = Field(..., description="结构化数据存入数据库的结果（含数据库记录ID）")
 
 
+class AuxKnowledgeStoreInput(BaseModel):
+    """委托单/原始记录知识库存入节点输入"""
+    report_id: str = Field(..., description="报告业务ID（关联键）")
+    commission_text: str = Field(default="", description="委托单全文文本，为空表示未上传")
+    original_record_text: str = Field(default="", description="原始记录全文文本，为空表示未上传")
+    commission_knowledge_doc_ids: list = Field(default=[], description="委托单知识库文档ID（已存则无需重存）")
+    original_record_knowledge_doc_ids: list = Field(default=[], description="原始记录知识库文档ID（已存则无需重存）")
+
+
+class AuxKnowledgeStoreOutput(BaseModel):
+    """委托单/原始记录知识库存入节点输出"""
+    commission_knowledge_doc_ids: list = Field(default=[], description="委托单存入知识库的文档ID列表")
+    original_record_knowledge_doc_ids: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
+
+
+class AuxStructuredExtractInput(BaseModel):
+    """委托单/原始记录结构化数据抽取节点输入"""
+    report_id: str = Field(..., description="报告业务ID（关联键）")
+    commission_text: str = Field(default="", description="委托单全文文本，为空表示未上传")
+    original_record_text: str = Field(default="", description="原始记录全文文本，为空表示未上传")
+
+
+class AuxStructuredExtractOutput(BaseModel):
+    """委托单/原始记录结构化数据抽取节点输出"""
+    commission_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+
+
+class AuxDbStoreInput(BaseModel):
+    """委托单/原始记录数据库入库节点输入"""
+    report_id: str = Field(..., description="报告业务ID（关联键）")
+    commission_url: str = Field(default="", description="委托单文件地址")
+    original_record_url: str = Field(default="", description="原始记录文件地址")
+    commission_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
+    commission_knowledge_doc_ids: list = Field(default=[], description="委托单知识库文档ID列表")
+    original_record_knowledge_doc_ids: list = Field(default=[], description="原始记录知识库文档ID列表")
+
+
+class AuxDbStoreOutput(BaseModel):
+    """委托单/原始记录数据库入库节点输出"""
+    commission_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
+    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
+
+
 class DocParseInput(BaseModel):
     """委托资料解析节点输入"""
     commission: Optional[File] = Field(default=None, description="委托单文件")
@@ -126,6 +187,8 @@ class DocParseOutput(BaseModel):
     """委托资料解析节点输出"""
     commission_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
+    commission_url: str = Field(default="", description="委托单文件地址")
+    original_record_url: str = Field(default="", description="原始记录文件地址")
     upload_check: dict = Field(..., description="资料上传检查结果")
 
 

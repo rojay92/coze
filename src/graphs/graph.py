@@ -13,6 +13,9 @@ from graphs.nodes.doc_parse_node import doc_parse_node
 from graphs.nodes.knowledge_store_node import knowledge_store_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.db_store_node import db_store_node
+from graphs.nodes.aux_knowledge_store_node import aux_knowledge_store_node
+from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
+from graphs.nodes.aux_db_store_node import aux_db_store_node
 from graphs.nodes.format_audit_node import format_audit_node
 from graphs.nodes.keyinfo_audit_node import keyinfo_audit_node
 from graphs.nodes.commission_crosscheck_node import commission_crosscheck_node
@@ -47,6 +50,11 @@ builder.add_node("knowledge_store", knowledge_store_node, metadata={"type": "tas
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})
 builder.add_node("db_store", db_store_node, metadata={"type": "task"})
 
+# 0.6 委托单/原始记录入库链路（并行：存知识库 + 抽取结构化数据 + 数据库入库）
+builder.add_node("aux_knowledge_store", aux_knowledge_store_node, metadata={"type": "task"})
+builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})
+builder.add_node("aux_db_store", aux_db_store_node, metadata={"type": "task"})
+
 # 1. 七个始终执行的并行审核维度 Agent 节点
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "agent", "llm_cfg": "config/keyinfo_audit_llm_cfg.json"})
@@ -73,18 +81,23 @@ builder.add_edge("structured_extract", "db_store")
 # 入库链路完成（知识库存入 + 数据库入库均完成后）再进入委托资料解析
 builder.add_edge(["knowledge_store", "db_store"], "doc_parse")
 
-# 资料解析完成后，进入七个始终执行的并行审核维度
-builder.add_edge("doc_parse", "format_audit")
-builder.add_edge("doc_parse", "keyinfo_audit")
-builder.add_edge("doc_parse", "commission_crosscheck")
-builder.add_edge("doc_parse", "instrument_audit")
-builder.add_edge("doc_parse", "standard_audit")
-builder.add_edge("doc_parse", "coding_audit")
-builder.add_edge("doc_parse", "qualification_audit")
+# 委托资料解析完成后，并行进入委托单/原始记录入库链路
+builder.add_edge("doc_parse", "aux_knowledge_store")
+builder.add_edge("doc_parse", "aux_structured_extract")
+builder.add_edge(["aux_knowledge_store", "aux_structured_extract"], "aux_db_store")
+
+# 委托单/原始记录入库完成后，进入七个始终执行的并行审核维度
+builder.add_edge("aux_db_store", "format_audit")
+builder.add_edge("aux_db_store", "keyinfo_audit")
+builder.add_edge("aux_db_store", "commission_crosscheck")
+builder.add_edge("aux_db_store", "instrument_audit")
+builder.add_edge("aux_db_store", "standard_audit")
+builder.add_edge("aux_db_store", "coding_audit")
+builder.add_edge("aux_db_store", "qualification_audit")
 
 # 原始记录三方比对：条件路由（根据是否携带原始记录）
 builder.add_conditional_edges(
-    source="doc_parse",
+    source="aux_db_store",
     path=should_run_record,
     path_map={
         "是": "record_crosscheck",

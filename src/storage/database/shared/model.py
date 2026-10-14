@@ -101,3 +101,50 @@ class ReportRecord(Base):
         Index("ix_report_records_report_no", "report_no"),
         Index("ix_report_records_created_at", "created_at"),
     )
+
+
+class CommissionRecord(Base):
+    """委托单结构化数据表（以 report_id 关联到所属报告）"""
+    __tablename__ = "commission_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, comment="报告业务ID（关联键，一份委托单归属一个报告）")
+    report_no: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, comment="报告编号")
+    commission_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment="委托单文件地址")
+    commission_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment="委托单解析全文文本")
+    project_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="工程名称")
+    client_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="委托单位")
+    org_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="检测机构")
+    commission_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, comment="委托日期")
+    structured_data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, comment="审核所需委托单结构化数据")
+    knowledge_doc_ids: Mapped[Optional[list]] = mapped_column(JSON, nullable=True, comment="委托单知识库文档ID列表")
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), onupdate=func.now(), nullable=True)
+
+    __table_args__ = (
+        Index("ix_commission_records_report_id", "report_id"),
+        Index("ix_commission_records_created_at", "created_at"),
+    )
+
+
+class OriginalRecordRecord(Base):
+    """原始记录结构化数据表（以 report_id 关联到所属报告）"""
+    __tablename__ = "original_record_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, comment="报告业务ID（关联键，一份原始记录归属一个报告）")
+    report_no: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, comment="报告编号")
+    record_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment="原始记录文件地址")
+    record_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment="原始记录解析全文文本")
+    project_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="工程名称")
+    org_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="检测机构")
+    record_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, comment="检测/记录日期")
+    structured_data: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, comment="审核所需原始记录结构化数据")
+    knowledge_doc_ids: Mapped[Optional[list]] = mapped_column(JSON, nullable=True, comment="原始记录知识库文档ID列表")
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), onupdate=func.now(), nullable=True)
+
+    __table_args__ = (
+        Index("ix_original_record_records_report_id", "report_id"),
+        Index("ix_original_record_records_created_at", "created_at"),
+    )
