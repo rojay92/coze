@@ -9,6 +9,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from langchain_core.messages import SystemMessage, HumanMessage
 from coze_coding_dev_sdk import LLMClient
+from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.state import ClassifyDocInput, ClassifyDocOutput
 from graphs.nodes._llm_helper import get_text_content
@@ -49,6 +50,37 @@ def _is_image_url(url: str) -> bool:
     return lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))
 
 
+def _fetch_doc(ctx: Context, url: str) -> Dict[str, Any]:
+    """使用 URL 内容解析能力从文档（含扫描版PDF/图片型PDF）提取文本与页面图片。
+
+    - 有文字层的 PDF/DOCX 等返回 text 项 → 直接拼接为全文
+    - 纯图片/扫描版 PDF 返回 image 项 → 交由多模态 OCR 逐页识别
+    """
+    if not url:
+        return {"text": "", "images": []}
+    try:
+        client = FetchClient(ctx=ctx)
+        resp = client.fetch(url=url)
+        if resp is None or getattr(resp, "status_code", None) not in (0, None):
+            return {"text": "", "images": []}
+        parts: List[str] = []
+        images: List[str] = []
+        for item in getattr(resp, "content", None) or []:
+            item_type = getattr(item, "type", "") or ""
+            if item_type == "text":
+                txt = getattr(item, "text", None)
+                if txt:
+                    parts.append(txt)
+            elif item_type == "image":
+                img_url = getattr(item, "url", None) or getattr(item, "image", None)
+                if img_url:
+                    images.append(img_url)
+        return {"text": "\n".join(parts).strip(), "images": images}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"URL文档内容解析异常: {e}")
+        return {"text": "", "images": []}
+
+
 def _ocr_image(ctx: Context, image_url: str) -> str:
     """使用多模态大模型对图片型/无文字层文件进行OCR，提取全文文字"""
     cfg_file = os.path.join(os.getenv("COZE_WORKSPACE_PATH", ""), OCR_CFG_PATH)
@@ -68,6 +100,16 @@ def _ocr_image(ctx: Context, image_url: str) -> str:
     client = LLMClient(ctx=ctx)
     response = client.invoke(messages=messages, model=model, **llm_config)
     return get_text_content(response.content).strip()
+
+
+def _ocr_images(ctx: Context, image_urls: List[str]) -> str:
+    """对多张页面图片（扫描版PDF拆出的页面）批量OCR，合并为全文"""
+    parts: List[str] = []
+    for img in image_urls:
+        t = _ocr_image(ctx, img)
+        if t:
+            parts.append(t)
+    return "\n".join(parts).strip()
 
 
 def _classify_one(ctx: Context, config: RunnableConfig, text: str, file_obj: File) -> Dict[str, Any]:
@@ -168,7 +210,9 @@ def classify_doc_node(state: ClassifyDocInput, config: RunnableConfig, runtime: 
         file_obj: File = c["file"]
         hint = c["hint"]
         text = _extract_text(file_obj)
-        # 当文档文本层为空且为图片/无文字层时，补充多模态OCR提取全文，保证后续知识库入库与审核有可用的报告文本
+        # 当文本层为空时，按文件类型补充兜底：
+        # - 图片型（png/jpg等）→ 多模态OCR
+        # - 文档型（扫描版PDF等无文字层）→ URL内容解析提取文本，仍为空则回退多模态OCR
         if not text and file_obj is not None:
             try:
                 category, _ext = infer_file_category(file_obj.url)
@@ -179,6 +223,19 @@ def classify_doc_node(state: ClassifyDocInput, config: RunnableConfig, runtime: 
                 ocr_text = _ocr_image(ctx, file_obj.url)
                 if ocr_text:
                     text = ocr_text
+            elif category == "document":
+                # 文档类：先尝试文本层/URL内容解析；纯图片扫描版PDF拆出的页面再做多模态OCR
+                logger.info("文档无文字层且为文档类型，启用URL内容解析提取全文")
+                fetched = _fetch_doc(ctx, file_obj.url)
+                text = fetched.get("text", "")
+                if not text:
+                    ocr_text = _ocr_images(ctx, fetched.get("images", []))
+                    if ocr_text:
+                        text = ocr_text
+                if not text and _is_image_url(file_obj.url):
+                    ocr_text = _ocr_image(ctx, file_obj.url)
+                    if ocr_text:
+                        text = ocr_text
         try:
             result = _classify_one(ctx, config, text, file_obj)
         except Exception as e:  # noqa: BLE001

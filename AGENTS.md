@@ -33,10 +33,10 @@
 
 ### 技能使用
 - classify_doc 文档类型自动识别节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`，用于判定上传文件属于检测报告/委托单/原始记录并提取文本
-  - **图片型/扫描件兜底**：当文档文本层为空且为图片时，classify_doc 自动调用多模态 OCR（复用 `config/report_parse_llm_cfg.json`，即 `_ocr_image`），提取图片全文后再判定类型，保证 `report_text` 非空、可存入知识库
+  - **文本提取兜底（多级降级）**：`_extract_text`(文本层)→ 若空且为图片则 `_ocr_image`(多模态OCR)；若为文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能，提取文字层/拆出扫描页图片)→ 拆出的页面图片用 `_ocr_images`(多模态OCR)，保证 `report_text` 非空、可存入知识库，避免"报告文本为空"错误
 - format_audit 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - 其余 7 个审核维度（keyinfo/commission_crosscheck/record_crosscheck/instrument/standard/coding/qualification）为代码化节点（task 类型），基于 reference_data（LIMS/结构化数据库）与抽取的结构化字段做确定性比对，不使用大模型
-- 报告/委托单/原始记录文本提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；图片型文件走多模态大模型识别/OCR
+- 报告/委托单/原始记录文本提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；图片型文件走多模态大模型识别/OCR；文档型文件（PDF/DOCX）走 URL 内容解析（FetchClient，fetch-url技能），扫描版 PDF 拆页图片再逐页多模态 OCR
 - knowledge_store / aux_knowledge_store 使用知识库技能（KnowledgeClient），将报告、委托单、原始记录文本导入 `coze_doc_knowledge` 数据集
 - db_store / aux_db_store 使用数据库技能（Supabase SDK），分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`（load_json/norm/parse_date/validate_code/build_result 等）
