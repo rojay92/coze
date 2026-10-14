@@ -1,0 +1,29 @@
+## 项目概述
+- **名称**: 检测报告智能审核工作流
+- **功能**: 对检测报告及委托单、原始记录、检测数据、标准规范、人员等多源信息进行智能比对与关联分析，实现报告格式规范、信息一致性、数据真实性、标准适用性、资质与专项要求的全维度审核。
+
+### 节点清单
+| 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
+|-------|---------|------|---------|---------|---------|
+| report_parse | `nodes/report_parse_node.py` | task | 解析检测报告全文文本 | - | - |
+| doc_parse | `nodes/doc_parse_node.py` | task | 解析委托单、原始记录并检查上传情况 | - | - |
+| format_audit | `nodes/format_audit_node.py` | agent | 格式规范与完整性审核（封面一致性/页眉页脚/页码/章节/错别字/格式） | - | `config/format_audit_llm_cfg.json` |
+| keyinfo_audit | `nodes/keyinfo_audit_node.py` | agent | 关键信息一致性审核（工程/参建单位/检测依据/证书编号/职称） | - | `config/keyinfo_audit_llm_cfg.json` |
+| commission_crosscheck | `nodes/commission_crosscheck_node.py` | agent | 委托单与报告交叉比对审核 | - | `config/commission_crosscheck_llm_cfg.json` |
+| record_crosscheck | `nodes/record_crosscheck_node.py` | agent | 原始记录/报告/委托单三方交叉比对（含日期逻辑） | - | `config/record_crosscheck_llm_cfg.json` |
+| instrument_audit | `nodes/instrument_audit_node.py` | agent | 仪器设备审核（检定有效期/标准适配） | - | `config/instrument_audit_llm_cfg.json` |
+| standard_audit | `nodes/standard_audit_node.py` | agent | 标准规范审核（废止状态/适配） | - | `config/standard_audit_llm_cfg.json` |
+| coding_audit | `nodes/coding_audit_node.py` | agent | 编码规则审核（委托/样品/报告编号合规） | - | `config/coding_audit_llm_cfg.json` |
+| qualification_audit | `nodes/qualification_audit_node.py` | agent | 资质范围超资质(超范围)预审 | - | `config/qualification_audit_llm_cfg.json` |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总各维度审核结果生成最终报告 | - | - |
+
+**类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
+
+### 子图清单
+| 子图名 | 文件位置 | 功能描述 | 被调用节点 |
+|-------|---------|------|---------|
+| - | - | - | - |
+
+### 技能使用
+- LLM 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- 报告/委托单/原始记录解析使用 `utils.file.file.FileOps.extract_text` 文档解析能力

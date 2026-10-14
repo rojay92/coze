@@ -1,0 +1,188 @@
+"""审核报告工作流 - 状态与数据结构定义"""
+from typing import Optional, List, Dict
+from pydantic import BaseModel, Field
+from utils.file.file import File
+
+
+class GlobalState(BaseModel):
+    """工作流全局过程状态（LangGraph 自动合并各节点输出）"""
+    # ---- 输入原始数据 ----
+    report_text: str = Field(default="", description="检测报告解析出的全文文本")
+    commission_text: str = Field(default="", description="委托单解析出的全文文本")
+    original_record_text: str = Field(default="", description="原始记录解析出的全文文本")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据(用于封面一致性比对)")
+    reference_data: str = Field(default="", description="参考数据：标准规范、人员、仪器设备、资质范围、编码规则等")
+    # ---- 资料上传检查 ----
+    upload_check: dict = Field(default={}, description="委托单/原始记录等补充资料上传情况")
+    # ---- 各维度审核结果 ----
+    format_result: dict = Field(default={}, description="格式规范与完整性审核结果")
+    keyinfo_result: dict = Field(default={}, description="关键信息一致性审核结果")
+    commission_result: dict = Field(default={}, description="委托单交叉比对审核结果")
+    record_result: dict = Field(default={}, description="原始记录三方交叉比对审核结果(含日期逻辑)")
+    instrument_result: dict = Field(default={}, description="仪器设备审核结果")
+    standard_result: dict = Field(default={}, description="标准规范审核结果")
+    coding_result: dict = Field(default={}, description="编码规则审核结果")
+    qualification_result: dict = Field(default={}, description="资质范围(超资质)预审结果")
+    # ---- 最终汇总 ----
+    final_report: dict = Field(default={}, description="最终汇总审核报告")
+
+
+class GraphInput(BaseModel):
+    """工作流输入"""
+    report: File = Field(..., description="待审核的检测报告文件(PDF/DOCX等)")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据，用于封面一致性审核")
+    commission: Optional[File] = Field(default=None, description="委托单文件(可选)")
+    original_record: Optional[File] = Field(default=None, description="原始记录文件(可选)")
+    reference_data: str = Field(default="", description="参考数据JSON/文本：标准规范及状态、仪器设备及检定有效期、人员及证书职称、机构资质范围、编码规则")
+
+
+class GraphOutput(BaseModel):
+    """工作流输出"""
+    upload_check: dict = Field(..., description="委托单/原始记录等补充资料上传检查结果")
+    format_result: dict = Field(..., description="格式规范与完整性审核结果")
+    keyinfo_result: dict = Field(..., description="关键信息一致性审核结果")
+    commission_result: dict = Field(..., description="委托单交叉比对审核结果")
+    record_result: dict = Field(..., description="原始记录三方交叉比对审核结果")
+    instrument_result: dict = Field(..., description="仪器设备审核结果")
+    standard_result: dict = Field(..., description="标准规范审核结果")
+    coding_result: dict = Field(..., description="编码规则审核结果")
+    qualification_result: dict = Field(..., description="资质范围(超资质)预审结果")
+    final_report: dict = Field(..., description="最终汇总审核报告")
+
+
+# ---------------- 节点独立出入参定义 ----------------
+
+class ReportParseInput(BaseModel):
+    """报告解析节点输入"""
+    report: File = Field(..., description="待审核的检测报告文件")
+
+
+class ReportParseOutput(BaseModel):
+    """报告解析节点输出"""
+    report_text: str = Field(..., description="报告全文文本")
+
+
+class DocParseInput(BaseModel):
+    """委托资料解析节点输入"""
+    commission: Optional[File] = Field(default=None, description="委托单文件")
+    original_record: Optional[File] = Field(default=None, description="原始记录文件")
+
+
+class DocParseOutput(BaseModel):
+    """委托资料解析节点输出"""
+    commission_text: str = Field(..., description="委托单全文文本")
+    original_record_text: str = Field(..., description="原始记录全文文本")
+    upload_check: dict = Field(..., description="资料上传检查结果")
+
+
+class FormatAuditInput(BaseModel):
+    """格式规范审核节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    report_meta: str = Field(..., description="报告系统元数据/封面系统数据")
+
+
+class FormatAuditOutput(BaseModel):
+    """格式规范审核节点输出"""
+    format_result: dict = Field(..., description="格式规范与完整性审核结果")
+
+
+class KeyinfoAuditInput(BaseModel):
+    """关键信息一致性审核节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    reference_data: str = Field(..., description="参考数据(人员、证书、职称等)")
+
+
+class KeyinfoAuditOutput(BaseModel):
+    """关键信息一致性审核节点输出"""
+    keyinfo_result: dict = Field(..., description="关键信息一致性审核结果")
+
+
+class CommissionCrosscheckInput(BaseModel):
+    """委托单交叉比对节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    commission_text: str = Field(..., description="委托单全文文本")
+    reference_data: str = Field(..., description="参考数据")
+
+
+class CommissionCrosscheckOutput(BaseModel):
+    """委托单交叉比对节点输出"""
+    commission_result: dict = Field(..., description="委托单交叉比对审核结果")
+
+
+class RecordCrosscheckInput(BaseModel):
+    """原始记录三方交叉比对节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    commission_text: str = Field(..., description="委托单全文文本")
+    original_record_text: str = Field(..., description="原始记录全文文本")
+    reference_data: str = Field(..., description="参考数据")
+
+
+class RecordCrosscheckOutput(BaseModel):
+    """原始记录三方交叉比对节点输出"""
+    record_result: dict = Field(..., description="原始记录三方交叉比对审核结果(含日期逻辑)")
+
+
+class InstrumentAuditInput(BaseModel):
+    """仪器设备审核节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    original_record_text: str = Field(..., description="原始记录全文文本")
+    reference_data: str = Field(..., description="参考数据(仪器设备及检定有效期)")
+
+
+class InstrumentAuditOutput(BaseModel):
+    """仪器设备审核节点输出"""
+    instrument_result: dict = Field(..., description="仪器设备审核结果")
+
+
+class StandardAuditInput(BaseModel):
+    """标准规范审核节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    reference_data: str = Field(..., description="参考数据(标准规范及状态)")
+
+
+class StandardAuditOutput(BaseModel):
+    """标准规范审核节点输出"""
+    standard_result: dict = Field(..., description="标准规范审核结果")
+
+
+class CodingAuditInput(BaseModel):
+    """编码规则审核节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    commission_text: str = Field(..., description="委托单全文文本")
+    original_record_text: str = Field(..., description="原始记录全文文本")
+    reference_data: str = Field(..., description="参考数据(编码规则)")
+
+
+class CodingAuditOutput(BaseModel):
+    """编码规则审核节点输出"""
+    coding_result: dict = Field(..., description="编码规则审核结果")
+
+
+class QualificationAuditInput(BaseModel):
+    """资质范围预审节点输入"""
+    report_text: str = Field(..., description="报告全文文本")
+    commission_text: str = Field(..., description="委托单全文文本")
+    reference_data: str = Field(..., description="参考数据(机构资质范围/检测能力附表)")
+
+
+class QualificationAuditOutput(BaseModel):
+    """资质范围预审节点输出"""
+    qualification_result: dict = Field(..., description="资质范围(超资质)预审结果")
+
+
+class SummaryAuditInput(BaseModel):
+    """汇总节点输入"""
+    upload_check: dict = Field(..., description="资料上传检查结果")
+    format_result: dict = Field(..., description="格式审核结果")
+    keyinfo_result: dict = Field(..., description="关键信息审核结果")
+    commission_result: dict = Field(..., description="委托单比对结果")
+    record_result: dict = Field(..., description="原始记录比对结果")
+    instrument_result: dict = Field(..., description="仪器设备审核结果")
+    standard_result: dict = Field(..., description="标准规范审核结果")
+    coding_result: dict = Field(..., description="编码规则审核结果")
+    qualification_result: dict = Field(..., description="资质范围预审结果")
+
+
+class SummaryAuditOutput(BaseModel):
+    """汇总节点输出"""
+    final_report: dict = Field(..., description="最终汇总审核报告")
