@@ -1,114 +1,105 @@
-"""审核报告工作流 - 主图编排（DAG + 并行审核，原始记录维度按是否携带条件路由）"""
+"""审核报告工作流 - 主图编排
+
+流程：输入文件(报告/委托单/原始记录) → 三类资料分别入库(知识库+数据库) → 四类审核(基础信息/多源数据/合规性/资质) → 汇总
+"""
 from langgraph.graph import StateGraph, END
-from langgraph.runtime import Runtime
-from langchain_core.runnables import RunnableConfig
 from graphs.state import (
     GlobalState,
     GraphInput,
     GraphOutput,
-    ShouldRunRecordInput,
 )
-from graphs.nodes.classify_doc_node import classify_doc_node
+from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.knowledge_store_node import knowledge_store_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.db_store_node import db_store_node
 from graphs.nodes.aux_knowledge_store_node import aux_knowledge_store_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.aux_db_store_node import aux_db_store_node
+from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.format_audit_node import format_audit_node
+from graphs.nodes.typo_logic_audit_node import typo_logic_audit_node
 from graphs.nodes.keyinfo_audit_node import keyinfo_audit_node
-from graphs.nodes.commission_crosscheck_node import commission_crosscheck_node
+from graphs.nodes.completeness_audit_node import completeness_audit_node
+from graphs.nodes.entrust_consistency_node import entrust_consistency_node
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
-from graphs.nodes.record_skip_node import record_skip_node
+from graphs.nodes.date_logic_audit_node import date_logic_audit_node
 from graphs.nodes.instrument_audit_node import instrument_audit_node
 from graphs.nodes.standard_audit_node import standard_audit_node
 from graphs.nodes.coding_audit_node import coding_audit_node
 from graphs.nodes.qualification_audit_node import qualification_audit_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 
-
-def should_run_record(state: ShouldRunRecordInput) -> str:
-    """
-    title: 是否需要原始记录三方比对
-    desc: 当报告携带原始记录时执行原始记录三方交叉比对，否则跳过该维度审核
-    """
-    if state.original_record_text.strip():
-        return "是"
-    return "否"
-
-
-# 创建状态图（指定图的入参 input_schema 与出参 output_schema）
+# 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# 0. 文档类型自动识别（入口：判定上传文件属于检测报告/委托单/原始记录，并提取文本）
-builder.add_node("classify_doc", classify_doc_node, metadata={"type": "agent", "llm_cfg": "config/classify_doc_llm_cfg.json"})
+# ---- 阶段一：输入文本提取 ----
+builder.add_node("extract_inputs", extract_inputs_node)
 
-# 0.5 报告入库链路（并行：存知识库 + 抽取结构化数据）
-builder.add_node("knowledge_store", knowledge_store_node, metadata={"type": "task"})
-builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})
-builder.add_node("db_store", db_store_node, metadata={"type": "task"})
+# ---- 阶段二：报告入库（知识库 + 数据库） ----
+builder.add_node("knowledge_store", knowledge_store_node)                       # 报告→知识库
+builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→结构化抽取
+builder.add_node("db_store", db_store_node)                                     # 报告结构化→数据库
 
-# 0.6 委托单/原始记录入库链路（并行：存知识库 + 抽取结构化数据 + 数据库入库）
-builder.add_node("aux_knowledge_store", aux_knowledge_store_node, metadata={"type": "task"})
-builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})
-builder.add_node("aux_db_store", aux_db_store_node, metadata={"type": "task"})
+# ---- 阶段三：委托单/原始记录入库（知识库 + 数据库） ----
+builder.add_node("aux_knowledge_store", aux_knowledge_store_node)               # 委托单/原始记录→知识库
+builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 委托单/原始记录→结构化抽取
+builder.add_node("aux_db_store", aux_db_store_node)                             # 委托单/原始记录结构化→数据库
 
-# 1. 八个并行审核维度节点（其中七个基于结构化数据用代码实现，仅格式审核保留大模型）
+# ---- 阶段四：四类审核（十二个子维度） ----
+# 基础信息审核
+builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
+builder.add_node("typo_logic_audit", typo_logic_audit_node, metadata={"type": "agent", "llm_cfg": "config/typo_logic_audit_llm_cfg.json"})
 builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "task"})
-builder.add_node("commission_crosscheck", commission_crosscheck_node, metadata={"type": "task"})
-# 原始记录三方比对：仅在携带原始记录时执行（条件分支）
+# 多源数据审核
+builder.add_node("completeness_audit", completeness_audit_node, metadata={"type": "task"})
+builder.add_node("entrust_consistency", entrust_consistency_node, metadata={"type": "task"})
 builder.add_node("record_crosscheck", record_crosscheck_node, metadata={"type": "task"})
-builder.add_node("record_skip", record_skip_node)
+builder.add_node("date_logic_audit", date_logic_audit_node, metadata={"type": "task"})
+# 合规性审核
 builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "task"})
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "task"})
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "task"})
+# 资质审核
 builder.add_node("qualification_audit", qualification_audit_node, metadata={"type": "task"})
 
-# 2. 汇总节点
-builder.add_node("summary_audit", summary_audit_node)
+# ---- 阶段五：汇总 ----
+builder.add_node("summary", summary_audit_node)
 
-# 设置入口
-builder.set_entry_point("classify_doc")
+# ---- 边编排 ----
+builder.set_entry_point("extract_inputs")
 
-# 文档识别后并行进入报告入库链路（存知识库 + 抽取结构化）
-builder.add_edge("classify_doc", "knowledge_store")
-builder.add_edge("classify_doc", "structured_extract")
+# 输入提取 → 报告入库并行
+builder.add_edge("extract_inputs", "knowledge_store")
+builder.add_edge("extract_inputs", "structured_extract")
 builder.add_edge("structured_extract", "db_store")
 
-# 报告入库链路完成（知识库存入 + 数据库入库均完成后）再进入委托单/原始记录入库链路
+# 报告入库完成（knowledge_store + db_store 汇聚）→ 委托/原始记录入库并行
 builder.add_edge(["knowledge_store", "db_store"], "aux_knowledge_store")
 builder.add_edge(["knowledge_store", "db_store"], "aux_structured_extract")
+# 委托/原始记录入库完成 → 数据库入库
 builder.add_edge(["aux_knowledge_store", "aux_structured_extract"], "aux_db_store")
 
-# 委托单/原始记录入库完成后，进入七个始终执行的并行审核维度
-builder.add_edge("aux_db_store", "format_audit")
-builder.add_edge("aux_db_store", "keyinfo_audit")
-builder.add_edge("aux_db_store", "commission_crosscheck")
-builder.add_edge("aux_db_store", "instrument_audit")
-builder.add_edge("aux_db_store", "standard_audit")
-builder.add_edge("aux_db_store", "coding_audit")
-builder.add_edge("aux_db_store", "qualification_audit")
+# 三类资料全部入库完成 → 进入四类审核（并行十二个维度）
+all_audits = [
+    "completeness_audit",
+    "entrust_consistency",
+    "record_crosscheck",
+    "date_logic_audit",
+    "cover_audit",
+    "format_audit",
+    "typo_logic_audit",
+    "keyinfo_audit",
+    "instrument_audit",
+    "standard_audit",
+    "coding_audit",
+    "qualification_audit",
+]
+for node_name in all_audits:
+    builder.add_edge("aux_db_store", node_name)
 
-# 原始记录三方比对：条件路由（根据是否携带原始记录）
-builder.add_conditional_edges(
-    source="aux_db_store",
-    path=should_run_record,
-    path_map={
-        "是": "record_crosscheck",
-        "否": "record_skip",
-    },
-)
-
-# 七个始终执行分支 + 原始记录分支（比对或跳过）全部完成后，汇聚到汇总节点
-builder.add_edge(
-    ["format_audit", "keyinfo_audit", "commission_crosscheck",
-     "instrument_audit", "standard_audit", "coding_audit", "qualification_audit"],
-    "summary_audit"
-)
-builder.add_edge("record_crosscheck", "summary_audit")
-builder.add_edge("record_skip", "summary_audit")
-
-builder.add_edge("summary_audit", END)
+# 十二个审核维度汇聚 → 汇总
+builder.add_edge(all_audits, "summary")
+builder.add_edge("summary", END)
 
 main_graph = builder.compile()

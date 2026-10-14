@@ -1,6 +1,6 @@
-"""汇总节点：聚合各维度审核结果生成最终审核报告"""
+"""汇总节点：聚合四类审核维度结果生成最终审核报告"""
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, List
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -22,41 +22,75 @@ def _extract_issues(result: Dict[str, Any]) -> list:
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 聚合格式、关键信息、委托单比对、原始记录比对、仪器设备、标准规范、编码规则、资质范围等全部维度审核结果，生成最终审核报告
+    desc: 将基础信息、多源数据、合规性、资质四类审核的十二个维度结果聚合，生成最终审核报告
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
-    dimensions = {
-        "资料上传检查": {"result": state.upload_check, "passed": state.upload_check.get("passed", False), "issues": _extract_issues(state.upload_check)},
-        "格式规范与完整性": {"result": state.format_result, "passed": state.format_result.get("passed", False), "issues": _extract_issues(state.format_result)},
-        "关键信息一致性": {"result": state.keyinfo_result, "passed": state.keyinfo_result.get("passed", False), "issues": _extract_issues(state.keyinfo_result)},
-        "委托单交叉比对": {"result": state.commission_result, "passed": state.commission_result.get("passed", False), "issues": _extract_issues(state.commission_result)},
-        "原始记录三方比对": {"result": state.record_result, "passed": state.record_result.get("passed", False), "issues": _extract_issues(state.record_result)},
-        "仪器设备审核": {"result": state.instrument_result, "passed": state.instrument_result.get("passed", False), "issues": _extract_issues(state.instrument_result)},
-        "标准规范审核": {"result": state.standard_result, "passed": state.standard_result.get("passed", False), "issues": _extract_issues(state.standard_result)},
-        "编码规则审核": {"result": state.coding_result, "passed": state.coding_result.get("passed", False), "issues": _extract_issues(state.coding_result)},
-        "资质范围预审": {"result": state.qualification_result, "passed": state.qualification_result.get("passed", False), "issues": _extract_issues(state.qualification_result)},
+    # 四大类审核，每类含若干子维度
+    categories: Dict[str, list] = {
+        "基础信息审核": [
+            ("封面内容审核", state.cover_result),
+            ("文档格式审核", state.format_result),
+            ("错别字与语言逻辑审核", state.typo_result),
+            ("关键信息一致性审核", state.keyinfo_result),
+        ],
+        "多源数据审核": [
+            ("文件完整性审核", state.completeness_result),
+            ("委托单一致性审核", state.entrust_result),
+            ("原始记录一致性审核", state.record_result),
+            ("日期逻辑审核", state.date_logic_result),
+        ],
+        "合规性审核": [
+            ("仪器适配与超期审核", state.instrument_result),
+            ("标准适配及废止审核", state.standard_result),
+            ("编码合规审核", state.coding_result),
+        ],
+        "资质审核": [
+            ("检测项目与参数资质范围审核", state.qualification_result),
+        ],
     }
 
-    total_issues = []
-    for name, item in dimensions.items():
-        for issue in item["issues"]:
-            total_issues.append(f"[{name}] {issue}")
+    details: Dict[str, Any] = {"资料上传检查": state.upload_check if isinstance(state.upload_check, dict) else {}}
+    dimension_passed: Dict[str, bool] = {}
+    cat_summaries: Dict[str, Any] = {}
+    total_issues: List[str] = []
 
-    all_passed = all(item["passed"] is True for item in dimensions.values())
+    for cat_name, subs in categories.items():
+        cat_issues: List[str] = []
+        sub_details: Dict[str, Any] = {}
+        sub_passed_map: Dict[str, bool] = {}
+        all_sub_passed = True
+        for sub_name, result in subs:
+            res = result if isinstance(result, dict) else {}
+            passed = res.get("passed", False) is True
+            sub_passed_map[sub_name] = passed
+            sub_details[sub_name] = res
+            sub_issues = _extract_issues(res)
+            for issue in sub_issues:
+                cat_issues.append(f"[{sub_name}] {issue}")
+                total_issues.append(f"[{cat_name}][{sub_name}] {issue}")
+            if not passed:
+                all_sub_passed = False
+            dimension_passed[sub_name] = passed
+        cat_summaries[cat_name] = {
+            "passed": all_sub_passed,
+            "issues": cat_issues,
+            "sub_dimensions": sub_passed_map,
+            "sub_details": sub_details,
+        }
+        details[cat_name] = {sub: sub_details[sub] for sub, _ in subs}
+
+    all_passed = all(s["passed"] is True for s in cat_summaries.values())
 
     final_report: Dict[str, Any] = {
         "overall_passed": bool(all_passed),
-        "conclusion": "全部审核维度通过" if all_passed else "存在不通过项，需整改后重新审核",
-        "dimensions": {
-            name: {"passed": item["passed"], "issues": item["issues"]}
-            for name, item in dimensions.items()
+        "conclusion": "四类审核全部通过" if all_passed else "存在不通过项，需整改后重新审核",
+        "categories": {
+            cat: {"passed": s["passed"], "issues": s["issues"], "sub_dimensions": s["sub_dimensions"]}
+            for cat, s in cat_summaries.items()
         },
-        "details": {
-            name: item["result"]
-            for name, item in dimensions.items()
-        },
+        "details": details,
         "total_issues": len(total_issues),
         "issues": total_issues,
     }

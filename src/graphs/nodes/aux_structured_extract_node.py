@@ -25,7 +25,7 @@ def aux_structured_extract_node(
         ctx, config,
         up_params={
             "report_id": state.report_id,
-            "commission_text": state.commission_text or "",
+            "commission_text": state.entrust_text or "",
             "original_record_text": state.original_record_text or "",
         },
     )
@@ -34,19 +34,19 @@ def aux_structured_extract_node(
         logger.warning(f"委托单/原始记录结构化抽取未返回有效JSON: {str(result)[:200]}")
         result = {}
 
-    commission_data = result.get("commission") or {}
+    entrust_data = result.get("commission") or {}
     record_data = result.get("original_record") or {}
-    if not isinstance(commission_data, dict):
-        commission_data = {}
+    if not isinstance(entrust_data, dict):
+        entrust_data = {}
     if not isinstance(record_data, dict):
         record_data = {}
 
     # 仅当对应文本存在且有实际抽取字段时，补充 report_id 关联并保留；空文本保持空对象
-    commission_data = dict(commission_data)
-    if state.commission_text.strip() and commission_data:
-        commission_data["report_id"] = state.report_id
+    entrust_data = dict(entrust_data)
+    if state.entrust_text.strip() and entrust_data:
+        entrust_data["report_id"] = state.report_id
     else:
-        commission_data = {}
+        entrust_data = {}
     record_data = dict(record_data)
     if state.original_record_text.strip() and record_data:
         record_data["report_id"] = state.report_id
@@ -54,6 +54,6 @@ def aux_structured_extract_node(
         record_data = {}
 
     return AuxStructuredExtractOutput(
-        commission_structured_data=commission_data,
+        entrust_structured_data=entrust_data,
         original_record_structured_data=record_data,
     )

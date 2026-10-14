@@ -1,4 +1,4 @@
-"""审核节点：报告格式规范与完整性审核"""
+"""审核节点：报告文档格式审核"""
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -8,10 +8,10 @@ from graphs.nodes._llm_helper import call_review_llm
 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
-    title: 格式规范与完整性审核
-    desc: 审核封面与系统数据一致性、页眉页脚、页码、必要章节、章节序号及连续性、错别字、语句不通、前后不一致、格式异常
+    title: 文档格式审核
+    desc: 审核报告的页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式等是否符合规范
     integrations: 大语言模型
     """
     ctx = runtime.context
-    result = call_review_llm(ctx, config, {"report_text": state.report_text, "report_meta": state.report_meta})
+    result = call_review_llm(ctx, config, {"report_text": state.report_text})
     return FormatAuditOutput(format_result=result)

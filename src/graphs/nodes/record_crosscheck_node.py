@@ -20,8 +20,12 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     _ = ctx
 
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    csd = state.commission_structured_data if isinstance(state.commission_structured_data, dict) else {}
+    esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
     osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
+
+    # 未携带原始记录时直接跳过（交由文件完整性审核反馈缺失）
+    if not state.original_record_text or not state.original_record_text.strip():
+        return RecordCrosscheckOutput(record_result=build_result(True, [], [], checks=[], skipped=True, reason="未携带原始记录，已跳过原始记录一致性审核"))
 
     issues: list = []
     suggestions: list = []
@@ -73,16 +77,16 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     # 4) 工程名称一致性（报告 vs 原记录 vs 委托单）
     report_project = first_str(sd.get("工程名称"))
     record_project = first_str(osd.get("工程名称"))
-    commission_project = first_str(csd.get("工程名称"))
+    entrust_project = first_str(esd.get("工程名称"))
     if report_project and record_project and norm(report_project) != norm(record_project):
         issues.append(f"工程名称不一致：报告[{report_project}] 原记录[{record_project}]")
         suggestions.append("核实报告与原始记录工程名称一致性")
         checks.append({"比对项": "工程名称", "报告": report_project, "原记录": record_project,
                        "status": "不一致", "detail": "工程名称不一致"})
-    elif report_project and commission_project and norm(report_project) != norm(commission_project):
-        issues.append(f"工程名称不一致：报告[{report_project}] 委托单[{commission_project}]")
+    elif report_project and entrust_project and norm(report_project) != norm(entrust_project):
+        issues.append(f"工程名称不一致：报告[{report_project}] 委托单[{entrust_project}]")
         suggestions.append("核实报告与委托单工程名称一致性")
-        checks.append({"比对项": "工程名称", "报告": report_project, "委托单": commission_project,
+        checks.append({"比对项": "工程名称", "报告": report_project, "委托单": entrust_project,
                        "status": "不一致", "detail": "工程名称不一致"})
     else:
         checks.append({"比对项": "工程名称", "报告": report_project, "原记录": record_project or "-",

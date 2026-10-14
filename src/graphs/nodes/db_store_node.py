@@ -39,7 +39,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
         "org_name": str(org_name) if org_name else None,
         "report_date": str(report_date) if report_date else None,
         "structured_data": sd,
-        "knowledge_doc_ids": list(state.knowledge_doc_ids or []),
+        "knowledge_doc_ids": list(state.report_library or []),
     }
 
     client = get_supabase_client()
