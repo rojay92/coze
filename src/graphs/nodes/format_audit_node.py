@@ -13,5 +13,5 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     integrations: 大语言模型
     """
     ctx = runtime.context
-    result = call_review_llm(ctx, config, {"report_text": state.report_text})
+    result = call_review_llm(ctx, config, {"report_text": state.report_text, "report_meta": state.report_meta, "structured_data": state.structured_data})
     return FormatAuditOutput(format_result=result)

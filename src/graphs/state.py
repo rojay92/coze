@@ -246,7 +246,8 @@ class DocParseOutput(BaseModel):
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
+    structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
 
 class CoverAuditOutput(BaseModel):
@@ -257,7 +258,8 @@ class CoverAuditOutput(BaseModel):
 class FormatAuditInput(BaseModel):
     """文档格式审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
+    structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
 
 class FormatAuditOutput(BaseModel):
