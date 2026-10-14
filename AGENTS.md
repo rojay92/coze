@@ -21,13 +21,19 @@
 | standard_audit | `nodes/standard_audit_node.py` | task | 标准适配及是否废止审核 | - | - |
 | coding_audit | `nodes/coding_audit_node.py` | task | 编码合规审核（报告/委托/样品编号校验） | - | - |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质审核（检测项目/检测参数是否在资质范围内） | - | - |
-| summary_audit | `nodes/summary_audit_node.py` | task | 汇总四类审核维度生成 final_report（categories 按四大类组织） | - | - |
+| basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组汇聚：汇总封面/格式/错别字逻辑/关键信息四子维度 | - | - |
+| multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组汇聚：汇总完整性/委托单一致/原始记录一致/日期逻辑四子维度 | - | - |
+| compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组汇聚：汇总仪器/标准/编码三子维度 | - | - |
+| qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组汇聚：汇总项目与参数资质范围子维度 | - | - |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总四类分组的子维度结果生成 final_report（categories 按四大类组织） | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
 ### 主图 DAG 结构（graph.py）
 extract_inputs(文本提取+知识库存入) → structured_extract(报告结构化抽取) → aux_structured_extract(委托/原始结构化抽取) → db_store(统一数据库入库) →
-12 个审核节点（cover/format/typo_logic/keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/coding/qualification）并行执行 → summary_audit → END
+四类审核并行：[基础信息审核(cover/format/typo_logic/keyinfo → basic_group)]、[多源数据审核(completeness/entrust_consistency/record_crosscheck/date_logic → multi_group)]、[合规性审核(instrument/standard/coding → compliance_group)]、[资质审核(qualification → qualification_group)] →
+basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 → summary_audit → END
+- 各分类下子维度节点并行执行，汇聚到对应分组节点；四分组节点再汇聚到 summary
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，数据库入库在 db_store 完成后三类资料才全部就绪，之后才进入审核阶段（agent 类：structured_extract、aux_structured_extract、cover、format、typo_logic）
 
 ### 子图清单
