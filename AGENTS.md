@@ -6,7 +6,7 @@
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
 | classify_doc | `nodes/classify_doc_node.py` | agent | 文档类型自动识别（入口节点）：读取上传文件内容自动判定属于检测报告/委托单/原始记录并提取全文文本；支持未指定类型的 files 列表批量识别 或 report/commission/original_record 槽位 | 识别结果归入报告/委托单/原始记录三条解析链路 | `config/classify_doc_llm_cfg.json` |
-| knowledge_store | `nodes/knowledge_store_node.py` | task | 报告文本存入知识库（向量化），返回知识库文档ID | - | - |
+| knowledge_store | `nodes/knowledge_store_node.py` | task | 报告文本存入知识库（向量化），返回知识库文档ID；文本为空时优雅降级跳过，不抛异常中断工作流 | - | - |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 抽取报告审核所需结构化数据并生成报告业务ID(report_id) | - | `config/structured_extract_llm_cfg.json` |
 | db_store | `nodes/db_store_node.py` | task | 报告结构化审核数据按 report_id 写入数据库 report_records 表 | - | - |
 | aux_knowledge_store | `nodes/aux_knowledge_store_node.py` | task | 委托单、原始记录文本存入知识库，返回各自文档ID | - | - |

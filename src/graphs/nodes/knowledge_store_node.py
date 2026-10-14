@@ -19,8 +19,11 @@ def knowledge_store_node(state: KnowledgeStoreInput, config: RunnableConfig, run
     ctx = runtime.context
     _ = config
 
-    if not state.report_text.strip():
-        raise Exception("报告文本为空，无法存入知识库")
+    if not state.report_text or not state.report_text.strip():
+        # 报告文本为空：不再硬抛异常中断整个工作流，降级为跳过入库并记录告警，
+        # 由后续汇总节点将"报告内容为空"作为审核发现项反馈
+        logger.warning("报告文本为空，跳过知识库入库，交由审核维度以'报告内容为空'发现项反馈")
+        return KnowledgeStoreOutput(knowledge_doc_ids=[])
 
     text = state.report_text.strip()
     # 附带报告编号便于溯源定位，确保知识库内容可追溯

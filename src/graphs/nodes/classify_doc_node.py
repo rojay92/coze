@@ -47,7 +47,7 @@ def _is_image_url(url: str) -> bool:
     if not url:
         return False
     lowered = url.lower()
-    return lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"))
+    return lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"))
 
 
 def _fetch_doc(ctx: Context, url: str) -> Dict[str, Any]:
@@ -61,7 +61,11 @@ def _fetch_doc(ctx: Context, url: str) -> Dict[str, Any]:
     try:
         client = FetchClient(ctx=ctx)
         resp = client.fetch(url=url)
-        if resp is None or getattr(resp, "status_code", None) not in (0, None):
+        if resp is None:
+            return {"text": "", "images": []}
+        status = getattr(resp, "status_code", None)
+        if status not in (0, None, 200, 204):
+            logger.warning(f"URL内容解析返回异常状态码: {status}")
             return {"text": "", "images": []}
         parts: List[str] = []
         images: List[str] = []
@@ -223,16 +227,16 @@ def classify_doc_node(state: ClassifyDocInput, config: RunnableConfig, runtime: 
                 ocr_text = _ocr_image(ctx, file_obj.url)
                 if ocr_text:
                     text = ocr_text
-            elif category == "document":
-                # 文档类：先尝试文本层/URL内容解析；纯图片扫描版PDF拆出的页面再做多模态OCR
-                logger.info("文档无文字层且为文档类型，启用URL内容解析提取全文")
+            elif category in ("document", "default"):
+                # 文档/未知类型：先URL内容解析（含文字层/扫描PDF拆页），页面图片逐页OCR，最后直接对URL多模态识别兜底
+                logger.info(f"文档无文字层且为{category}类型，启用URL内容解析提取全文")
                 fetched = _fetch_doc(ctx, file_obj.url)
                 text = fetched.get("text", "")
-                if not text:
+                if not text and fetched.get("images"):
                     ocr_text = _ocr_images(ctx, fetched.get("images", []))
                     if ocr_text:
                         text = ocr_text
-                if not text and _is_image_url(file_obj.url):
+                if not text:
                     ocr_text = _ocr_image(ctx, file_obj.url)
                     if ocr_text:
                         text = ocr_text
