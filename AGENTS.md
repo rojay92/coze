@@ -14,15 +14,15 @@
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 抽取委托单、原始记录结构化数据（与报告按 report_id 关联） | - | `config/aux_structured_extract_llm_cfg.json` |
 | aux_db_store | `nodes/aux_db_store_node.py` | task | 委托单/原始记录结构化数据按 report_id 分别写入 commission_records、original_record_records 表 | - | - |
 | format_audit | `nodes/format_audit_node.py` | agent | 格式规范与完整性审核（封面一致性/页眉页脚/页码/章节/错别字/格式） | - | `config/format_audit_llm_cfg.json` |
-| keyinfo_audit | `nodes/keyinfo_audit_node.py` | agent | 关键信息一致性审核（工程/参建单位/检测依据/证书编号/职称） | - | `config/keyinfo_audit_llm_cfg.json` |
-| commission_crosscheck | `nodes/commission_crosscheck_node.py` | agent | 委托单与报告交叉比对审核 | - | `config/commission_crosscheck_llm_cfg.json` |
-| record_crosscheck | `nodes/record_crosscheck_node.py` | agent | 原始记录/报告/委托单三方交叉比对（含日期逻辑） | 仅携带原始记录时执行 | `config/record_crosscheck_llm_cfg.json` |
+| keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（代码实现：工程/参建单位/检测依据废止/证书编号职称比对/仪器/委托编号） | - | - |
+| commission_crosscheck | `nodes/commission_crosscheck_node.py` | task | 委托单与报告交叉比对（代码实现：工程/单位/项目/依据/日期/委托编号） | - | - |
+| record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录/报告/委托单三方交叉比对（代码实现：人员/标准/仪器/日期逻辑/工程名称） | 仅携带原始记录时执行 | - |
 | should_run_record | `graph.py` | condition | 判断是否携带原始记录 | "是"→record_crosscheck, "否"→record_skip | - |
 | record_skip | `nodes/record_skip_node.py` | task | 未携带原始记录时跳过三方比对并返回占位结果 | - | - |
-| instrument_audit | `nodes/instrument_audit_node.py` | agent | 仪器设备审核（检定有效期/标准适配） | - | `config/instrument_audit_llm_cfg.json` |
-| standard_audit | `nodes/standard_audit_node.py` | agent | 标准规范审核（废止状态/适配） | - | `config/standard_audit_llm_cfg.json` |
-| coding_audit | `nodes/coding_audit_node.py` | agent | 编码规则审核（委托/样品/报告编号合规） | - | `config/coding_audit_llm_cfg.json` |
-| qualification_audit | `nodes/qualification_audit_node.py` | agent | 资质范围超资质(超范围)预审 | - | `config/qualification_audit_llm_cfg.json` |
+| instrument_audit | `nodes/instrument_audit_node.py` | task | 仪器设备审核（代码实现：检定有效期vs检测日期超期判断/标准适配） | - | - |
+| standard_audit | `nodes/standard_audit_node.py` | task | 标准规范审核（代码实现：废止状态/超能力范围核对） | - | - |
+| coding_audit | `nodes/coding_audit_node.py` | task | 编码规则审核（代码实现：报告/委托/样品编号正则校验） | - | - |
+| qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围超资质(超范围)预审（代码实现：检测项目vs能力附表比对） | - | - |
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总各维度审核结果生成最终报告 | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
@@ -33,7 +33,9 @@
 | - | - | - | - |
 
 ### 技能使用
-- LLM 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- format_audit 审核节点（agent 类型）使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- 其余 7 个审核维度（keyinfo/commission_crosscheck/record_crosscheck/instrument/standard/coding/qualification）为代码化节点（task 类型），基于 reference_data（LIMS/结构化数据库）与抽取的结构化字段做确定性比对，不使用大模型
 - 报告/委托单/原始记录解析使用 `utils.file.file.FileOps.extract_text` 文档解析能力
 - knowledge_store / aux_knowledge_store 使用知识库技能（KnowledgeClient），将报告、委托单、原始记录文本导入 `coze_doc_knowledge` 数据集
 - db_store / aux_db_store 使用数据库技能（Supabase SDK），分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
+- 代码化审核公共工具位于 `nodes/_audit_utils.py`（load_json/norm/parse_date/validate_code/build_result 等）

@@ -1,0 +1,146 @@
+"""审核工作流 - 代码化审核公共工具
+
+提供 JSON 解析、字符串归一化、日期解析与比对、集合包含判断、编码正则校验等能力，
+供各维度审核节点在无需调用大模型时，基于结构化数据(LIMS reference_data)与抽取的结构化字段做比对判断。
+"""
+import json
+import re
+from datetime import datetime, date
+from typing import Any, Dict, List, Optional
+
+
+def load_json(text: Any) -> Dict[str, Any]:
+    """安全解析 JSON/文本为 dict，失败返回 {}"""
+    if isinstance(text, dict):
+        return text
+    if isinstance(text, str) and text.strip():
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                return data
+            return {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def norm(s: Any) -> str:
+    """归一化字符串：去空白、全角空格，转小写，去常见标点，便于模糊一致比对"""
+    if s is None:
+        return ""
+    text = str(s).strip()
+    # 去空白与全角/半角空格
+    text = re.sub(r"\s+", "", text)
+    # 去常见标点（保留字母数字与中文）
+    # 直接保留字母数字中文，其余常见标点与空白全部去除
+    text = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", text)
+    return text.lower()
+
+
+def norm_items(items: Any) -> List[str]:
+    """将 list 元素逐一归一化，返回去空列表"""
+    if not isinstance(items, list):
+        return []
+    result = []
+    for it in items:
+        n = norm(it)
+        if n:
+            result.append(n)
+    return result
+
+
+def contains_norm(source_items: Any, target: Any) -> bool:
+    """source 列表是否包含归一化后的 target（支持字符串或字符串列表）"""
+    src = norm_items(source_items)
+    if isinstance(target, list):
+        tgt = norm_items(target)
+        return any(any(t in s or s in t for s in src) for t in tgt)
+    t = norm(target)
+    if not t:
+        return False
+    return any(t in s or s in t for s in src)
+
+
+def safe_list(v: Any) -> List[Any]:
+    if v is None:
+        return []
+    if isinstance(v, list):
+        return v
+    return [v]
+
+
+def first_str(v: Any, *fallbacks: Any) -> str:
+    """返回第一个非空字符串值"""
+    for item in safe_list(v):
+        if isinstance(item, (str,)) and str(item).strip():
+            return str(item).strip()
+    for fb in fallbacks:
+        if isinstance(fb, str) and fb.strip():
+            return fb.strip()
+    return ""
+
+
+def parse_date(v: Any) -> Optional[date]:
+    """尽力解析多种常见日期格式为 date，失败返回 None"""
+    if v is None:
+        return None
+    text = str(v).strip()
+    if not text:
+        return None
+    # 支持 2023-07-01 / 2023/07/01 / 2023.07.01 / 20230701 / 2023年07月01日
+    fmts = [
+        "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d",
+        "%Y年%m月%d日", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d %H:%M:%S",
+    ]
+    for fmt in fmts:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except (ValueError, TypeError):
+            continue
+    # 提取连续数字
+    m = re.search(r"(\d{4})\D{0,2}(\d{1,2})\D{0,2}(\d{1,2})", text)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def validate_code(rule: str, value: str) -> tuple:
+    """依据编码规则描述校验编码格式，返回 (是否合规, 说明)。
+
+    rule 描述见 reference_data 中编码规则字段，例如 "格式 WT+8位日期+区域码，如 WT20230701001"。
+    通过从描述中提取前缀(如 WT/YP/BG)与数字位宽规则，用正则校验。
+    """
+    val = (value or "").strip()
+    if not val:
+        return False, "编号为空，缺失"
+    if not rule:
+        return True, "未提供编码规则，无法校验"
+    prefix_match = re.search(r"([A-Za-z]{1,4})", rule)
+    prefix = prefix_match.group(1).lower() if prefix_match else ""
+    # 提取示例编号中的纯字母前缀 + 数字段位宽
+    example_match = re.search(r"如\s*([A-Za-z]{1,4}\d[\w]*)", rule)
+    expected_prefix = None
+    if example_match:
+        ex = example_match.group(1)
+        expected_prefix = re.match(r"[A-Za-z]+", ex).group(0).lower() if re.match(r"[A-Za-z]+", ex) else None
+    if expected_prefix:
+        if not val.lower().startswith(expected_prefix):
+            return False, f"编号前缀应为 {expected_prefix.upper()}，实际为 {val}"
+    elif prefix:
+        if not val.lower().startswith(prefix):
+            return False, f"编号前缀应为 {prefix.upper()}，实际为 {val}"
+    # 校验是否包含规范描述的位数（含 8 位日期）
+    if "8位日期" in rule or re.search(r"\d{8}", " ".join(rule)):
+        if not re.search(r"\d{8}", val):
+            return False, f"{val} 缺少 8 位日期，不符合编码规则"
+    return True, f"{val} 符合编码规则"
+
+
+def build_result(passed: bool, issues: List[str], suggestions: List[str], **extra: Any) -> Dict[str, Any]:
+    """统一构建审核结果 dict（兼容 summary_audit 对 passed/issues 的读取）"""
+    result: Dict[str, Any] = {"passed": passed, "issues": issues, "suggestions": suggestions}
+    result.update(extra)
+    return result

@@ -195,7 +195,8 @@ class DocParseOutput(BaseModel):
 class FormatAuditInput(BaseModel):
     """格式规范审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
-    report_meta: str = Field(..., description="报告系统元数据/封面系统数据")
+    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
+    structured_data: dict = Field(default={}, description="报告结构化数据(封面字段等)")
 
 
 class FormatAuditOutput(BaseModel):
@@ -207,6 +208,7 @@ class KeyinfoAuditInput(BaseModel):
     """关键信息一致性审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
     reference_data: str = Field(..., description="参考数据(人员、证书、职称等)")
+    structured_data: dict = Field(default={}, description="报告结构化数据(检测依据、人员、参建单位等)")
 
 
 class KeyinfoAuditOutput(BaseModel):
@@ -219,6 +221,8 @@ class CommissionCrosscheckInput(BaseModel):
     report_text: str = Field(..., description="报告全文文本")
     commission_text: str = Field(..., description="委托单全文文本")
     reference_data: str = Field(..., description="参考数据")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    commission_structured_data: dict = Field(default={}, description="委托单结构化数据")
 
 
 class CommissionCrosscheckOutput(BaseModel):
@@ -232,6 +236,9 @@ class RecordCrosscheckInput(BaseModel):
     commission_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
     reference_data: str = Field(..., description="参考数据")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    commission_structured_data: dict = Field(default={}, description="委托单结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
 
 
 class RecordCrosscheckOutput(BaseModel):
@@ -260,6 +267,8 @@ class InstrumentAuditInput(BaseModel):
     report_text: str = Field(..., description="报告全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
     reference_data: str = Field(..., description="参考数据(仪器设备及检定有效期)")
+    structured_data: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
+    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
 
 
 class InstrumentAuditOutput(BaseModel):
@@ -271,6 +280,7 @@ class StandardAuditInput(BaseModel):
     """标准规范审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
     reference_data: str = Field(..., description="参考数据(标准规范及状态)")
+    structured_data: dict = Field(default={}, description="报告结构化数据(检测依据等)")
 
 
 class StandardAuditOutput(BaseModel):
@@ -284,6 +294,9 @@ class CodingAuditInput(BaseModel):
     commission_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
     reference_data: str = Field(..., description="参考数据(编码规则)")
+    structured_data: dict = Field(default={}, description="报告结构化数据(报告编号、委托编号、样品编号等)")
+    commission_structured_data: dict = Field(default={}, description="委托单结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
 
 
 class CodingAuditOutput(BaseModel):
@@ -296,6 +309,8 @@ class QualificationAuditInput(BaseModel):
     report_text: str = Field(..., description="报告全文文本")
     commission_text: str = Field(..., description="委托单全文文本")
     reference_data: str = Field(..., description="参考数据(机构资质范围/检测能力附表)")
+    structured_data: dict = Field(default={}, description="报告结构化数据(检测项目等)")
+    commission_structured_data: dict = Field(default={}, description="委托单结构化数据(检测项目等)")
 
 
 class QualificationAuditOutput(BaseModel):

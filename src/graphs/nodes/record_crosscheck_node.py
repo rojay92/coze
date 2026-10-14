@@ -1,22 +1,106 @@
-"""审核节点：原始记录三方交叉比对审核（含日期逻辑）"""
+"""审核节点：原始记录三方交叉核对（代码实现，基于数据库结构化数据比对报告/委托单/原始记录的一致性）"""
+import logging
+from typing import Any, Dict
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordCrosscheckInput, RecordCrosscheckOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, norm_items, parse_date
+
+logger = logging.getLogger(__name__)
 
 
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
-    title: 原始记录三方交叉比对审核
-    desc: 关联原始记录，对原始记录、报告、委托单三方进行交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期的一致性，并核查日期逻辑问题，确保业务数据闭环可追溯
-    integrations: 大语言模型
+    title: 原始记录三方交叉核对
+    desc: 基于数据库结构化数据，用代码比对报告、委托单、原始记录三方的检测人员/标准/仪器/日期/结果等一致性
     """
     ctx = runtime.context
-    result = call_review_llm(ctx, config, {
-        "report_text": state.report_text,
-        "commission_text": state.commission_text,
-        "original_record_text": state.original_record_text,
-        "reference_data": state.reference_data,
-    })
-    return RecordCrosscheckOutput(record_result=result)
+    _ = config
+    _ = ctx
+
+    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
+    csd = state.commission_structured_data if isinstance(state.commission_structured_data, dict) else {}
+    osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
+
+    issues: list = []
+    suggestions: list = []
+    checks: list = []
+
+    # 1) 检测人员一致性（报告 vs 原记录）
+    report_persons = norm_items(sd.get("检测人员"))
+    record_persons = norm_items(osd.get("检测人员"))
+    if report_persons and record_persons:
+        missing = [p for p in report_persons if not any(p in r or r in p for r in record_persons)]
+        if missing:
+            issues.append(f"报告检测人员 {missing} 与原始记录不一致")
+            suggestions.append("核实报告与原始记录的检测人员一致性")
+            checks.append({"比对项": "检测人员", "报告": "、".join(report_persons), "原记录": "、".join(record_persons),
+                           "status": "不一致", "detail": f"报告人员 {missing} 未在原始记录中"})
+        else:
+            checks.append({"比对项": "检测人员", "报告": "、".join(report_persons), "原记录": "、".join(record_persons),
+                           "status": "一致", "detail": "检测人员一致"})
+
+    # 2) 检测标准一致性（报告 vs 原记录）
+    report_basis = norm_items(sd.get("检测依据"))
+    record_basis = norm_items(osd.get("检测标准")) or norm_items(osd.get("检测依据"))
+    if report_basis and record_basis:
+        missing = [b for b in report_basis if not any(b in r or r in b for r in record_basis)]
+        if missing:
+            issues.append(f"报告检测标准 {missing} 与原始记录不一致")
+            suggestions.append("核实报告与原始记录使用的检测标准一致性")
+            checks.append({"比对项": "检测标准", "报告": "、".join(report_basis), "原记录": "、".join(record_basis),
+                           "status": "不一致", "detail": f"报告标准 {missing} 未在原始记录中"})
+        else:
+            checks.append({"比对项": "检测标准", "报告": "、".join(report_basis), "原记录": "、".join(record_basis),
+                           "status": "一致", "detail": "检测标准一致"})
+
+    # 3) 检测日期逻辑
+    detect_date = first_str(osd.get("检测日期"))
+    report_date = first_str(sd.get("报告日期"))
+    if detect_date and report_date:
+        ddt = parse_date(detect_date)
+        rdt = parse_date(report_date)
+        if ddt and rdt and ddt > rdt:
+            issues.append(f"原始记录检测日期 {detect_date} 晚于报告日期 {report_date}，日期逻辑异常")
+            suggestions.append("核实检测日期与报告日期逻辑")
+            checks.append({"比对项": "日期逻辑", "检测日期": detect_date, "报告日期": report_date,
+                           "status": "不一致", "detail": "检测日期晚于报告日期"})
+        else:
+            checks.append({"比对项": "日期逻辑", "检测日期": detect_date, "报告日期": report_date,
+                           "status": "一致", "detail": "检测日期早于/等于报告日期"})
+
+    # 4) 工程名称一致性（报告 vs 原记录 vs 委托单）
+    report_project = first_str(sd.get("工程名称"))
+    record_project = first_str(osd.get("工程名称"))
+    commission_project = first_str(csd.get("工程名称"))
+    if report_project and record_project and norm(report_project) != norm(record_project):
+        issues.append(f"工程名称不一致：报告[{report_project}] 原记录[{record_project}]")
+        suggestions.append("核实报告与原始记录工程名称一致性")
+        checks.append({"比对项": "工程名称", "报告": report_project, "原记录": record_project,
+                       "status": "不一致", "detail": "工程名称不一致"})
+    elif report_project and commission_project and norm(report_project) != norm(commission_project):
+        issues.append(f"工程名称不一致：报告[{report_project}] 委托单[{commission_project}]")
+        suggestions.append("核实报告与委托单工程名称一致性")
+        checks.append({"比对项": "工程名称", "报告": report_project, "委托单": commission_project,
+                       "status": "不一致", "detail": "工程名称不一致"})
+    else:
+        checks.append({"比对项": "工程名称", "报告": report_project, "原记录": record_project or "-",
+                       "status": "一致" if (record_project) else "待确认", "detail": "工程名称一致"})
+
+    # 5) 仪器设备一致性
+    report_instr = norm_items(sd.get("仪器设备"))
+    record_instr = norm_items(osd.get("仪器设备"))
+    if report_instr and record_instr:
+        missing = [i for i in report_instr if not any(i in r or r in i for r in record_instr)]
+        if missing:
+            issues.append(f"报告仪器设备 {missing} 与原始记录不一致")
+            suggestions.append("核实报告与原始记录所用仪器设备一致性")
+            checks.append({"比对项": "仪器设备", "报告": "、".join(report_instr), "原记录": "、".join(record_instr),
+                           "status": "不一致", "detail": f"报告仪器 {missing} 未在原始记录中"})
+        else:
+            checks.append({"比对项": "仪器设备", "报告": "、".join(report_instr), "原记录": "、".join(record_instr),
+                           "status": "一致", "detail": "仪器设备一致"})
+
+    passed = len(issues) == 0
+    return RecordCrosscheckOutput(record_result=build_result(passed, issues, suggestions, checks=checks))

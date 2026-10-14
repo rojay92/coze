@@ -55,17 +55,17 @@ builder.add_node("aux_knowledge_store", aux_knowledge_store_node, metadata={"typ
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})
 builder.add_node("aux_db_store", aux_db_store_node, metadata={"type": "task"})
 
-# 1. 七个始终执行的并行审核维度 Agent 节点
+# 1. 八个并行审核维度节点（其中七个基于结构化数据用代码实现，仅格式审核保留大模型）
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
-builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "agent", "llm_cfg": "config/keyinfo_audit_llm_cfg.json"})
-builder.add_node("commission_crosscheck", commission_crosscheck_node, metadata={"type": "agent", "llm_cfg": "config/commission_crosscheck_llm_cfg.json"})
+builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "task"})
+builder.add_node("commission_crosscheck", commission_crosscheck_node, metadata={"type": "task"})
 # 原始记录三方比对：仅在携带原始记录时执行（条件分支）
-builder.add_node("record_crosscheck", record_crosscheck_node, metadata={"type": "agent", "llm_cfg": "config/record_crosscheck_llm_cfg.json"})
+builder.add_node("record_crosscheck", record_crosscheck_node, metadata={"type": "task"})
 builder.add_node("record_skip", record_skip_node)
-builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "agent", "llm_cfg": "config/instrument_audit_llm_cfg.json"})
-builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
-builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})
-builder.add_node("qualification_audit", qualification_audit_node, metadata={"type": "agent", "llm_cfg": "config/qualification_audit_llm_cfg.json"})
+builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "task"})
+builder.add_node("standard_audit", standard_audit_node, metadata={"type": "task"})
+builder.add_node("coding_audit", coding_audit_node, metadata={"type": "task"})
+builder.add_node("qualification_audit", qualification_audit_node, metadata={"type": "task"})
 
 # 2. 汇总节点
 builder.add_node("summary_audit", summary_audit_node)
