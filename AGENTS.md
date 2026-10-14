@@ -10,7 +10,9 @@
 | format_audit | `nodes/format_audit_node.py` | agent | 格式规范与完整性审核（封面一致性/页眉页脚/页码/章节/错别字/格式） | - | `config/format_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | agent | 关键信息一致性审核（工程/参建单位/检测依据/证书编号/职称） | - | `config/keyinfo_audit_llm_cfg.json` |
 | commission_crosscheck | `nodes/commission_crosscheck_node.py` | agent | 委托单与报告交叉比对审核 | - | `config/commission_crosscheck_llm_cfg.json` |
-| record_crosscheck | `nodes/record_crosscheck_node.py` | agent | 原始记录/报告/委托单三方交叉比对（含日期逻辑） | - | `config/record_crosscheck_llm_cfg.json` |
+| record_crosscheck | `nodes/record_crosscheck_node.py` | agent | 原始记录/报告/委托单三方交叉比对（含日期逻辑） | 仅携带原始记录时执行 | `config/record_crosscheck_llm_cfg.json` |
+| should_run_record | `graph.py` | condition | 判断是否携带原始记录 | "是"→record_crosscheck, "否"→record_skip | - |
+| record_skip | `nodes/record_skip_node.py` | task | 未携带原始记录时跳过三方比对并返回占位结果 | - | - |
 | instrument_audit | `nodes/instrument_audit_node.py` | agent | 仪器设备审核（检定有效期/标准适配） | - | `config/instrument_audit_llm_cfg.json` |
 | standard_audit | `nodes/standard_audit_node.py` | agent | 标准规范审核（废止状态/适配） | - | `config/standard_audit_llm_cfg.json` |
 | coding_audit | `nodes/coding_audit_node.py` | agent | 编码规则审核（委托/样品/报告编号合规） | - | `config/coding_audit_llm_cfg.json` |

@@ -1,17 +1,36 @@
-"""审核报告工作流 - 主图编排（DAG + 并行审核）"""
+"""审核报告工作流 - 主图编排（DAG + 并行审核，原始记录维度按是否携带条件路由）"""
 from langgraph.graph import StateGraph, END
-from graphs.state import GlobalState, GraphInput, GraphOutput
+from langgraph.runtime import Runtime
+from langchain_core.runnables import RunnableConfig
+from graphs.state import (
+    GlobalState,
+    GraphInput,
+    GraphOutput,
+    ShouldRunRecordInput,
+)
 from graphs.nodes.report_parse_node import report_parse_node
 from graphs.nodes.doc_parse_node import doc_parse_node
 from graphs.nodes.format_audit_node import format_audit_node
 from graphs.nodes.keyinfo_audit_node import keyinfo_audit_node
 from graphs.nodes.commission_crosscheck_node import commission_crosscheck_node
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
+from graphs.nodes.record_skip_node import record_skip_node
 from graphs.nodes.instrument_audit_node import instrument_audit_node
 from graphs.nodes.standard_audit_node import standard_audit_node
 from graphs.nodes.coding_audit_node import coding_audit_node
 from graphs.nodes.qualification_audit_node import qualification_audit_node
 from graphs.nodes.summary_audit_node import summary_audit_node
+
+
+def should_run_record(state: ShouldRunRecordInput) -> str:
+    """
+    title: 是否需要原始记录三方比对
+    desc: 当报告携带原始记录时执行原始记录三方交叉比对，否则跳过该维度审核
+    """
+    if state.original_record_text.strip():
+        return "是"
+    return "否"
+
 
 # 创建状态图（指定图的入参 input_schema 与出参 output_schema）
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
@@ -20,11 +39,13 @@ builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOu
 builder.add_node("report_parse", report_parse_node)
 builder.add_node("doc_parse", doc_parse_node)
 
-# 1. 八个并行审核维度 Agent 节点
+# 1. 七个始终执行的并行审核维度 Agent 节点
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("keyinfo_audit", keyinfo_audit_node, metadata={"type": "agent", "llm_cfg": "config/keyinfo_audit_llm_cfg.json"})
 builder.add_node("commission_crosscheck", commission_crosscheck_node, metadata={"type": "agent", "llm_cfg": "config/commission_crosscheck_llm_cfg.json"})
+# 原始记录三方比对：仅在携带原始记录时执行（条件分支）
 builder.add_node("record_crosscheck", record_crosscheck_node, metadata={"type": "agent", "llm_cfg": "config/record_crosscheck_llm_cfg.json"})
+builder.add_node("record_skip", record_skip_node)
 builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "agent", "llm_cfg": "config/instrument_audit_llm_cfg.json"})
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})
@@ -39,22 +60,33 @@ builder.set_entry_point("report_parse")
 # 0 -> 资料解析
 builder.add_edge("report_parse", "doc_parse")
 
-# 资料解析完成后，进入八个并行审核维度
+# 资料解析完成后，进入七个始终执行的并行审核维度
 builder.add_edge("doc_parse", "format_audit")
 builder.add_edge("doc_parse", "keyinfo_audit")
 builder.add_edge("doc_parse", "commission_crosscheck")
-builder.add_edge("doc_parse", "record_crosscheck")
 builder.add_edge("doc_parse", "instrument_audit")
 builder.add_edge("doc_parse", "standard_audit")
 builder.add_edge("doc_parse", "coding_audit")
 builder.add_edge("doc_parse", "qualification_audit")
 
-# 八个并行审核分支全部完成后，汇聚到汇总节点
+# 原始记录三方比对：条件路由（根据是否携带原始记录）
+builder.add_conditional_edges(
+    source="doc_parse",
+    path=should_run_record,
+    path_map={
+        "是": "record_crosscheck",
+        "否": "record_skip",
+    },
+)
+
+# 七个始终执行分支 + 原始记录分支（比对或跳过）全部完成后，汇聚到汇总节点
 builder.add_edge(
-    ["format_audit", "keyinfo_audit", "commission_crosscheck", "record_crosscheck",
+    ["format_audit", "keyinfo_audit", "commission_crosscheck",
      "instrument_audit", "standard_audit", "coding_audit", "qualification_audit"],
     "summary_audit"
 )
+builder.add_edge("record_crosscheck", "summary_audit")
+builder.add_edge("record_skip", "summary_audit")
 
 builder.add_edge("summary_audit", END)
 

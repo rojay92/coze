@@ -122,6 +122,21 @@ class RecordCrosscheckOutput(BaseModel):
     record_result: dict = Field(..., description="原始记录三方交叉比对审核结果(含日期逻辑)")
 
 
+class ShouldRunRecordInput(BaseModel):
+    """条件分支输入：判断是否需要执行原始记录三方比对"""
+    original_record_text: str = Field(..., description="原始记录文本，为空表示未上传原始记录")
+
+
+class RecordSkipInput(BaseModel):
+    """原始记录跳过节点输入"""
+    original_record_text: str = Field(default="", description="原始记录文本")
+
+
+class RecordSkipOutput(BaseModel):
+    """原始记录跳过节点输出"""
+    record_result: dict = Field(..., description="未携带原始记录时跳过审核的占位结果")
+
+
 class InstrumentAuditInput(BaseModel):
     """仪器设备审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
