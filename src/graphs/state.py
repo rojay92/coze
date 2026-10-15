@@ -11,7 +11,7 @@ class GlobalState(BaseModel):
     entrust_text: str = Field(default="", description="委托单解析出的全文文本")
     original_record_text: str = Field(default="", description="各原始记录解析文本的聚合")
     original_record_texts: list = Field(default=[], description="多份原始记录各自解析出的全文文本列表")
-    reference_data: str = Field(default="", description="参考数据：标准规范、人员、仪器设备、资质范围、编码规则等")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 系统获取的参考数据：人员、仪器设备、标准规范、编码规则、资质范围等")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     report_no: str = Field(default="", description="报告编号")
@@ -62,7 +62,6 @@ class GraphInput(BaseModel):
     report: Optional[File] = Field(default=None, description="待审核的检测报告文件")
     entrust: Optional[File] = Field(default=None, description="委托单文件（可为空，未传表示无委托单）")
     original_records: Optional[List[File]] = Field(default=None, description="原始记录文件数组（可为空，未传或传一份无效记录表示无有效原始记录）")
-    reference_data: str = Field(default="", description="参考数据JSON/文本：标准规范及状态、仪器设备及检定有效期、人员及证书职称、机构资质范围、编码规则")
 
 
 class GraphOutput(BaseModel):
@@ -122,6 +121,16 @@ class ExtractInputsOutput(BaseModel):
     entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
     original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
     upload_check: dict = Field(default={}, description="报告/委托单/原始记录上传情况")
+
+
+class LimsReferenceFetchInput(BaseModel):
+    """LIMS 参考数据获取节点输入"""
+    report_no: str = Field(default="", description="报告编号，可用于 LIMS 查询关联参考数据")
+
+
+class LimsReferenceFetchOutput(BaseModel):
+    """LIMS 参考数据获取节点输出"""
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 系统获取的参考数据：人员、仪器设备、标准规范、编码规则、资质范围等")
 
 
 class ReportParseInput(BaseModel):
@@ -290,7 +299,7 @@ class TypoLogicAuditOutput(BaseModel):
 class KeyinfoAuditInput(BaseModel):
     """关键信息一致性审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
-    reference_data: str = Field(..., description="参考数据(人员、证书、职称等)")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(人员、证书、职称等)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测依据、人员、参建单位等)")
 
 
@@ -312,7 +321,7 @@ class CompletenessAuditOutput(BaseModel):
 class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
     entrust_text: str = Field(..., description="委托单全文文本")
-    reference_data: str = Field(..., description="参考数据")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据")
     structured_data: dict = Field(default={}, description="报告结构化数据")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
 
@@ -326,7 +335,7 @@ class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
     entrust_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
-    reference_data: str = Field(..., description="参考数据")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据")
     structured_data: dict = Field(default={}, description="报告结构化数据")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
@@ -369,7 +378,7 @@ class InstrumentAuditInput(BaseModel):
     """仪器适配与超期审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
-    reference_data: str = Field(..., description="参考数据(仪器设备及检定有效期)")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(仪器设备及检定有效期)")
     structured_data: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
     original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
 
@@ -382,7 +391,7 @@ class InstrumentAuditOutput(BaseModel):
 class StandardAuditInput(BaseModel):
     """标准适配及废止审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
-    reference_data: str = Field(..., description="参考数据(标准规范及状态)")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(标准规范及状态)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测依据等)")
 
 
@@ -396,7 +405,7 @@ class CodingAuditInput(BaseModel):
     report_text: str = Field(..., description="报告全文文本")
     entrust_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录全文文本")
-    reference_data: str = Field(..., description="参考数据(编码规则)")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(编码规则)")
     structured_data: dict = Field(default={}, description="报告结构化数据(报告编号、委托编号、样品编号等)")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
@@ -411,7 +420,7 @@ class QualificationAuditInput(BaseModel):
     """资质范围审核节点输入"""
     report_text: str = Field(..., description="报告全文文本")
     entrust_text: str = Field(..., description="委托单全文文本")
-    reference_data: str = Field(..., description="参考数据(机构资质范围/检测能力附表)")
+    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(机构资质范围/检测能力附表)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数等)")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据(检测项目等)")
 

@@ -9,6 +9,7 @@ from graphs.state import (
     GraphOutput,
 )
 from graphs.nodes.input_extract_node import extract_inputs_node
+from graphs.nodes.lims_reference_fetch_node import lims_reference_fetch_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.db_store_node import db_store_node
@@ -34,8 +35,9 @@ from graphs.nodes.report_webview_node import report_webview_node
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：输入文本提取 + 统一知识库存入 ----
+# ---- 阶段一：输入文本提取 + 统一知识库存入 + LIMS参考数据获取 ----
 builder.add_node("extract_inputs", extract_inputs_node)
+builder.add_node("lims_reference_fetch", lims_reference_fetch_node)
 
 # ---- 阶段二：结构化数据抽取（报告 / 委托单及原始记录） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})              # 报告→结构化抽取
@@ -75,8 +77,9 @@ builder.add_node("report_webview", report_webview_node, metadata={"type": "task"
 # ---- 边编排 ----
 builder.set_entry_point("extract_inputs")
 
-# 文本提取+知识库存入 → 结构化抽取（报告 → 委托单/原始记录，依赖 report_id）
-builder.add_edge("extract_inputs", "structured_extract")
+# 文本提取+知识库存入 → LIMS参考数据获取 → 结构化抽取（报告 → 委托单/原始记录，依赖 report_id）
+builder.add_edge("extract_inputs", "lims_reference_fetch")
+builder.add_edge("lims_reference_fetch", "structured_extract")
 builder.add_edge("structured_extract", "aux_structured_extract")
 
 # 结构化抽取完成 → 统一数据库入库

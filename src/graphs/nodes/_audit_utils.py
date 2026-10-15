@@ -1,7 +1,7 @@
 """审核工作流 - 代码化审核公共工具
 
 提供 JSON 解析、字符串归一化、日期解析与比对、集合包含判断、编码正则校验等能力，
-供各维度审核节点在无需调用大模型时，基于结构化数据(LIMS reference_data)与抽取的结构化字段做比对判断。
+供各维度审核节点在无需调用大模型时，基于 LIMS 参考数据(lims_reference_data)与抽取的结构化字段做比对判断。
 """
 import json
 import re
@@ -110,7 +110,7 @@ def parse_date(v: Any) -> Optional[date]:
 def validate_code(rule: str, value: str) -> tuple:
     """依据编码规则描述校验编码格式，返回 (是否合规, 说明)。
 
-    rule 描述见 reference_data 中编码规则字段，例如 "格式 WT+8位日期+区域码，如 WT20230701001"。
+    rule 描述见 lims_reference_data 中编码规则字段，例如 "格式 WT+8位日期+区域码，如 WT20230701001"。
     通过从描述中提取前缀(如 WT/YP/BG)与数字位宽规则，用正则校验。
     """
     val = (value or "").strip()
