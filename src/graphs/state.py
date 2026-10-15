@@ -151,8 +151,9 @@ class KnowledgeStoreOutput(BaseModel):
 
 class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，优先从此读取报告内容")
-    report_text: str = Field(default="", description="报告全文文本，当知识库读取失败时作为回退")
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
 
 
@@ -203,10 +204,12 @@ class AuxKnowledgeStoreOutput(BaseModel):
 class AuxStructuredExtractInput(BaseModel):
     """委托单/原始记录结构化数据抽取节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，优先从此读取委托单内容")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，优先从此读取原始记录内容")
-    entrust_text: str = Field(default="", description="委托单全文文本，为空表示未上传；当知识库读取失败时作为回退")
-    original_record_text: str = Field(default="", description="原始记录聚合全文文本，为空表示未上传；当知识库读取失败时作为回退")
+    entrust_text: str = Field(default="", description="委托单全文文本，优先复用已解析内容；为空表示未上传")
+    original_record_text: str = Field(default="", description="原始记录聚合全文文本，优先复用已解析内容；为空表示未上传")
+    entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，文本为空时从此读取")
+    original_records_library: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
+    entrust_url: str = Field(default="", description="委托单文件地址，文本和知识库都为空时重新解析兜底")
+    original_record_url: str = Field(default="", description="原始记录文件地址，文本和知识库都为空时重新解析兜底")
 
 
 class AuxStructuredExtractOutput(BaseModel):
@@ -250,8 +253,9 @@ class DocParseOutput(BaseModel):
 
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，优先从此读取报告内容")
-    report_text: str = Field(default="", description="报告全文文本，当知识库读取失败时作为回退")
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
@@ -263,8 +267,9 @@ class CoverAuditOutput(BaseModel):
 
 class FormatAuditInput(BaseModel):
     """文档格式审核节点输入"""
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，优先从此读取报告内容")
-    report_text: str = Field(default="", description="报告全文文本，当知识库读取失败时作为回退")
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
     report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
@@ -276,8 +281,9 @@ class FormatAuditOutput(BaseModel):
 
 class TypoLogicAuditInput(BaseModel):
     """错别字与语言逻辑审核节点输入"""
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，优先从此读取报告内容")
-    report_text: str = Field(default="", description="报告全文文本，当知识库读取失败时作为回退")
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
 
 
 class TypoLogicAuditOutput(BaseModel):

@@ -7,7 +7,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import StructuredExtractInput, StructuredExtractOutput
 from graphs.nodes._llm_helper import call_review_llm
-from graphs.nodes._knowledge_helper import fetch_full_text_from_knowledge
+from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
@@ -19,16 +19,19 @@ def _safe_str(v: Any) -> str:
 def structured_extract_node(state: StructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]) -> StructuredExtractOutput:
     """
     title: 审核结构化数据抽取
-    desc: 从知识库读取报告内容（解析仅在 extract_inputs 中执行一次），调用大模型从报告全文及系统元数据中抽取需要审核的结构化数据（报告编号、工程信息、参建单位、检测依据、人员、检测项目、日期、仪器、编号等），并生成报告业务ID
+    desc: 按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，调用大模型从报告全文及系统元数据中抽取需要审核的结构化数据（报告编号、工程信息、参建单位、检测依据、人员、检测项目、日期、仪器、编号等），并生成报告业务ID。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 优先从知识库读取报告内容；解析文档只在 extract_inputs 节点执行一次
-    report_text = fetch_full_text_from_knowledge(ctx, state.report_library, title="报告")
-    if not report_text.strip():
-        report_text = state.report_text or ""
-        logger.info("知识库未返回报告内容，回退到 state.report_text")
+    # 统一文档内容获取策略：优先复用已解析文本，其次知识库，最后重新解析 URL
+    report_text = resolve_document_text(
+        ctx,
+        text=state.report_text,
+        library_ids=state.report_library,
+        file_url=state.report_url,
+        title="报告",
+    )
 
     # 解析系统元数据，用于补充抽取与生成 report_id
     meta_dict: Dict[str, Any] = {}

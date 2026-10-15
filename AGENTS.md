@@ -6,12 +6,12 @@
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
 | extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
-| structured_extract | `nodes/structured_extract_node.py` | agent | 从知识库(report_library)读取报告原文，抽取报告结构化数据并生成 report_id；知识库读取失败/内容过短时回退到 report_text | - | `config/structured_extract_llm_cfg.json` |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 从知识库(entrust_library/original_records_library)读取委托单、原始记录原文，抽取结构化数据（以 report_id 关联）；委托单与原始记录文本均为空时直接返回空对象，不调用 LLM，避免幻觉数据污染；知识库读取失败/内容过短时回退到 entrust_text/original_record_text | - | `config/aux_structured_extract_llm_cfg.json` |
+| structured_extract | `nodes/structured_extract_node.py` | agent | 按"已解析文本 > 知识库 > 重新解析URL"获取报告原文，抽取报告结构化数据并生成 report_id | - | `config/structured_extract_llm_cfg.json` |
+| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 按"已解析文本 > 知识库 > 重新解析URL"获取委托单、原始记录原文，抽取结构化数据（以 report_id 关联）；委托单与原始记录文本均为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
 | db_store | `nodes/db_store_node.py` | task | 统一入库：报告/委托单/原始记录结构化数据按 report_id 分别写入 `report_records`、`commission_records`、`original_record_records` 表 | - | - |
-| cover_audit | `nodes/cover_audit_node.py` | agent | 从知识库(report_library)读取报告原文，审核封面内容（关键字段提取齐全性）；知识库读取失败/内容过短时回退到 report_text | - | `config/cover_audit_llm_cfg.json` |
-| format_audit | `nodes/format_audit_node.py` | agent | 从知识库(report_library)读取报告原文，审核文档格式（封面一致性/页眉页脚/页码/章节/序号/格式）；知识库读取失败/内容过短时回退到 report_text | - | `config/format_audit_llm_cfg.json` |
-| typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 从知识库(report_library)读取报告原文，审核错别字与语言逻辑；知识库读取失败/内容过短时回退到 report_text | - | `config/typo_logic_audit_llm_cfg.json` |
+| cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库 > 重新解析URL"获取报告原文，审核封面内容（关键字段提取齐全性） | - | `config/cover_audit_llm_cfg.json` |
+| format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库 > 重新解析URL"获取报告原文，审核文档格式（封面一致性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
+| typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 按"已解析文本 > 知识库 > 重新解析URL"获取报告原文，审核错别字与语言逻辑 | - | `config/typo_logic_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（工程/参建单位/检测依据废止/人员证书职称/仪器/委托编号） | - | - |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单或内容为空时跳过 | - | - |
@@ -51,5 +51,5 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 - 文本/图片提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；多模态OCR与图片识别用大语言模型视觉能力
 - db_store 使用数据库技能（Supabase SDK），将报告/委托单/原始记录结构化数据分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联
 - report_webview 使用对象存储技能（S3SyncStorage），将渲染的 HTML 网页上传并返回签名 URL
-- agent 节点公共工具位于 `nodes/_llm_helper.py`（call_review_llm / parse_json_response）和 `nodes/_knowledge_helper.py`（fetch_full_text_from_knowledge：按 doc_id 从知识库检索文本并拼接；读取失败/内容过短时回退到 state 文本）
+- agent 节点公共工具位于 `nodes/_llm_helper.py`（call_review_llm / parse_json_response）和 `nodes/_knowledge_helper.py`（resolve_document_text：统一按"已解析文本 > 知识库 > 重新解析 URL"获取文档内容；fetch_full_text_from_knowledge 和 reparse_text_from_url 为内部子步骤）
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`
