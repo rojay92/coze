@@ -256,7 +256,7 @@ class CoverAuditInput(BaseModel):
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
+    report_no: str = Field(default="", description="报告编号，用于调用 LIMS 工作流获取系统封面数据")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
 
