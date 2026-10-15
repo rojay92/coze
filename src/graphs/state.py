@@ -7,6 +7,7 @@ from utils.file.file import File
 class GlobalState(BaseModel):
     """工作流全局过程状态（LangGraph 自动合并各节点输出）"""
     # ---- 输入原始数据 ----
+    lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     report_text: str = Field(default="", description="检测报告解析出的全文文本")
     entrust_text: str = Field(default="", description="委托单解析出的全文文本")
     original_record_text: str = Field(default="", description="各原始记录解析文本的聚合")
@@ -65,6 +66,7 @@ class GraphInput(BaseModel):
     report: Optional[File] = Field(default=None, description="待审核的检测报告文件")
     entrust: Optional[File] = Field(default=None, description="委托单文件（可为空，未传表示无委托单）")
     original_records: Optional[List[File]] = Field(default=None, description="原始记录文件数组（可为空，未传或传一份无效记录表示无有效原始记录）")
+    lyName: Optional[str] = Field(default=None, description="领域名称")
 
 
 class GraphOutput(BaseModel):
