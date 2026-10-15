@@ -424,16 +424,13 @@ class StandardAuditOutput(BaseModel):
 
 class CodingRuleFetchInput(BaseModel):
     """编码规则获取节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，作为编码规则检索工作流的入参，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    cover_extract_data: dict = Field(default={}, description="封面抽取结果（从 cover_data.test_category 取业务类型）")
-    structured_data: dict = Field(default={}, description="报告结构化数据（兜底取检测类别）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（工作流开始节点输入参数），作为编码规则检索工作流dzm_number_rules_search的查询条件")
 
 
 class CodingRuleFetchOutput(BaseModel):
     """编码规则获取节点输出"""
     coding_rules_text: str = Field(default="", description="检索到的编码规则原文（报告编号/委托编号/任务编号/样品编号规则）")
-    coding_rule_status: dict = Field(default={}, description="获取过程状态：business_type业务类型、workflow_configured通道1是否已配置、rule_source规则来源（workflow/knowledge/空）")
+    coding_rule_status: dict = Field(default={}, description="获取过程状态：business_type领域名称(lyName)、workflow_configured通道1是否已配置、rule_source规则来源（workflow/knowledge/空）、failed_reasons失败原因清单")
 
 
 class CodingAuditInput(BaseModel):

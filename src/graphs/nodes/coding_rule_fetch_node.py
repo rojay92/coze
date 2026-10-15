@@ -1,7 +1,7 @@
-"""编码规则获取节点：调用资源库编码规则检索工作流获取编码规则原文
+"""编码规则获取节点：按领域名称(lyName)调用资源库编码规则检索工作流获取编码规则原文
 
 双通道策略：
-1. 资源库工作流 dzm_number_rules_search（编码规则知识库检索，入参 report_text，出参 output）
+1. 资源库工作流 dzm_number_rules_search（编码规则知识库检索，入参 lyName 领域名称，出参 output）
 2. 工作区知识库 coding_rules 数据集（兜底）
 """
 import logging
@@ -16,11 +16,10 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingRuleFetchInput, CodingRuleFetchOutput
-from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
-# 资源库编码规则检索工作流（dzm_number_rules_search：入参 report_text，出参 output）
+# 资源库编码规则检索工作流（dzm_number_rules_search：入参 lyName 领域名称，出参 output）
 CODING_RULE_WORKFLOW_ID: str = "7696039798683680819"
 
 # 工作区知识库编码规则数据集名称
@@ -29,43 +28,24 @@ CODING_RULE_TOP_K: int = 20
 MIN_RULE_TEXT_LEN: int = 30
 
 
-def _extract_business_type(state: CodingRuleFetchInput) -> str:
-    """提取业务类型：优先封面抽取的检测类别，兜底报告结构化数据"""
-    cover_data = state.cover_extract_data if isinstance(state.cover_extract_data, dict) else {}
-    if cover_data.get("is_cover"):
-        inner = cover_data.get("cover_data")
-        if isinstance(inner, dict):
-            category = str(inner.get("test_category", "") or "").strip()
-            if category:
-                return category
+def _fetch_rule_from_workflow(ly_name: str) -> str:
+    """通道1：按领域名称调用资源库编码规则检索工作流 dzm_number_rules_search，返回规则文本
 
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    category = str(sd.get("检测类别", "") or "").strip()
-    if category:
-        return category
-    return ""
-
-
-def _fetch_rule_from_workflow(report_text: str, business_type: str) -> str:
-    """通道1：调用资源库编码规则检索工作流 dzm_number_rules_search，返回规则文本
-
-    工作流入参：report_text（报告全文，工作流内部检索编码规则知识库）
+    工作流入参：lyName（领域名称，必填，工作流内部按领域检索编码规则知识库）
     工作流出参：output（检索到的编码规则原文）
     """
     if not CODING_RULE_WORKFLOW_ID:
         logger.info("未配置编码规则 Workflow ID，跳过通道1")
         return ""
 
+    ly_name = (ly_name or "").strip()
+    if not ly_name:
+        logger.warning("未提供领域名称(lyName)，无法调用编码规则检索工作流")
+        return ""
+
     token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
     if not token:
         logger.warning("未配置 COZE_WORKLOAD_API_TOKEN，无法调用编码规则 Workflow")
-        return ""
-
-    # 报告全文优先；文本为空时用业务类型+编号关键词组合兜底
-    wf_input: str = report_text.strip()
-    if not wf_input:
-        wf_input = f"{business_type} 编码规则 报告编号 委托编号 任务编号 样品编号".strip()
-    if not wf_input:
         return ""
 
     base_url: str = os.environ.get("COZE_API_BASE_URL", "https://api.coze.cn")
@@ -86,7 +66,7 @@ def _fetch_rule_from_workflow(report_text: str, business_type: str) -> str:
             headers=headers,
             json={
                 "workflow_id": CODING_RULE_WORKFLOW_ID,
-                "parameters": {"report_text": wf_input},
+                "parameters": {"lyName": ly_name},
             },
             timeout=60,
         )
@@ -125,13 +105,14 @@ def _fetch_rule_from_workflow(report_text: str, business_type: str) -> str:
         return rule.strip()
     if isinstance(rule, dict):
         return json.dumps(rule, ensure_ascii=False)
-    logger.info("编码规则 Workflow 检索结果为空")
+    logger.info(f"编码规则 Workflow 按领域[{ly_name}]检索结果为空")
     return ""
 
 
-def _fetch_rule_from_knowledge(ctx: Context, business_type: str) -> str:
-    """通道2：检索工作区知识库 coding_rules 数据集，返回规则文本"""
-    query = f"{business_type} 编码规则 报告编号 委托编号 任务编号 样品编号 段位 长度 固定值" if business_type else "编码规则 报告编号 委托编号 任务编号 样品编号 段位 长度 固定值"
+def _fetch_rule_from_knowledge(ctx: Context, ly_name: str) -> str:
+    """通道2：按领域名称检索工作区知识库 coding_rules 数据集，返回规则文本"""
+    ly_name = (ly_name or "").strip()
+    query = f"{ly_name} 编码规则 报告编号 委托编号 任务编号 样品编号 段位 长度 固定值" if ly_name else "编码规则 报告编号 委托编号 任务编号 样品编号 段位 长度 固定值"
     client = KnowledgeClient(config=Config(), ctx=ctx)
     try:
         response = client.search(
@@ -180,39 +161,33 @@ def coding_rule_fetch_node(
 ) -> CodingRuleFetchOutput:
     """
     title: 编码规则获取
-    desc: 调用资源库编码规则检索工作流（dzm_number_rules_search，入参报告全文）获取编码规则原文，未命中时兜底检索工作区编码规则知识库数据集，返回报告编号/委托编号/任务编号/样品编号的编码规则原文（段位/长度/类型/固定值/含义）
+    desc: 以工作流输入的领域名称(lyName)调用资源库编码规则检索工作流（dzm_number_rules_search，入参lyName）获取编码规则原文，未命中时兜底检索工作区编码规则知识库数据集，返回报告编号/委托编号/任务编号/样品编号的编码规则原文（段位/长度/类型/固定值/含义）
     integrations: Coze工作流, 扣子知识库
     """
     ctx = runtime.context
     _ = config
 
-    business_type = _extract_business_type(state)
+    ly_name = (state.lyName or "").strip()
     workflow_configured = bool(CODING_RULE_WORKFLOW_ID)
     rule_source: str = ""
-    if business_type:
-        logger.info(f"编码规则检索业务类型: {business_type}")
+    if ly_name:
+        logger.info(f"编码规则检索领域名称(lyName): {ly_name}")
     else:
-        logger.warning("未提取到业务类型（检测类别），使用通用检索词")
+        logger.warning("工作流入参未提供领域名称(lyName)")
 
-    # 报告全文（已解析文本 > 知识库），作为编码规则检索工作流的入参
-    report_text = resolve_document_text(
-        ctx,
-        text=state.report_text,
-        library_ids=state.report_library,
-        title="报告",
-    )
-
+    # 通道1：资源库工作流按领域名称检索（lyName 为空时跳过，其入参必填）
     rule_text: Optional[str] = ""
-    rule_text = _fetch_rule_from_workflow(report_text or "", business_type)
+    rule_text = _fetch_rule_from_workflow(ly_name)
     if rule_text:
         rule_source = "workflow"
+    # 通道2：工作区知识库兜底
     if not rule_text:
-        rule_text = _fetch_rule_from_knowledge(ctx, business_type)
+        rule_text = _fetch_rule_from_knowledge(ctx, ly_name)
         if rule_text:
             rule_source = "knowledge"
 
     status: Dict[str, Any] = {
-        "business_type": business_type,
+        "business_type": ly_name,
         "workflow_configured": workflow_configured,
         "rule_source": rule_source,
     }
@@ -221,12 +196,12 @@ def coding_rule_fetch_node(
         reasons: List[str] = []
         if not workflow_configured:
             reasons.append("资源库编码规则检索Workflow未配置(CODING_RULE_WORKFLOW_ID为空)")
+        elif not ly_name:
+            reasons.append("工作流入参未提供领域名称(lyName)，无法调用编码规则检索工作流")
         else:
-            reasons.append(f"资源库编码规则检索Workflow({CODING_RULE_WORKFLOW_ID})未返回规则内容")
-        if not business_type:
-            reasons.append("未提取到业务类型(封面非标准封面且结构化数据缺少检测类别)")
+            reasons.append(f"资源库编码规则检索Workflow({CODING_RULE_WORKFLOW_ID})按领域[{ly_name}]未返回规则内容")
         reasons.append("工作区coding_rules知识库未检索到规则文档")
-        logger.warning(f"业务类型[{business_type or '未知'}]编码规则获取失败: {'; '.join(reasons)}")
+        logger.warning(f"领域[{ly_name or '未知'}]编码规则获取失败: {'; '.join(reasons)}")
         return CodingRuleFetchOutput(coding_rules_text="", coding_rule_status={**status, "failed_reasons": reasons})
 
     logger.info(f"编码规则获取成功（来源: {rule_source}），长度 {len(rule_text)}")

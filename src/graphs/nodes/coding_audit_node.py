@@ -61,11 +61,11 @@ def coding_audit_node(
             reason = "编码规则获取失败"
         business_type = str(status.get("business_type", "") or "").strip()
         if business_type:
-            reason += f"（业务类型: {business_type}）"
+            reason += f"（领域名称lyName: {business_type}）"
         return CodingAuditOutput(coding_result={
             "passed": True,
             "issues": [],
-            "suggestions": ["配置资源库编码规则包装Workflow的workflow_id，或将该业务类型的编码规则文档录入工作区coding_rules知识库"],
+            "suggestions": [f"在资源库编码规则知识库中录入领域[{business_type or '未指定'}]的编码规则文档（含编号段位/长度/类型/固定值/含义），或将该领域编码规则录入工作区coding_rules知识库"],
             "checks": [],
             "skipped": True,
             "reason": reason,

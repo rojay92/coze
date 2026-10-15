@@ -97,7 +97,7 @@ builder.add_edge("number_extract", "cover_extract")
 # 三路全部完成 → 汇聚到结构化抽取汇总节点
 builder.add_edge(["lims_reference_fetch", "standard_extract", "cover_extract"], "structured_extract")
 
-# 结构化汇总 → 委托单/原始记录抽取（依赖 report_id）与 编码规则获取（依赖封面/检测类别）并行
+# 结构化汇总 → 委托单/原始记录抽取（依赖 report_id）与 编码规则获取（依赖工作流入参领域名称lyName）并行
 builder.add_edge("structured_extract", "aux_structured_extract")
 builder.add_edge("structured_extract", "coding_rule_fetch")
 
