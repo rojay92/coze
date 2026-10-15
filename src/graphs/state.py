@@ -15,14 +15,10 @@ class GlobalState(BaseModel):
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     report_no: str = Field(default="", description="报告编号")
-    report_url: str = Field(default="", description="报告文件地址")
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 report_id 关联） ----
-    entrust_url: str = Field(default="", description="委托单文件地址")
-    original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
-    original_record_urls: list = Field(default=[], description="多份原始记录各自的文件地址列表")
     entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
     entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表")
@@ -113,10 +109,6 @@ class ExtractInputsOutput(BaseModel):
     entrust_text: str = Field(default="", description="委托单全文文本")
     original_record_texts: list = Field(default=[], description="各原始记录全文文本列表")
     original_record_text: str = Field(default="", description="各原始记录全文文本聚合")
-    report_url: str = Field(default="", description="报告文件地址")
-    entrust_url: str = Field(default="", description="委托单文件地址")
-    original_record_urls: list = Field(default=[], description="各原始记录文件地址列表")
-    original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
     report_library: list = Field(default=[], description="报告存入知识库的文档ID列表")
     entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
     original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
@@ -142,7 +134,6 @@ class ReportParseOutput(BaseModel):
     """报告解析节点输出"""
     report_text: str = Field(..., description="报告全文文本")
     report_no: str = Field(default="", description="报告编号")
-    report_url: str = Field(default="", description="报告文件地址")
 
 
 class KnowledgeStoreInput(BaseModel):
@@ -160,7 +151,6 @@ class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
 
 
 class StructuredExtractOutput(BaseModel):
@@ -174,11 +164,8 @@ class DbStoreInput(BaseModel):
     """审核数据统一数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
     report_no: str = Field(..., description="报告编号")
-    report_url: str = Field(default="", description="报告文件地址")
     structured_data: dict = Field(default={}, description="审核所需结构化数据")
     report_library: list = Field(default=[], description="报告知识库文档ID列表")
-    entrust_url: str = Field(default="", description="委托单文件地址")
-    original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
     entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
     entrust_library: list = Field(default=[], description="委托单知识库文档ID列表")
@@ -214,8 +201,6 @@ class AuxStructuredExtractInput(BaseModel):
     original_record_text: str = Field(default="", description="原始记录聚合全文文本，优先复用已解析内容；为空表示未上传")
     entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，文本为空时从此读取")
     original_records_library: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
-    entrust_url: str = Field(default="", description="委托单文件地址，文本和知识库都为空时重新解析兜底")
-    original_record_url: str = Field(default="", description="原始记录文件地址，文本和知识库都为空时重新解析兜底")
 
 
 class AuxStructuredExtractOutput(BaseModel):
@@ -227,9 +212,6 @@ class AuxStructuredExtractOutput(BaseModel):
 class AuxDbStoreInput(BaseModel):
     """委托单/原始记录数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_url: str = Field(default="", description="委托单文件地址")
-    original_record_url: str = Field(default="", description="原始记录文件地址（首份/聚合）")
-    original_record_urls: list = Field(default=[], description="多份原始记录文件地址列表")
     entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
     entrust_library: list = Field(default=[], description="委托单知识库文档ID列表")
@@ -252,8 +234,6 @@ class DocParseOutput(BaseModel):
     """委托资料解析节点输出"""
     entrust_text: str = Field(..., description="委托单全文文本")
     original_record_text: str = Field(..., description="原始记录聚合全文文本")
-    entrust_url: str = Field(default="", description="委托单文件地址")
-    original_record_url: str = Field(default="", description="原始记录文件地址")
     upload_check: dict = Field(..., description="资料上传检查结果")
 
 
@@ -261,7 +241,6 @@ class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
     report_no: str = Field(default="", description="报告编号，用于调用 LIMS 工作流获取系统封面数据")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
@@ -275,7 +254,6 @@ class FormatAuditInput(BaseModel):
     """文档格式审核节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
 
 
@@ -288,7 +266,6 @@ class TypoLogicAuditInput(BaseModel):
     """错别字与语言逻辑审核节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
 
 
 class TypoLogicAuditOutput(BaseModel):

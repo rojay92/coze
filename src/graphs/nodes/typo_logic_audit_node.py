@@ -18,7 +18,6 @@ def typo_logic_audit_node(state: TypoLogicAuditInput, config: RunnableConfig, ru
         ctx,
         text=state.report_text,
         library_ids=state.report_library,
-        file_url=state.report_url,
         title="报告",
     )
     result = call_review_llm(ctx, config, {"report_text": report_text})

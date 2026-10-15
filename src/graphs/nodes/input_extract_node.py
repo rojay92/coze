@@ -167,31 +167,22 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
     _ = config
 
     # 报告（必传）
-    report_url = ""
     report_text = ""
     if state.report is not None:
         report_text = _extract_file_text(ctx, state.report)
-        report_url = state.report.url or ""
 
     # 委托单（可空）
-    entrust_url = ""
     entrust_text = ""
     if state.entrust is not None:
         entrust_text = _extract_file_text(ctx, state.entrust)
-        entrust_url = state.entrust.url or ""
 
     # 原始记录（数组，可空）
     record_texts: List[str] = []
-    record_urls: List[str] = []
     if state.original_records:
         for rf in state.original_records:
             t = _extract_file_text(ctx, rf)
             record_texts.append(t)
-            u = rf.url or ""
-            if u:
-                record_urls.append(u)
     original_record_text = "\n\n".join([t for t in record_texts if t.strip()]).strip()
-    original_record_url = record_urls[0] if record_urls else ""
 
     # 上传情况
     items = [
@@ -219,10 +210,6 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
         entrust_text=entrust_text,
         original_record_texts=record_texts,
         original_record_text=original_record_text,
-        report_url=report_url,
-        entrust_url=entrust_url,
-        original_record_urls=record_urls,
-        original_record_url=original_record_url,
         report_library=report_library,
         entrust_library=entrust_library,
         original_records_library=record_library,

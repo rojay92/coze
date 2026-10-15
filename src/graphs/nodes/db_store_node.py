@@ -75,7 +75,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
     report_row = {
         "report_id": state.report_id,
         "report_no": state.report_no or "",
-        "report_url": state.report_url or "",
+        "report_url": "",
         "project_name": str(project_name) if project_name else None,
         "client_name": str(client_name) if client_name else None,
         "org_name": str(org_name) if org_name else None,
@@ -91,7 +91,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
         cd = state.entrust_structured_data
         entrust_row = {
             "report_id": state.report_id,
-            "commission_url": state.entrust_url or "",
+            "commission_url": "",
             "commission_text": "",
             "project_name": str(cd.get("工程名称") or cd.get("project_name") or ""),
             "client_name": str(cd.get("委托单位") or cd.get("client_name") or ""),
@@ -108,7 +108,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
         rd = state.original_record_structured_data
         record_row = {
             "report_id": state.report_id,
-            "record_url": state.original_record_url or "",
+            "record_url": "",
             "record_text": "",
             "project_name": str(rd.get("工程名称") or rd.get("project_name") or ""),
             "org_name": "",

@@ -17,17 +17,16 @@ def aux_structured_extract_node(
 ) -> AuxStructuredExtractOutput:
     """
     title: 委托单及原始记录结构化数据抽取
-    desc: 按"已解析文本 > 知识库 > 重新解析URL"的顺序获取委托单、原始记录内容，调用大模型分别抽取需要审核的结构化数据，与报告通过 report_id 关联。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 按"已解析文本 > 知识库"的顺序获取委托单、原始记录内容，调用大模型分别抽取需要审核的结构化数据，与报告通过 report_id 关联。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 统一文档内容获取策略：优先复用已解析文本，其次知识库，最后重新解析 URL
+    # 统一文档内容获取策略：优先复用已解析文本，其次知识库
     entrust_text = resolve_document_text(
         ctx,
         text=state.entrust_text,
         library_ids=state.entrust_library,
-        file_url=state.entrust_url,
         title="委托单",
     )
 
@@ -35,7 +34,6 @@ def aux_structured_extract_node(
         ctx,
         text=state.original_record_text,
         library_ids=state.original_records_library,
-        file_url=state.original_record_url,
         title="原始记录",
     )
 
