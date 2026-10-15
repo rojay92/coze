@@ -23,7 +23,7 @@
 | date_logic_audit | `nodes/date_logic_audit_node.py` | task | 日期逻辑审核（委托/检测/原始记录/报告出具日期先后逻辑） | - | - |
 | instrument_audit | `nodes/instrument_audit_node.py` | task | 仪器适配与超期审核（检定有效期vs检测日期），基于 LIMS 参考数据 | - | - |
 | standard_audit | `nodes/standard_audit_node.py` | task | 标准适配及是否废止审核，基于 LIMS 参考数据 | - | - |
-| coding_rule_fetch | `nodes/coding_rule_fetch_node.py` | task | 编码规则获取（双通道）：优先调用资源库编码规则包装 Workflow（CODING_RULE_WORKFLOW_ID 占位待填），失败降级检索工作区 `coding_rules` 数据集；业务类型优先取封面 test_category，兜底结构化数据"检测类别" | - | - |
+| coding_rule_fetch | `nodes/coding_rule_fetch_node.py` | task | 编码规则获取（双通道）：通道1 调用资源库工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 report_text 报告全文，出参 output 规则原文），通道2 兜底检索工作区 `coding_rules` 数据集；业务类型优先取封面 test_category，兜底结构化数据"检测类别" | - | - |
 | coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则与编号明细交大模型判断，长度含分隔符、先比长度再逐段比对、重复编号只审一次；无规则或无编号时标记 skipped | - | `config/coding_audit_llm_cfg.json` |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质审核（检测项目/检测参数是否在资质范围内），基于 LIMS 参考数据 | - | - |
 | basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组汇聚：汇总封面/格式/错别字逻辑/关键信息四子维度 | - | - |
@@ -56,7 +56,7 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 - number_extract / standard_extract / cover_extract / structured_extract / aux_structured_extract / cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
 - lims_reference_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，扩展 type=5~9）获取人员/仪器/标准/编码规则/资质范围等参考数据
-- coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则包装 Workflow（`CODING_RULE_WORKFLOW_ID` 常量占位空串，待用户提供 workflow_id 后填入 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；业务类型优先取封面 test_category，兜底 structured_data"检测类别"（基础信息抽取 prompt 已含该字段）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
+- coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 report_text=报告全文，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；业务类型优先取封面 test_category，兜底 structured_data"检测类别"（基础信息抽取 prompt 已含该字段）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - 其余审核维度（keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/qualification）为代码化节点（task），基于 LIMS 参考数据与结构化字段做确定性比对
 - 文本/图片提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；多模态OCR与图片识别用大语言模型视觉能力
 - db_store 使用数据库技能（Supabase SDK），将报告/委托单/原始记录结构化数据分别写入 `report_records`、`commission_records`、`original_record_records` 表（`src/storage/database/shared/model.py` 定义），均以 report_id 关联

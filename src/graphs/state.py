@@ -422,6 +422,8 @@ class StandardAuditOutput(BaseModel):
 
 class CodingRuleFetchInput(BaseModel):
     """编码规则获取节点输入"""
+    report_text: str = Field(default="", description="报告全文文本，作为编码规则检索工作流的入参，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     cover_extract_data: dict = Field(default={}, description="封面抽取结果（从 cover_data.test_category 取业务类型）")
     structured_data: dict = Field(default={}, description="报告结构化数据（兜底取检测类别）")
 
