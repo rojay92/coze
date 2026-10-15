@@ -166,6 +166,8 @@ def coding_rule_fetch_node(
     _ = config
 
     business_type = _extract_business_type(state)
+    workflow_configured = bool(CODING_RULE_WORKFLOW_ID)
+    rule_source: str = ""
     if business_type:
         logger.info(f"编码规则检索业务类型: {business_type}")
     else:
@@ -173,12 +175,28 @@ def coding_rule_fetch_node(
 
     rule_text: Optional[str] = ""
     rule_text = _fetch_rule_from_workflow(business_type)
+    if rule_text:
+        rule_source = "workflow"
     if not rule_text:
         rule_text = _fetch_rule_from_knowledge(ctx, business_type)
+        if rule_text:
+            rule_source = "knowledge"
+
+    status: Dict[str, Any] = {
+        "business_type": business_type,
+        "workflow_configured": workflow_configured,
+        "rule_source": rule_source,
+    }
 
     if not rule_text:
-        logger.warning(f"业务类型[{business_type or '未知'}]编码规则获取失败")
-        return CodingRuleFetchOutput(coding_rules_text="")
+        reasons: List[str] = []
+        if not workflow_configured:
+            reasons.append("资源库编码规则包装Workflow未配置(CODING_RULE_WORKFLOW_ID为空)")
+        if not business_type:
+            reasons.append("未提取到业务类型(封面非标准封面且结构化数据缺少检测类别)")
+        reasons.append("工作区coding_rules知识库未检索到规则文档")
+        logger.warning(f"业务类型[{business_type or '未知'}]编码规则获取失败: {'; '.join(reasons)}")
+        return CodingRuleFetchOutput(coding_rules_text="", coding_rule_status={**status, "failed_reasons": reasons})
 
-    logger.info(f"编码规则获取成功，长度 {len(rule_text)}")
-    return CodingRuleFetchOutput(coding_rules_text=rule_text)
+    logger.info(f"编码规则获取成功（来源: {rule_source}），长度 {len(rule_text)}")
+    return CodingRuleFetchOutput(coding_rules_text=rule_text, coding_rule_status=status)

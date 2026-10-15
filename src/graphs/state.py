@@ -24,6 +24,7 @@ class GlobalState(BaseModel):
     cover_extract_data: dict = Field(default={}, description="封面抽取结果：{is_cover: bool, cover_data: {封面13字段}}")
     # ---- 编码规则 ----
     coding_rules_text: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
+    coding_rule_status: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 report_id 关联） ----
     entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
@@ -123,7 +124,7 @@ class ExtractInputsOutput(BaseModel):
 
 class LimsReferenceFetchInput(BaseModel):
     """LIMS 参考数据获取节点输入"""
-    report_no: str = Field(default="", description="报告编号，可用于 LIMS 查询关联参考数据")
+    number_data: dict = Field(default={}, description="编号抽取结果，从中取报告编号用于 LIMS 查询关联参考数据")
 
 
 class LimsReferenceFetchOutput(BaseModel):
@@ -428,12 +429,14 @@ class CodingRuleFetchInput(BaseModel):
 class CodingRuleFetchOutput(BaseModel):
     """编码规则获取节点输出"""
     coding_rules_text: str = Field(default="", description="检索到的编码规则原文（报告编号/委托编号/任务编号/样品编号规则）")
+    coding_rule_status: dict = Field(default={}, description="获取过程状态：business_type业务类型、workflow_configured通道1是否已配置、rule_source规则来源（workflow/knowledge/空）")
 
 
 class CodingAuditInput(BaseModel):
     """编码合规审核节点输入"""
     coding_rules_text: str = Field(default="", description="编码规则原文（注入 {{rule}}）")
     number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号明细（注入 {{rptNo}}）")
+    coding_rule_status: dict = Field(default={}, description="编码规则获取过程状态，用于规则缺失时输出具体原因")
 
 
 class CodingAuditOutput(BaseModel):

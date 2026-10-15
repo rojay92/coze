@@ -51,15 +51,24 @@ def coding_audit_node(
     number_data = state.number_data if isinstance(state.number_data, dict) else {}
     rpt_no = _format_rpt_no(number_data)
 
-    # 编码规则获取失败 → 跳过审核
+    # 编码规则获取失败 → 跳过审核（输出具体失败原因）
     if not rule_text:
+        status = state.coding_rule_status if isinstance(state.coding_rule_status, dict) else {}
+        failed_reasons = status.get("failed_reasons")
+        if isinstance(failed_reasons, list) and failed_reasons:
+            reason = "编码规则获取失败: " + "；".join(str(r) for r in failed_reasons)
+        else:
+            reason = "编码规则获取失败"
+        business_type = str(status.get("business_type", "") or "").strip()
+        if business_type:
+            reason += f"（业务类型: {business_type}）"
         return CodingAuditOutput(coding_result={
             "passed": True,
             "issues": [],
-            "suggestions": ["确认该业务类型（检测类别）的编码规则已录入编码规则知识库"],
+            "suggestions": ["配置资源库编码规则包装Workflow的workflow_id，或将该业务类型的编码规则文档录入工作区coding_rules知识库"],
             "checks": [],
             "skipped": True,
-            "reason": "编码规则获取失败",
+            "reason": reason,
         })
 
     # 未解析到任何编号 → 跳过审核

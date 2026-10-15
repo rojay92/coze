@@ -111,39 +111,48 @@ def _parse_dict_field(data: Optional[Dict[str, Any]], key: str) -> Dict[str, Any
     return {}
 
 
-def fetch_personnel() -> List[Any]:
+def _build_lims_input(data_type: str, report_no: Optional[str] = None) -> str:
+    """构造 LIMS 工作流 input 参数：报告编号 + 数据类型"""
+    payload: Dict[str, Any] = {"dataType": data_type}
+    if report_no:
+        payload["reportNo"] = report_no
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def fetch_personnel(report_no: Optional[str] = None) -> List[Any]:
     """获取人员列表"""
-    data = _call_lims_workflow(LIMS_TYPE_PERSONNEL, json.dumps({"dataType": "personnel"}, ensure_ascii=False))
+    data = _call_lims_workflow(LIMS_TYPE_PERSONNEL, _build_lims_input("personnel", report_no))
     return _parse_list_field(data, "personnel")
 
 
-def fetch_instruments() -> List[Any]:
+def fetch_instruments(report_no: Optional[str] = None) -> List[Any]:
     """获取仪器列表"""
-    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, json.dumps({"dataType": "instrument"}, ensure_ascii=False))
+    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, _build_lims_input("instrument", report_no))
     return _parse_list_field(data, "instruments")
 
 
-def fetch_standards() -> List[Any]:
+def fetch_standards(report_no: Optional[str] = None) -> List[Any]:
     """获取标准规范列表"""
-    data = _call_lims_workflow(LIMS_TYPE_STANDARD, json.dumps({"dataType": "standard"}, ensure_ascii=False))
+    data = _call_lims_workflow(LIMS_TYPE_STANDARD, _build_lims_input("standard", report_no))
     return _parse_list_field(data, "standards")
 
 
-def fetch_coding_rules() -> Dict[str, Any]:
+def fetch_coding_rules(report_no: Optional[str] = None) -> Dict[str, Any]:
     """获取编码规则"""
-    data = _call_lims_workflow(LIMS_TYPE_CODING_RULE, json.dumps({"dataType": "codingRule"}, ensure_ascii=False))
+    data = _call_lims_workflow(LIMS_TYPE_CODING_RULE, _build_lims_input("codingRule", report_no))
     return _parse_dict_field(data, "codingRules")
 
 
-def fetch_qualifications() -> List[Any]:
+def fetch_qualifications(report_no: Optional[str] = None) -> List[Any]:
     """获取资质范围列表"""
-    data = _call_lims_workflow(LIMS_TYPE_QUALIFICATION, json.dumps({"dataType": "qualification"}, ensure_ascii=False))
+    data = _call_lims_workflow(LIMS_TYPE_QUALIFICATION, _build_lims_input("qualification", report_no))
     return _parse_list_field(data, "qualifications")
 
 
 def fetch_all_reference_data(report_no: Optional[str] = None) -> Dict[str, Any]:
     """获取全部 LIMS 参考数据，返回统一结构的 dict
 
+    report_no：报告编号，LIMS 按报告编号查询关联的参考数据（人员/仪器/标准/编码规则/资质范围）
     返回字段与历史 reference_data JSON 结构保持一致，便于下游审核节点直接消费：
     - 人员
     - 仪器设备
@@ -152,9 +161,9 @@ def fetch_all_reference_data(report_no: Optional[str] = None) -> Dict[str, Any]:
     - 资质范围
     """
     return {
-        "人员": fetch_personnel(),
-        "仪器设备": fetch_instruments(),
-        "标准规范": fetch_standards(),
-        "编码规则": fetch_coding_rules(),
-        "资质范围": fetch_qualifications(),
+        "人员": fetch_personnel(report_no),
+        "仪器设备": fetch_instruments(report_no),
+        "标准规范": fetch_standards(report_no),
+        "编码规则": fetch_coding_rules(report_no),
+        "资质范围": fetch_qualifications(report_no),
     }
