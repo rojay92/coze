@@ -21,5 +21,5 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         file_url=state.report_url,
         title="报告",
     )
-    result = call_review_llm(ctx, config, {"report_text": report_text, "report_meta": state.report_meta, "structured_data": state.structured_data})
+    result = call_review_llm(ctx, config, {"report_text": report_text, "structured_data": state.structured_data})
     return FormatAuditOutput(format_result=result)

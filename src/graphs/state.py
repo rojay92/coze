@@ -11,7 +11,6 @@ class GlobalState(BaseModel):
     entrust_text: str = Field(default="", description="委托单解析出的全文文本")
     original_record_text: str = Field(default="", description="各原始记录解析文本的聚合")
     original_record_texts: list = Field(default=[], description="多份原始记录各自解析出的全文文本列表")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据(用于封面一致性比对)")
     reference_data: str = Field(default="", description="参考数据：标准规范、人员、仪器设备、资质范围、编码规则等")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
@@ -61,7 +60,6 @@ class GlobalState(BaseModel):
 class GraphInput(BaseModel):
     """工作流输入"""
     report: Optional[File] = Field(default=None, description="待审核的检测报告文件")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据，用于封面一致性审核")
     entrust: Optional[File] = Field(default=None, description="委托单文件（可为空，未传表示无委托单）")
     original_records: Optional[List[File]] = Field(default=None, description="原始记录文件数组（可为空，未传或传一份无效记录表示无有效原始记录）")
     reference_data: str = Field(default="", description="参考数据JSON/文本：标准规范及状态、仪器设备及检定有效期、人员及证书职称、机构资质范围、编码规则")
@@ -154,7 +152,6 @@ class StructuredExtractInput(BaseModel):
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据")
 
 
 class StructuredExtractOutput(BaseModel):
@@ -270,8 +267,7 @@ class FormatAuditInput(BaseModel):
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     report_url: str = Field(default="", description="报告文件地址，文本和知识库都为空时重新解析兜底")
-    report_meta: str = Field(default="", description="报告系统元数据/封面系统数据（仅作参考比对）")
-    structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
+    structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
 
 
 class FormatAuditOutput(BaseModel):
