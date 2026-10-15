@@ -17,12 +17,29 @@ _LIMS_COVER_WORKFLOW_ID: str = "7696062975732793398"
 _LIMS_COVER_TYPE: str = "3"
 
 
+def _is_empty_lims_cover(cover_text: str) -> bool:
+    """判断 LIMS 返回的 cover 是否为空（data 中所有字段均为 null/空）。"""
+    if not cover_text:
+        return True
+    try:
+        cover_obj = json.loads(cover_text)
+    except Exception:
+        return False
+    data = cover_obj.get("data") if isinstance(cover_obj, dict) else None
+    if not isinstance(data, dict):
+        return False
+    for value in data.values():
+        if value is not None and str(value).strip():
+            return False
+    return True
+
+
 def _fetch_lims_cover(report_no: str) -> Optional[str]:
     """
     调用 dzm_lims_http_request_verify 工作流获取 LIMS 系统封面内容。
 
     title: 调用 LIMS 工作流获取封面内容
-    desc: 通过 Coze 开放平台同步执行资源库工作流 dzm_lims_http_request_verify（type=3，input=报告编号），获取 LIMS 系统中的封面内容。
+    desc: 通过 Coze 开放平台同步执行资源库工作流 dzm_lims_http_request_verify（type=3，input=报告编号JSON），获取 LIMS 系统中的封面内容。
     integrations: Coze Workflow
     """
     if not report_no or not str(report_no).strip():
@@ -53,7 +70,7 @@ def _fetch_lims_cover(report_no: str) -> Optional[str]:
                 "workflow_id": _LIMS_COVER_WORKFLOW_ID,
                 "parameters": {
                     "type": _LIMS_COVER_TYPE,
-                    "input": str(report_no).strip(),
+                    "input": json.dumps({"reportNo": str(report_no).strip()}, ensure_ascii=False),
                 },
             },
             timeout=60,
@@ -68,12 +85,25 @@ def _fetch_lims_cover(report_no: str) -> Optional[str]:
         return None
 
     data = payload.get("data", {}) or {}
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except Exception:
+            data = {}
+    if not isinstance(data, dict):
+        return None
+
     cover = data.get("cover")
     if isinstance(cover, str):
-        return cover.strip()
-    if cover is not None:
-        return json.dumps(cover, ensure_ascii=False)
-    return None
+        cover_text = cover.strip()
+    elif cover is not None:
+        cover_text = json.dumps(cover, ensure_ascii=False)
+    else:
+        return None
+
+    if _is_empty_lims_cover(cover_text):
+        return None
+    return cover_text
 
 
 def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> CoverAuditOutput:
