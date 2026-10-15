@@ -18,6 +18,12 @@ class GlobalState(BaseModel):
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
+    # ---- 报告专业抽取（编号/标准/封面并行抽取结果） ----
+    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
+    standards_data: dict = Field(default={}, description="标准抽取结果：{detection_standards: [标准编号列表]}")
+    cover_extract_data: dict = Field(default={}, description="封面抽取结果：{is_cover: bool, cover_data: {封面13字段}}")
+    # ---- 编码规则 ----
+    coding_rules_text: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 report_id 关联） ----
     entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
@@ -147,10 +153,46 @@ class KnowledgeStoreOutput(BaseModel):
     report_library: list = Field(..., description="报告存入知识库后返回的文档ID列表")
 
 
+class NumberExtractInput(BaseModel):
+    """编号抽取节点输入"""
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+
+
+class NumberExtractOutput(BaseModel):
+    """编号抽取节点输出"""
+    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
+
+
+class StandardExtractInput(BaseModel):
+    """标准抽取节点输入"""
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+
+
+class StandardExtractOutput(BaseModel):
+    """标准抽取节点输出"""
+    standards_data: dict = Field(default={}, description="标准抽取结果：{detection_standards: [标准编号列表]}")
+
+
+class CoverExtractInput(BaseModel):
+    """封面抽取节点输入"""
+    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+
+
+class CoverExtractOutput(BaseModel):
+    """封面抽取节点输出"""
+    cover_extract_data: dict = Field(default={}, description="封面抽取结果：{is_cover: bool, cover_data: {封面13字段}}")
+
+
 class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    number_data: dict = Field(default={}, description="编号抽取结果（并行节点传入）")
+    standards_data: dict = Field(default={}, description="标准抽取结果（并行节点传入）")
+    cover_extract_data: dict = Field(default={}, description="封面抽取结果（并行节点传入）")
 
 
 class StructuredExtractOutput(BaseModel):
@@ -377,15 +419,21 @@ class StandardAuditOutput(BaseModel):
     standard_result: dict = Field(..., description="标准适配及废止审核结果")
 
 
+class CodingRuleFetchInput(BaseModel):
+    """编码规则获取节点输入"""
+    cover_extract_data: dict = Field(default={}, description="封面抽取结果（从 cover_data.test_category 取业务类型）")
+    structured_data: dict = Field(default={}, description="报告结构化数据（兜底取检测类别）")
+
+
+class CodingRuleFetchOutput(BaseModel):
+    """编码规则获取节点输出"""
+    coding_rules_text: str = Field(default="", description="检索到的编码规则原文（报告编号/委托编号/任务编号/样品编号规则）")
+
+
 class CodingAuditInput(BaseModel):
     """编码合规审核节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
-    entrust_text: str = Field(..., description="委托单全文文本")
-    original_record_text: str = Field(..., description="原始记录全文文本")
-    lims_reference_data: dict = Field(default={}, description="从 LIMS 获取的参考数据(编码规则)")
-    structured_data: dict = Field(default={}, description="报告结构化数据(报告编号、委托编号、样品编号等)")
-    entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
-    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
+    coding_rules_text: str = Field(default="", description="编码规则原文（注入 {{rule}}）")
+    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号明细（注入 {{rptNo}}）")
 
 
 class CodingAuditOutput(BaseModel):
