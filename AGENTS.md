@@ -51,6 +51,26 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 |-------|---------|------|---------|
 | - | - | - | - |
 
+### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
+共 18 个变量，名称与类型严格对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）：7 个数组 `DevAudit/tepAudit/NoAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 11 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit`。
+由 `summary_audit_node.py` 从四类分组 sub_details 生成，映射关系：
+
+| 输出变量 | 来源审核维度 |
+|---------|------------|
+| rptCoverAudit | 封面内容审核 |
+| rptNoAudit / NoAudit | 关键信息一致性审核 + 编码合规审核 |
+| rptDataAudit / DataAudit | 原始记录一致性审核 + 委托单一致性审核 |
+| rptStdAudit / StdAudit | 标准适配及废止审核 |
+| rptDateAudit / DateAudit | 日期逻辑审核 |
+| rptContexAudit / contexAudit | 文档格式审核（contexAudit 取"审核内容"中 match=不通过 条目） |
+| rptDevAudit / DevAudit | 仪器适配与超期审核 |
+| rptJudgAudit / tepAudit | 错别字与语言逻辑审核 |
+| InvalidOrg | 检测项目与参数资质范围审核 |
+| InvalidRpt | 文件完整性审核 |
+| rptResult | 四类审核总结论 + 问题总数 |
+
+注：原 final_report / report_url / 各维度明细仍在 GlobalState 中，但不再作为工作流结束节点输出（report_webview 仍生成网页 URL 并写入 GlobalState）。
+
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 report_library/entrust_library/original_records_library

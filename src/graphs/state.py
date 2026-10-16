@@ -59,6 +59,25 @@ class GlobalState(BaseModel):
     # ---- 最终汇总 ----
     final_report: dict = Field(default={}, description="最终汇总审核报告")
     report_url: str = Field(default="", description="审核结果网页应用的访问URL")
+    # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
+    rptResult: str = Field(default="", description="审核结果总述")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结论文本")
+    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
+    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
+    DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
+    rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
+    StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
+    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
 
 
 class GraphInput(BaseModel):
@@ -70,37 +89,25 @@ class GraphInput(BaseModel):
 
 
 class GraphOutput(BaseModel):
-    """工作流输出"""
-    # ---- 报告入库结果 ----
-    report_id: str = Field(..., description="报告业务ID（关联数据库记录）")
-    report_no: str = Field(..., description="报告编号")
-    report_library: list = Field(..., description="报告存入知识库的文档ID列表")
-    structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
-    db_store_result: dict = Field(..., description="报告结构化数据存入数据库的结果")
-    # ---- 委托单/原始记录入库结果 ----
-    entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
-    entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
-    original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
-    entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
-    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
-    # ---- 上传检查 ----
-    upload_check: dict = Field(..., description="报告/委托单/原始记录上传及识别情况")
-    # ---- 审核结果 ----
-    cover_result: dict = Field(..., description="封面内容审核结果")
-    format_result: dict = Field(..., description="文档格式审核结果")
-    typo_result: dict = Field(..., description="错别字与语言逻辑审核结果")
-    keyinfo_result: dict = Field(..., description="关键信息一致性审核结果")
-    completeness_result: dict = Field(..., description="文件完整性审核结果")
-    entrust_result: dict = Field(..., description="委托单一致性审核结果")
-    record_result: dict = Field(..., description="原始记录一致性审核结果")
-    date_logic_result: dict = Field(..., description="日期逻辑审核结果")
-    instrument_result: dict = Field(..., description="仪器适配与超期审核结果")
-    standard_result: dict = Field(..., description="标准适配及废止审核结果")
-    coding_result: dict = Field(..., description="编码合规审核结果")
-    qualification_result: dict = Field(..., description="检测项目与参数资质范围审核结果")
-    final_report: dict = Field(..., description="最终汇总审核报告")
-    report_url: str = Field(..., description="审核结果网页应用的访问URL")
+    """工作流输出（结束节点变量名称与类型与资源库报告审核工作流 Report_Approval2_R 保持一致）"""
+    rptResult: str = Field(default="", description="审核结果总述")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结论文本")
+    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
+    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
+    DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
+    rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
+    StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
+    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
 
 
 # ---------------- 节点独立出入参定义 ----------------
@@ -519,6 +526,25 @@ class SummaryAuditInput(BaseModel):
 class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
     final_report: dict = Field(..., description="最终汇总审核报告")
+    # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
+    rptResult: str = Field(default="", description="审核结果总述")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结论文本")
+    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
+    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
+    DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
+    rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
+    StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
+    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
 
 
 class ReportWebviewInput(BaseModel):
