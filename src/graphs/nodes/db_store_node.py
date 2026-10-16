@@ -74,7 +74,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
     report_date = sd.get("report_date") or sd.get("报告日期") or ""
     report_row = {
         "report_id": state.report_id,
-        "report_no": state.rptNo or "",
+        "report_no": state.reportNo or "",
         "report_url": "",
         "project_name": str(project_name) if project_name else None,
         "client_name": str(client_name) if client_name else None,

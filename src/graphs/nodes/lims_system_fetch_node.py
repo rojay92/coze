@@ -27,11 +27,11 @@ def lims_system_fetch_node(
     ctx = runtime.context
     _ = ctx
 
-    report_no = state.rptNo or ""
+    report_no = state.reportNo or ""
     if report_no:
         logger.info(f"LIMS 系统数据获取，报告编号: {report_no}")
     else:
-        logger.warning("rptNo 为空，LIMS 系统数据获取将缺少报告编号查询条件")
+        logger.warning("reportNo 为空，LIMS 系统数据获取将缺少报告编号查询条件")
 
     data = fetch_all_lims_data(report_no or None)
     return LimsSystemFetchOutput(lims_system_data=data)

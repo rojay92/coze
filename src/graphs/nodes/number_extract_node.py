@@ -12,10 +12,10 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
-NUMBER_KEYS = ("报告编号", "委托编号", "任务编号", "样品编号")
+NUMBER_KEYS = ("reportNo", "entrustNo", "taskNo", "sampleNo")
 
 
-def _first_number_value(number_data: dict, key: str = "报告编号") -> str:
+def _first_number_value(number_data: dict, key: str = "reportNo") -> str:
     """从编号抽取结果中取指定类型的首个非空编号值"""
     if not isinstance(number_data, dict):
         return ""
@@ -69,7 +69,7 @@ def number_extract_node(
 ) -> NumberExtractOutput:
     """
     title: 报告编号抽取
-    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号，分别输出 rptNo/entrustNo/taskNo/sampleNo（各取首个非空值），找不到返回空字符串，禁止编造
+    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号，分别输出 reportNo/entrustNo/taskNo/sampleNo（各取首个非空值），找不到返回空字符串，禁止编造
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -82,18 +82,18 @@ def number_extract_node(
     )
     if not report_text or not report_text.strip():
         logger.warning("报告文本为空，编号抽取返回空结果")
-        return NumberExtractOutput(rptNo="", entrustNo="", taskNo="", sampleNo="")
+        return NumberExtractOutput(reportNo="", entrustNo="", taskNo="", sampleNo="")
 
     result = call_review_llm(ctx, config, {"report_text": report_text})
     number_data = _normalize_number_data(result)
 
-    rpt_no = _first_number_value(number_data, "报告编号")
-    entrust_no = _first_number_value(number_data, "委托编号")
-    task_no = _first_number_value(number_data, "任务编号")
-    sample_no = _first_number_value(number_data, "样品编号")
+    rpt_no = _first_number_value(number_data, "reportNo")
+    entrust_no = _first_number_value(number_data, "entrustNo")
+    task_no = _first_number_value(number_data, "taskNo")
+    sample_no = _first_number_value(number_data, "sampleNo")
     total = sum(len(number_data.get(key, [])) for key in NUMBER_KEYS)
     logger.info(
-        f"编号抽取完成，共抽取 {total} 个编号，报告编号(rptNo)={rpt_no or '未抽取到'}"
+        f"编号抽取完成，共抽取 {total} 个编号，报告编号(reportNo)={rpt_no or '未抽取到'}"
         f"，委托编号={entrust_no or '空'}，任务编号={task_no or '空'}，样品编号={sample_no or '空'}"
     )
-    return NumberExtractOutput(rptNo=rpt_no, entrustNo=entrust_no, taskNo=task_no, sampleNo=sample_no)
+    return NumberExtractOutput(reportNo=rpt_no, entrustNo=entrust_no, taskNo=task_no, sampleNo=sample_no)

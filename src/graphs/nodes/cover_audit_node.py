@@ -130,7 +130,7 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
             "reason": "报告文本为空",
         })
 
-    lims_cover = _fetch_lims_cover(state.rptNo)
+    lims_cover = _fetch_lims_cover(state.reportNo)
     if lims_cover is None:
         return CoverAuditOutput(cover_result={
             "passed": True,

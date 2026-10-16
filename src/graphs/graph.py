@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量rptNo) → 结构化抽取(基础信息+检测依据标准+封面，一次大模型调用) → 三路并行(LIMS系统数据获取/委托+原始记录抽取/编码规则获取) → 统一数据库入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 结构化抽取(基础信息+检测依据标准+封面，一次大模型调用) → 三路并行(LIMS系统数据获取/委托+原始记录抽取/编码规则获取) → 统一数据库入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -40,7 +40,7 @@ builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOu
 # ---- 阶段一：输入文本提取 + 统一知识库存入 ----
 builder.add_node("extract_inputs", extract_inputs_node)
 
-# ---- 阶段二：编号抽取（统一报告编号 rptNo 的源头） ----
+# ---- 阶段二：编号抽取（统一报告编号 reportNo 的源头） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})            # 报告编号抽取
 builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS系统数据获取（依赖编号抽取的报告编号，位于统一入库之前）
 
@@ -83,7 +83,7 @@ builder.add_node("report_webview", report_webview_node, metadata={"type": "task"
 # ---- 边编排 ----
 builder.set_entry_point("extract_inputs")
 
-# 文本提取+知识库存入 → 编号抽取（先抽出报告编号，作为 LIMS 查询条件与统一变量 rptNo）
+# 文本提取+知识库存入 → 编号抽取（先抽出报告编号，作为 LIMS 查询条件与统一变量 reportNo）
 builder.add_edge("extract_inputs", "number_extract")
 
 # 编号抽取完成 → 结构化抽取（基础信息 + 检测依据标准 + 封面，一次大模型调用完成）

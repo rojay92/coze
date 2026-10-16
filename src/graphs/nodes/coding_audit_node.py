@@ -37,13 +37,13 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则({{rule}})与编号抽取得到的报告编号/委托编号/任务编号/样品编号({{rptNo}})交给大模型，按"先比总长度、再逐段比对固定字符与可变字符位数"的规则判断编号合规性，重复编号只审一次，未提供的编号不审
+    desc: 将知识库检索到的编码规则({{rule}})与编号抽取得到的报告编号/委托编号/任务编号/样品编号({{reportNo}})交给大模型，按"先比总长度、再逐段比对固定字符与可变字符位数"的规则判断编号合规性，重复编号只审一次，未提供的编号不审
     integrations: 大语言模型
     """
     ctx = runtime.context
 
     rule_text = str(state.coding_rules_text or "").strip()
-    rpt_no = _format_number_text(state.rptNo, state.entrustNo, state.taskNo, state.sampleNo)
+    rpt_no = _format_number_text(state.reportNo, state.entrustNo, state.taskNo, state.sampleNo)
 
     # 编码规则获取失败 → 跳过审核（输出具体失败原因）
     if not rule_text:
@@ -76,7 +76,7 @@ def coding_audit_node(
             "reason": "报告未解析到任何编号",
         })
 
-    result = call_review_llm(ctx, config, {"rule": rule_text, "rptNo": rpt_no})
+    result = call_review_llm(ctx, config, {"rule": rule_text, "reportNo": rpt_no})
 
     issues: List[str] = []
     suggestions: List[str] = []
