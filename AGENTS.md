@@ -1,11 +1,11 @@
 ## 项目概述
 - **名称**: 检测报告智能审核工作流
-- **功能**: 输入领域名称（lyName，可空）、检测报告、委托单（可空）、原始记录（可空/多份），三类资料统一存入知识库并抽取结构化数据到数据库；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
+- **功能**: 输入领域名称（lyName，可空）、是否含封面（isCover，可空）、检测/试验名称（testName，可空）、检测报告文件（reportfiles）、委托单文件数组（entrustfiles，可空）、原始记录文件数组（orginfiles，可空/多份），三类资料统一存入知识库并抽取结构化数据到数据库；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
 
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
+| extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(reportfiles 单文件 / entrustfiles 数组 / orginfiles 数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
 | lims_system_fetch | `nodes/lims_system_fetch_node.py` | task | 使用统一变量 `rptNo` 作为报告编号，调用 LIMS 系统获取数据（人员/仪器/标准/编码规则/资质范围），供后续代码化审核节点使用；编排上位于统一数据库入库(db_store)之前，与 aux_structured_extract / coding_rule_fetch 并行（LIMS 按报告编号查询关联数据） | - | - |
 | number_extract | `nodes/number_extract_node.py` | agent | 报告编号抽取：从报告原文提取报告编号/委托编号/任务编号/样品编号四类编号及所在上下文，规范化为 [{value,context}] 数组；同时输出统一变量 `rptNo`（首个报告编号值），供后续所有节点使用 | - | `config/number_extract_llm_cfg.json` |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 结构化抽取汇总节点（三合一）：按"已解析文本 > 知识库"获取报告原文，**一次大模型调用**完成①基础信息抽取（检测日期/签发日期/检测项目/样品名称/检测数据/使用仪器/判断依据等）②检测依据标准抽取③基于开头片段（前800字）的封面判断与13字段抽取；再合并编号抽取节点的编号明细，生成 report_id；报告编号优先使用统一变量 `rptNo`，透传到输出 | - | `config/structured_extract_llm_cfg.json` |

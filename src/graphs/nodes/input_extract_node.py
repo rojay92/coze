@@ -160,26 +160,28 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
 def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runtime: Runtime[Context]) -> ExtractInputsOutput:
     """
     title: 输入文本提取
-    desc: 按类型化的输入变量(报告/委托单/原始记录数组)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），并汇总上传情况
+    desc: 按类型化的输入变量(报告文件 reportfiles / 委托单文件数组 entrustfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），并汇总上传情况
     integrations: 大语言模型
     """
     ctx = runtime.context
     _ = config
 
-    # 报告（必传）
+    # 报告（单文件，必传）
     report_text = ""
-    if state.report is not None:
-        report_text = _extract_file_text(ctx, state.report)
+    if state.reportfiles is not None:
+        report_text = _extract_file_text(ctx, state.reportfiles)
 
-    # 委托单（可空）
-    entrust_text = ""
-    if state.entrust is not None:
-        entrust_text = _extract_file_text(ctx, state.entrust)
+    # 委托单（数组，可空）
+    entrust_texts: List[str] = []
+    if state.entrustfiles:
+        for ef in state.entrustfiles:
+            entrust_texts.append(_extract_file_text(ctx, ef))
+    entrust_text = "\n\n".join([t for t in entrust_texts if t.strip()]).strip()
 
     # 原始记录（数组，可空）
     record_texts: List[str] = []
-    if state.original_records:
-        for rf in state.original_records:
+    if state.orginfiles:
+        for rf in state.orginfiles:
             t = _extract_file_text(ctx, rf)
             record_texts.append(t)
     original_record_text = "\n\n".join([t for t in record_texts if t.strip()]).strip()
@@ -187,8 +189,8 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
     # 上传情况
     items = [
         {"item": "检测报告", "status": "已提取" if report_text.strip() else "已上传但内容为空", "detail": "检测报告文本提取完成"},
-        {"item": "委托单", "status": "已提取" if entrust_text.strip() else ("未上传" if state.entrust is None else "已上传但内容为空"), "detail": "委托单文本提取完成" if entrust_text.strip() else "未收到有效委托单"},
-        {"item": "原始记录", "status": f"已提取{len([t for t in record_texts if t.strip()])}份" if any(t.strip() for t in record_texts) else ("未上传" if not state.original_records else "已上传但内容为空"), "detail": "原始记录文本提取完成" if any(t.strip() for t in record_texts) else "未收到有效原始记录"},
+        {"item": "委托单", "status": "已提取" if entrust_text.strip() else ("未上传" if not state.entrustfiles else "已上传但内容为空"), "detail": "委托单文本提取完成" if entrust_text.strip() else "未收到有效委托单"},
+        {"item": "原始记录", "status": f"已提取{len([t for t in record_texts if t.strip()])}份" if any(t.strip() for t in record_texts) else ("未上传" if not state.orginfiles else "已上传但内容为空"), "detail": "原始记录文本提取完成" if any(t.strip() for t in record_texts) else "未收到有效原始记录"},
     ]
     upload_check = {"passed": bool(report_text.strip()), "items": items}
 
