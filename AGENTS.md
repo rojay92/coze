@@ -8,9 +8,7 @@
 | extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(report/entrust/original_records数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
 | lims_system_fetch | `nodes/lims_system_fetch_node.py` | task | 使用统一变量 `rptNo` 作为报告编号，调用 LIMS 系统获取数据（人员/仪器/标准/编码规则/资质范围），供后续代码化审核节点使用；编排上位于统一数据库入库(db_store)之前，与 aux_structured_extract / coding_rule_fetch 并行（LIMS 按报告编号查询关联数据） | - | - |
 | number_extract | `nodes/number_extract_node.py` | agent | 报告编号抽取：从报告原文提取报告编号/委托编号/任务编号/样品编号四类编号及所在上下文，规范化为 [{value,context}] 数组；同时输出统一变量 `rptNo`（首个报告编号值），供后续所有节点使用 | - | `config/number_extract_llm_cfg.json` |
-| standard_extract | `nodes/standard_extract_node.py` | agent | 检测依据标准抽取：从报告原文提取检测依据标准，规范化为 {"detection_standards": [str]} | - | `config/standard_extract_llm_cfg.json` |
-| cover_extract | `nodes/cover_extract_node.py` | agent | 报告封面抽取：取报告原文开头片段为封面候选区，判断是否为封面并抽取13个封面字段（reportCode/engNameNew/entrustUnit/sampleName等），非封面返回 is_cover=false | - | `config/cover_extract_llm_cfg.json` |
-| structured_extract | `nodes/structured_extract_node.py` | agent | 结构化汇总节点：按"已解析文本 > 知识库"获取报告原文，抽取基础信息（检测日期/签发日期/检测项目/样品名称/检测数据/使用仪器/判断依据等）并合并编号/标准/封面三路并行抽取结果，生成 report_id；报告编号优先使用统一变量 `rptNo`，透传到输出 | - | `config/structured_extract_llm_cfg.json` |
+| structured_extract | `nodes/structured_extract_node.py` | agent | 结构化抽取汇总节点（三合一）：按"已解析文本 > 知识库"获取报告原文，**一次大模型调用**完成①基础信息抽取（检测日期/签发日期/检测项目/样品名称/检测数据/使用仪器/判断依据等）②检测依据标准抽取③基于开头片段（前800字）的封面判断与13字段抽取；再合并编号抽取节点的编号明细，生成 report_id；报告编号优先使用统一变量 `rptNo`，透传到输出 | - | `config/structured_extract_llm_cfg.json` |
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 按"已解析文本 > 知识库"获取委托单、原始记录原文，抽取结构化数据（以 report_id 关联）；委托单与原始记录文本均为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
 | db_store | `nodes/db_store_node.py` | task | 统一入库：报告/委托单/原始记录结构化数据按 report_id 分别写入 `report_records`、`commission_records`、`original_record_records` 表；报告编号使用统一变量 `rptNo` | - | - |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；使用统一变量 `rptNo` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面数据，与报告封面比对一致性；LIMS 不可用时标记 skipped | - | `config/cover_audit_llm_cfg.json` |
@@ -36,12 +34,13 @@
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
 ### 主图 DAG 结构（graph.py）
-extract_inputs(文本提取+知识库存入) → number_extract(编号抽取) → 两路并行 [standard_extract(标准抽取) / cover_extract(封面抽取)] →
-structured_extract(基础信息抽取+两路汇总) → 三路并行 [aux_structured_extract(委托/原始结构化抽取) / coding_rule_fetch(编码规则获取) / lims_system_fetch(LIMS系统数据获取)] → db_store(统一数据库入库) →
+extract_inputs(文本提取+知识库存入) → number_extract(编号抽取，产出统一变量rptNo) →
+structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总) → 三路并行 [aux_structured_extract(委托/原始结构化抽取) / coding_rule_fetch(编码规则获取) / lims_system_fetch(LIMS系统数据获取)] → db_store(统一数据库入库) →
 四类审核并行：[基础信息审核(cover/format/typo_logic/keyinfo → basic_group)]、[多源数据审核(completeness/entrust_consistency/record_crosscheck/date_logic → multi_group)]、[合规性审核(instrument/standard/coding → compliance_group)]、[资质审核(qualification → qualification_group)] →
 basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - **统一变量 `rptNo`**：number_extract 节点从编号抽取结果中取首个报告编号值输出为 `rptNo`，后续所有需要报告编号的节点（structured_extract / lims_system_fetch / cover_audit / db_store）均统一使用 `rptNo`，不再各自从 number_data 中取值
-- 编号抽取在 LIMS 系统数据获取之前（LIMS 按报告编号查询关联数据）：number_extract 完成后两路并行（标准/封面），全部完成才进入 structured_extract 汇总
+- **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
+- 编号抽取在 structured_extract 之前：number_extract 完成后直接进入 structured_extract（其内合并基础信息+标准+封面三合一抽取）
 - LIMS系统数据获取位于 db_store 之前：structured_extract → lims_system_fetch 与 aux_structured_extract / coding_rule_fetch 三路并行，三者完成才入库
 - 编码规则获取位于 db_store 之前：structured_extract → coding_rule_fetch 与 aux_structured_extract 并行；coding_audit 作为合规性审核三子维度之一从 db_store 直接分叉
 - 各分类下子维度节点并行执行，汇聚到对应分组节点；四分组节点再汇聚到 summary
@@ -75,7 +74,7 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 report_library/entrust_library/original_records_library
-- number_extract / standard_extract / cover_extract / structured_extract / aux_structured_extract / cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- number_extract / structured_extract（含原标准抽取与封面抽取职责，三合一）/ aux_structured_extract / cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
 - lims_system_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，扩展 type=5~9）获取人员/仪器/标准/编码规则/资质范围等参考数据
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因

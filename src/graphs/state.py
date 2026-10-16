@@ -19,10 +19,8 @@ class GlobalState(BaseModel):
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
-    # ---- 报告专业抽取（编号/标准/封面并行抽取结果） ----
+    # ---- 报告专业抽取（编号抽取结果，标准/封面已合并入 structured_data） ----
     number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
-    standards_data: dict = Field(default={}, description="标准抽取结果：{detection_standards: [标准编号列表]}")
-    cover_extract_data: dict = Field(default={}, description="封面抽取结果：{is_cover: bool, cover_data: {封面13字段}}")
     # ---- 编码规则 ----
     coding_rules_text: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     coding_rule_status: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
@@ -175,36 +173,12 @@ class NumberExtractOutput(BaseModel):
     rptNo: str = Field(default="", description="报告编号（从编号抽取结果中取首个报告编号值），供后续节点统一作为报告编号使用")
 
 
-class StandardExtractInput(BaseModel):
-    """标准抽取节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-
-
-class StandardExtractOutput(BaseModel):
-    """标准抽取节点输出"""
-    standards_data: dict = Field(default={}, description="标准抽取结果：{detection_standards: [标准编号列表]}")
-
-
-class CoverExtractInput(BaseModel):
-    """封面抽取节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-
-
-class CoverExtractOutput(BaseModel):
-    """封面抽取节点输出"""
-    cover_extract_data: dict = Field(default={}, description="封面抽取结果：{is_cover: bool, cover_data: {封面13字段}}")
-
-
 class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    number_data: dict = Field(default={}, description="编号抽取结果（并行节点传入）")
+    number_data: dict = Field(default={}, description="编号抽取结果（编号抽取节点传入）")
     rptNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
-    standards_data: dict = Field(default={}, description="标准抽取结果（并行节点传入）")
-    cover_extract_data: dict = Field(default={}, description="封面抽取结果（并行节点传入）")
 
 
 class StructuredExtractOutput(BaseModel):
