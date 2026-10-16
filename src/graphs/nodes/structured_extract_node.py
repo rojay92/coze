@@ -1,7 +1,4 @@
-"""审核结构化数据抽取节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，并汇总编号抽取结果，生成报告业务ID
-
-原 standard_extract / cover_extract 两个独立大模型节点的职责已合并到本节点，减少报告全文的重复解析（LLM 调用 4→2）
-"""
+"""报告结构化数据抽取节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，并汇总编号抽取结果，生成报告业务ID。"""
 import logging
 from typing import Any, List
 
@@ -15,67 +12,130 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
-# docx 文本无分页信息，取报告开头片段作为封面候选区
-COVER_SEGMENT_LEN = 800
+# 大模型「标准 / 封面」专用字段，需从基础信息中剔除
+_SPECIAL_KEYS = ("detectionStandards", "coverData")
 
-# 封面字段 → 报告结构化字段 映射（封面值优先填充，报告正文值兜底）
-_COVER_FIELD_MAP = {
-    "reportCode": "报告编号",
-    "engNameNew": "工程名称",
+# 提示词输出字段（英文） → 审核比对使用字段（中文）
+_FIELD_MAP = {
+    "engName": "工程名称",
     "entrustUnit": "委托单位",
-    "sampleName": "样品名称",
-    "sample_number": "样品编号",
-    "entrust_date": "委托日期",
-    "test_date": "检测日期",
+    "testUnit": "检测机构",
+    "testCategory": "检测类别",
+    "testDate": "检测日期",
     "issueDate": "签发日期",
-    "test_unit": "检测机构",
-    "test_category": "检测类别",
+    "entrust_date": "委托日期",
+    "archivesName": "检测项目",
+    "sampleName": "样品名称",
+    "testData": "检测数据",
 }
 
-# 大模型输出中属于「标准 / 封面」专用字段，需从基础信息中剔除
-_SPECIAL_KEYS = ("detection_standards", "is_cover", "cover_data", "cover_message")
+# 封面字段（coverData）→ 报告结构化字段（仅用于补充报告缺失字段）
+_COVER_FIELD_MAP = {
+    "reportNo": "报告编号",
+    "engName": "工程名称",
+    "entrustUnit": "委托单位",
+    "sampleName": "样品名称",
+    "sampleNo": "样品编号",
+    "entrustDate": "委托日期",
+    "testDate": "检测日期",
+    "archivesName": "检测项目",
+    "issueDate": "签发日期",
+    "testUnit": "检测机构",
+    "testCategory": "检测类别",
+}
 
 
 def _safe_str(v: Any) -> str:
     return str(v) if v is not None else ""
 
 
-def _normalize_standards(result: Any) -> List[str]:
-    """从大模型抽取结果中规范化检测依据标准列表"""
-    source = result if isinstance(result, dict) else {}
-    raw = source.get("detection_standards")
-    standards: List[str] = []
-    if isinstance(raw, list):
-        for item in raw:
+def _first_str(*values: Any) -> str:
+    for v in values:
+        s = _safe_str(v).strip()
+        if s:
+            return s
+    return ""
+
+
+def _to_str_list(v: Any) -> List[str]:
+    """将任意值规范化为字符串列表"""
+    out: List[str] = []
+    if isinstance(v, list):
+        for item in v:
             if isinstance(item, str) and item.strip():
-                standards.append(item.strip())
+                out.append(item.strip())
             elif isinstance(item, dict):
-                text = str(item.get("编号", "") or item.get("标准编号", "") or item.get("name", "") or "").strip()
-                if text:
-                    standards.append(text)
-    return standards
+                s = _first_str(item.get("编号"), item.get("标准编号"), item.get("name"), item.get("名称"))
+                if s:
+                    out.append(s)
+    elif isinstance(v, str) and v.strip():
+        out.append(v.strip())
+    return out
 
 
-def _normalize_cover(result: Any) -> dict:
-    """从大模型抽取结果中规范化封面数据：{is_cover: bool, cover_data: {...}}"""
-    source = result if isinstance(result, dict) else {}
-    if source.get("is_cover") is True:
-        cover_data = source.get("cover_data")
-        if isinstance(cover_data, dict):
-            return {"is_cover": True, "cover_data": cover_data}
-        return {"is_cover": False, "message": "封面抽取缺少 cover_data"}
-    message = str(source.get("cover_message", "") or "第一页不是检测报告封面")
-    return {"is_cover": False, "message": message}
+def _normalize_standards(result: dict) -> List[str]:
+    """检测依据标准：detectionStandards"""
+    return _to_str_list(result.get("detectionStandards"))
+
+
+def _normalize_cover(result: dict) -> dict:
+    """封面数据：coverData 内嵌 isCover"""
+    cover = result.get("coverData")
+    if not isinstance(cover, dict):
+        return {"isCover": False, "coverMessage": "未返回封面数据"}
+    if cover.get("isCover") is True:
+        return {"isCover": True, "coverData": cover}
+    msg = _first_str(cover.get("coverMessage"), "第一页不是检测报告封面")
+    return {"isCover": False, "coverMessage": msg}
+
+
+def _normalize_users(test_users: Any) -> List[dict]:
+    """检测人员：testUsers → [{姓名, 证书编号, 职称, 岗位}]"""
+    users: List[dict] = []
+    if isinstance(test_users, list):
+        for u in test_users:
+            if isinstance(u, dict):
+                name = _first_str(u.get("testUserName"), u.get("姓名"))
+                cert = _first_str(u.get("testUserCertNo"), u.get("证书编号"))
+                profess = _first_str(u.get("检测人员职称"), u.get("testUserProfess"), u.get("职称"))
+                post = _first_str(u.get("testUserPost"), u.get("岗位"))
+                if name or cert:
+                    users.append({"姓名": name, "证书编号": cert, "职称": profess, "岗位": post})
+            elif isinstance(u, str) and u.strip():
+                users.append({"姓名": u.strip(), "证书编号": "", "职称": "", "岗位": ""})
+    return users
+
+
+def _normalize_equipment(result: dict) -> List[dict]:
+    """仪器设备：equipmentName / equipmentNo → [{名称, 编号}]"""
+    name = _first_str(result.get("equipmentName"))
+    no = _first_str(result.get("equipmentNo"))
+    if name or no:
+        return [{"名称": name, "编号": no}]
+    return []
+
+
+def _pick_number(unified: str, raw_val: Any) -> str:
+    """编号取值：优先使用编号抽取节点产出的统一变量，其次大模型输出兜底"""
+    if unified and unified.strip():
+        return unified.strip()
+    if isinstance(raw_val, list):
+        for it in raw_val:
+            if isinstance(it, str) and it.strip():
+                return it.strip()
+            if isinstance(it, dict):
+                s = _first_str(it.get("value"))
+                if s:
+                    return s
+    return _safe_str(raw_val).strip()
 
 
 def structured_extract_node(
-    state: StructuredExtractInput,
-    config: RunnableConfig,
-    runtime: Runtime[Context],
+    state: StructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> StructuredExtractOutput:
     """
-    title: 审核结构化数据抽取
-    desc: 调用大模型一次性抽取报告基础信息（工程名称、委托单位、检测机构、日期、检测项目、样品名称、检测数据、使用仪器、判断依据、参建单位、检测人员）、检测依据标准，并基于报告开头片段判断是否为封面及抽取封面字段；随后汇总编号抽取节点产出的报告编号/委托编号/任务编号/样品编号统一变量，生成报告业务ID。文档主解析只在 extract_inputs 节点执行一次。
+    title: 报告结构化数据抽取
+    desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息、检测依据标准与封面数据（依据提示词的输入 reportText / isCover 与输出字段），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -88,89 +148,81 @@ def structured_extract_node(
         title="报告",
     )
 
-    # 一次大模型调用完成：基础信息 + 检测依据标准 + 封面判断与字段
-    base: dict = {}
-    detection_standards: List[str] = []
-    cover_extract: dict = {"is_cover": False, "message": "报告文本为空"}
+    # 按提示词输入（reportText / isCover）调用大模型
+    result: dict = {}
     if report_text and report_text.strip():
-        cover_segment = report_text[:COVER_SEGMENT_LEN]
-        result = call_review_llm(ctx, config, {"report_text": report_text, "cover_segment": cover_segment})
-        if isinstance(result, dict) and not result.get("raw"):
-            detection_standards = _normalize_standards(result)
-            cover_extract = _normalize_cover(result)
-            # 从基础信息中剔除标准/封面专用字段，其余作为报告基础信息
-            base = {k: v for k, v in result.items() if k not in _SPECIAL_KEYS}
+        raw = call_review_llm(
+            ctx, config,
+            {"reportText": report_text, "isCover": _safe_str(state.hasCover)},
+        )
+        if isinstance(raw, dict) and not raw.get("raw"):
+            result = dict(raw)
         else:
-            logger.warning(f"结构化抽取未返回有效JSON: {str(result)[:200]}")
+            logger.warning(f"报告结构化抽取未返回有效JSON: {str(raw)[:200]}")
     else:
-        logger.warning("报告文本为空，结构化抽取返回空结果")
+        logger.warning("报告文本为空，跳过报告结构化抽取")
 
-    structured_data: dict = dict(base)
+    detection_standards = _normalize_standards(result)
+    cover = _normalize_cover(result)
 
-    # ---- 汇总编号（编号抽取节点产出的统一变量） ----
-    number_map = {
-        "报告编号": state.reportNo,
-        "委托编号": state.entrustNo,
-        "任务编号": state.taskNo,
-        "样品编号": state.sampleNo,
+    structured_data: dict = {}
+
+    # 1) 保留提示词输出的基础字段（剔除标准/封面专用字段，避免混淆）
+    for key, value in result.items():
+        if key in _SPECIAL_KEYS:
+            continue
+        structured_data[key] = value
+
+    # 2) 中文别名：供下游审核节点按统一字段名比对
+    for en_key, cn_key in _FIELD_MAP.items():
+        raw_val = result.get(en_key)
+        if isinstance(raw_val, list):
+            structured_data[cn_key] = [str(x) for x in raw_val]
+        else:
+            structured_data[cn_key] = _safe_str(raw_val).strip()
+
+    # 3) 人员 / 仪器 / 检测依据
+    structured_data["检测人员"] = _normalize_users(result.get("testUsers"))
+    structured_data["仪器设备"] = _normalize_equipment(result)
+    structured_data["检测依据"] = detection_standards
+
+    # 4) 编号（优先统一变量，模型输出兜底）
+    structured_data["报告编号"] = _pick_number(state.reportNo, result.get("reportNo"))
+    structured_data["委托编号"] = _pick_number(state.entrustNo, result.get("entrustNo"))
+    structured_data["任务编号"] = _pick_number(state.taskNo, result.get("taskNo"))
+    structured_data["样品编号"] = _pick_number(state.sampleNo, result.get("sampleNo"))
+    structured_data["编号明细"] = {
+        k: structured_data[k]
+        for k in ("报告编号", "委托编号", "任务编号", "样品编号")
+        if structured_data.get(k)
     }
-    structured_data["编号明细"] = {k: _safe_str(v).strip() for k, v in number_map.items() if _safe_str(v).strip()}
-    for key, val in number_map.items():
-        if _safe_str(val).strip():
-            structured_data[key] = _safe_str(val).strip()
-        elif not _safe_str(structured_data.get(key)).strip():
-            structured_data[key] = ""
 
-    # ---- 汇总检测依据标准（本节点抽取） ----
-    structured_data["detection_standards"] = detection_standards
-    if detection_standards:
-        structured_data["检测依据"] = detection_standards
-    elif not isinstance(structured_data.get("检测依据"), list):
-        structured_data["检测依据"] = []
+    # 5) 封面数据：isCover 及 coverData
+    structured_data["cover"] = cover
+    cover_data = cover.get("coverData")
+    if cover.get("isCover") and isinstance(cover_data, dict):
+        for ck, cn in _COVER_FIELD_MAP.items():
+            cv = _safe_str(cover_data.get(ck)).strip()
+            if cv and not _safe_str(structured_data.get(cn)).strip():
+                structured_data[cn] = cv
 
-    # ---- 汇总封面数据（本节点抽取） ----
-    structured_data["cover"] = cover_extract
-    if cover_extract.get("is_cover") and isinstance(cover_extract.get("cover_data"), dict):
-        cover_data = cover_extract["cover_data"]
-        for cover_key, field_name in _COVER_FIELD_MAP.items():
-            cover_val = _safe_str(cover_data.get(cover_key)).strip()
-            report_val = _safe_str(structured_data.get(field_name)).strip()
-            # 封面值优先填充（正文值已有时保留，封面补充缺失字段）
-            if cover_val and not report_val:
-                structured_data[field_name] = cover_val
+    # 6) 兼容字段（英文别名 / 报告日期）
+    structured_data["project_name"] = _safe_str(structured_data.get("工程名称")).strip()
+    structured_data["client_name"] = _safe_str(structured_data.get("委托单位")).strip()
+    structured_data["org_name"] = _safe_str(structured_data.get("检测机构")).strip()
+    structured_data["报告日期"] = _safe_str(structured_data.get("签发日期")).strip()
+    structured_data["report_date"] = structured_data["报告日期"]
 
-    # ---- report_id / reportNo ----
-    # 报告编号优先使用编号抽取节点产出的统一变量 reportNo
-    report_no = state.reportNo.strip() if state.reportNo else ""
-    if not report_no:
-        report_no = _safe_str(structured_data.get("报告编号")).strip()
-    if not report_no:
-        report_no = _safe_str(base.get("report_no") or base.get("report_id")).strip()
-    report_id = _safe_str(base.get("report_id")).strip() or report_no
-
-    # report_id 优先用报告编号，否则生成唯一ID
+    # 7) 报告业务ID / 关联键
+    report_no = _first_str(state.reportNo, structured_data.get("报告编号"))
+    report_id = _first_str(result.get("report_id"), report_no)
     if not report_id:
-        report_id = f"RP{abs(hash(report_text[:50]))}"
-        logger.info(f"未提取到报告编号，生成 report_id: {report_id}")
-
+        report_id = f"RP{abs(hash(report_text[:64]))}"
     structured_data["report_no"] = report_no
     structured_data["report_id"] = report_id
 
-    # 英文字段映射（数据库入库及下游兼容）
-    field_mapping = {
-        "project_name": "工程名称",
-        "client_name": "委托单位",
-        "org_name": "检测机构",
-        "report_date": "报告日期",
-    }
-    for en_key, cn_key in field_mapping.items():
-        if not _safe_str(structured_data.get(en_key)).strip():
-            structured_data[en_key] = _safe_str(structured_data.get(cn_key)).strip()
-
-    number_detail_cnt = len(structured_data.get("编号明细", {})) if isinstance(structured_data.get("编号明细"), dict) else 0
-    logger.info(
-        f"结构化数据汇总完成: 编号{number_detail_cnt}项, "
-        f"标准{len(detection_standards)}项, 封面{'是' if cover_extract.get('is_cover') else '否'}, "
-        f"report_no={report_no}"
+    return StructuredExtractOutput(
+        report_id=report_id,
+        reportNo=report_no,
+        structured_data=structured_data,
     )
-    return StructuredExtractOutput(report_id=report_id, reportNo=report_no, structured_data=structured_data)

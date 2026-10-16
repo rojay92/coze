@@ -155,9 +155,10 @@ class NumberExtractOutput(BaseModel):
 
 
 class StructuredExtractInput(BaseModel):
-    """审核结构化数据抽取节点输入"""
+    """报告结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面（提示词输入 isCover）")
     reportNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
     entrustNo: str = Field(default="", description="委托编号（编号抽取节点产出）")
     taskNo: str = Field(default="", description="任务编号（编号抽取节点产出）")
@@ -165,7 +166,7 @@ class StructuredExtractInput(BaseModel):
 
 
 class StructuredExtractOutput(BaseModel):
-    """审核结构化数据抽取节点输出"""
+    """报告结构化数据抽取节点输出"""
     report_id: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
     reportNo: str = Field(default="", description="报告编号（统一变量，透传编号抽取节点的报告编号）")
     structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
