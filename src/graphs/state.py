@@ -14,6 +14,8 @@ class GlobalState(BaseModel):
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
+    lims_instrument_data: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器数据（仪器设备列表）")
+    lims_standard_data: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据（标准规范列表）")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
@@ -138,6 +140,26 @@ class LimsSystemFetchInput(BaseModel):
 class LimsSystemFetchOutput(BaseModel):
     """LIMS 系统数据获取节点输出"""
     lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
+
+
+class LimsFetchInstrumentInput(BaseModel):
+    """LIMS 仪器数据获取节点输入"""
+    reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联仪器数据")
+
+
+class LimsFetchInstrumentOutput(BaseModel):
+    """LIMS 仪器数据获取节点输出"""
+    lims_instrument_data: dict = Field(default={}, description="从 LIMS 获取的仪器数据（仪器设备列表）")
+
+
+class LimsFetchStandardInput(BaseModel):
+    """LIMS 标准数据获取节点输入"""
+    reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联标准数据")
+
+
+class LimsFetchStandardOutput(BaseModel):
+    """LIMS 标准数据获取节点输出"""
+    lims_standard_data: dict = Field(default={}, description="从 LIMS 获取的标准数据（标准规范列表）")
 
 
 class NumberExtractInput(BaseModel):
@@ -300,7 +322,7 @@ class InstrumentAuditInput(BaseModel):
     """仪器适配与超期审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
-    lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(仪器设备及检定有效期)")
+    lims_instrument_data: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器数据(仪器设备及检定有效期)")
     structured_data: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
     original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
 
@@ -313,7 +335,7 @@ class InstrumentAuditOutput(BaseModel):
 class StandardAuditInput(BaseModel):
     """标准适配及废止审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本")
-    lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(标准规范及状态)")
+    lims_standard_data: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据(标准规范及状态)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测依据等)")
 
 

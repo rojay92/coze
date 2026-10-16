@@ -10,6 +10,8 @@ from graphs.state import (
 )
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.lims_system_fetch_node import lims_system_fetch_node
+from graphs.nodes.lims_fetch_instrument_node import lims_fetch_instrument_node
+from graphs.nodes.lims_fetch_standard_node import lims_fetch_standard_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
@@ -65,9 +67,11 @@ builder.add_node("record_crosscheck", record_crosscheck_node, metadata={"type": 
 builder.add_node("date_logic_audit", date_logic_audit_node, metadata={"type": "task"})
 builder.add_node("multi_group", multi_group_node)  # 多源数据审核分组汇聚
 # 合规性审核（三子维度）
+builder.add_node("lims_fetch_instrument", lims_fetch_instrument_node)  # LIMS 仪器数据获取（仪器设备审核前）
 builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "task"})
+builder.add_node("lims_fetch_standard", lims_fetch_standard_node)  # LIMS 标准数据获取（标准规范审核前）
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "task"})
-builder.add_node("coding_rule_fetch", coding_rule_fetch_node)  # 编码规则获取（合规性分组内，编码审核之前，作为分组入口）
+builder.add_node("coding_rule_fetch", coding_rule_fetch_node)  # 编码规则获取（编码规则审核前）
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})  # 编码规则审核（LLM）
 builder.add_node("compliance_group", compliance_group_node)  # 合规性审核分组汇聚
 # 资质审核（一子维度）
@@ -107,11 +111,16 @@ builder.add_edge("aux_db_store", "entrust_consistency")
 builder.add_edge("aux_db_store", "record_crosscheck")
 builder.add_edge("aux_db_store", "date_logic_audit")
 builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_group")
-# 合规性审核（仪器/标准/编码）：LIMS 数据已在审核阶段前统一获取；编码规则获取作为分组入口，位于编码审核之前
+# 合规性审核（仪器/标准/编码）：三条等长（各2节点）并行分支后汇聚
+# 分支1：编码规则获取 → 编码规则审核
 builder.add_edge("aux_db_store", "coding_rule_fetch")
-builder.add_edge("coding_rule_fetch", "instrument_audit")
-builder.add_edge("coding_rule_fetch", "standard_audit")
-builder.add_edge("coding_rule_fetch", "coding_audit")   # 规则取到后再交大模型审核
+builder.add_edge("coding_rule_fetch", "coding_audit")
+# 分支2：LIMS 仪器数据获取 → 仪器设备审核
+builder.add_edge("aux_db_store", "lims_fetch_instrument")
+builder.add_edge("lims_fetch_instrument", "instrument_audit")
+# 分支3：LIMS 标准数据获取 → 标准规范审核
+builder.add_edge("aux_db_store", "lims_fetch_standard")
+builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge(["instrument_audit", "standard_audit", "coding_audit"], "compliance_group")
 # 资质审核（项目与参数资质范围）：LIMS 数据已在审核阶段前统一获取
 builder.add_edge("aux_db_store", "qualification_audit")
