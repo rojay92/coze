@@ -1,4 +1,4 @@
-"""LIMS 参考数据获取辅助：封装 dzm_lims_http_request_verify 工作流调用，获取人员/仪器/标准/编码规则/资质范围等参考数据"""
+"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_verify 工作流调用，获取人员/仪器/标准/编码规则/资质范围等参考数据"""
 import os
 import json
 import logging
@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 
-# LIMS 参考数据类型映射（待 LIMS 工作流扩展后按此对接）
+# LIMS 系统数据类型映射（待 LIMS 工作流扩展后按此对接）
 LIMS_TYPE_PERSONNEL: str = "5"
 LIMS_TYPE_INSTRUMENT: str = "6"
 LIMS_TYPE_STANDARD: str = "7"
@@ -149,8 +149,8 @@ def fetch_qualifications(report_no: Optional[str] = None) -> List[Any]:
     return _parse_list_field(data, "qualifications")
 
 
-def fetch_all_reference_data(report_no: Optional[str] = None) -> Dict[str, Any]:
-    """获取全部 LIMS 参考数据，返回统一结构的 dict
+def fetch_all_lims_data(report_no: Optional[str] = None) -> Dict[str, Any]:
+    """获取全部 LIMS 系统数据，返回统一结构的 dict
 
     report_no：报告编号，LIMS 按报告编号查询关联的参考数据（人员/仪器/标准/编码规则/资质范围）
     返回字段与历史 reference_data JSON 结构保持一致，便于下游审核节点直接消费：

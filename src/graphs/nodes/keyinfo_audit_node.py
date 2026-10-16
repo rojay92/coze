@@ -33,7 +33,7 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
     _ = config
     _ = ctx
 
-    ref = state.lims_reference_data if isinstance(state.lims_reference_data, dict) else {}
+    ref = state.lims_system_data if isinstance(state.lims_system_data, dict) else {}
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}
 
     personnel_ref = ref.get("人员") if isinstance(ref.get("人员"), list) else []

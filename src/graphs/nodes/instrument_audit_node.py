@@ -20,7 +20,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     _ = config
     _ = ctx
 
-    ref = state.lims_reference_data if isinstance(state.lims_reference_data, dict) else {}
+    ref = state.lims_system_data if isinstance(state.lims_system_data, dict) else {}
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}
     osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
 

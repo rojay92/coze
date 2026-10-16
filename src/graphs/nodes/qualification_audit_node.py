@@ -19,7 +19,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     _ = config
     _ = ctx
 
-    ref = state.lims_reference_data if isinstance(state.lims_reference_data, dict) else {}
+    ref = state.lims_system_data if isinstance(state.lims_system_data, dict) else {}
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}
     esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
 

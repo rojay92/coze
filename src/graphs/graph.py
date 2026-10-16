@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取 → 三路并行(带报告编号调LIMS参考数据/标准抽取/封面抽取) → 基础信息抽取+结构化汇总 → 委托/原始记录抽取与编码规则获取并行 → 统一数据库入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取 → 两路并行(标准抽取/封面抽取) → 基础信息抽取+结构化汇总 → 三路并行(LIMS系统数据获取/委托+原始记录抽取/编码规则获取) → 统一数据库入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -9,7 +9,7 @@ from graphs.state import (
     GraphOutput,
 )
 from graphs.nodes.input_extract_node import extract_inputs_node
-from graphs.nodes.lims_reference_fetch_node import lims_reference_fetch_node
+from graphs.nodes.lims_system_fetch_node import lims_system_fetch_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.standard_extract_node import standard_extract_node
 from graphs.nodes.cover_extract_node import cover_extract_node
@@ -42,11 +42,11 @@ builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOu
 # ---- 阶段一：输入文本提取 + 统一知识库存入 ----
 builder.add_node("extract_inputs", extract_inputs_node)
 
-# ---- 阶段二：并行抽取（编号 / 标准 / 封面，编号完成后带报告编号调LIMS参考数据） ----
-builder.add_node("lims_reference_fetch", lims_reference_fetch_node)  # LIMS参考数据获取（依赖编号抽取的报告编号）
+# ---- 阶段二：并行抽取（编号 / 标准 / 封面） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})            # 报告编号抽取
 builder.add_node("standard_extract", standard_extract_node, metadata={"type": "agent", "llm_cfg": "config/standard_extract_llm_cfg.json"})      # 检测依据标准抽取
 builder.add_node("cover_extract", cover_extract_node, metadata={"type": "agent", "llm_cfg": "config/cover_extract_llm_cfg.json"})                # 报告封面抽取
+builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS系统数据获取（依赖编号抽取的报告编号，位于统一入库之前）
 
 # ---- 阶段三：基础信息抽取 + 结构化数据汇总（报告 / 委托单及原始记录） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息抽取+汇总
@@ -90,19 +90,19 @@ builder.set_entry_point("extract_inputs")
 # 文本提取+知识库存入 → 编号抽取（先抽出报告编号，作为 LIMS 查询条件）
 builder.add_edge("extract_inputs", "number_extract")
 
-# 编号抽取完成 → 三路并行：LIMS参考数据（用报告编号查询）/ 标准抽取 / 封面抽取
-builder.add_edge("number_extract", "lims_reference_fetch")
+# 编号抽取完成 → 两路并行：标准抽取 / 封面抽取
 builder.add_edge("number_extract", "standard_extract")
 builder.add_edge("number_extract", "cover_extract")
-# 三路全部完成 → 汇聚到结构化抽取汇总节点
-builder.add_edge(["lims_reference_fetch", "standard_extract", "cover_extract"], "structured_extract")
+# 两路全部完成 → 汇聚到结构化抽取汇总节点
+builder.add_edge(["standard_extract", "cover_extract"], "structured_extract")
 
-# 结构化汇总 → 委托单/原始记录抽取（依赖 report_id）与 编码规则获取（依赖工作流入参领域名称lyName）并行
+# 结构化汇总 → LIMS系统数据获取（用报告编号查询）/ 委托单+原始记录抽取（依赖 report_id）/ 编码规则获取（依赖工作流入参领域名称lyName） 三路并行
 builder.add_edge("structured_extract", "aux_structured_extract")
 builder.add_edge("structured_extract", "coding_rule_fetch")
+builder.add_edge("structured_extract", "lims_system_fetch")
 
-# 委托单/原始记录抽取 + 编码规则获取 全部完成 → 统一数据库入库
-builder.add_edge(["aux_structured_extract", "coding_rule_fetch"], "db_store")
+# LIMS系统数据获取 + 委托单/原始记录抽取 + 编码规则获取 全部完成 → 统一数据库入库
+builder.add_edge(["aux_structured_extract", "coding_rule_fetch", "lims_system_fetch"], "db_store")
 
 # 三类资料全部入库完成 → 进入四类审核：各分类下子维度并行，再汇聚到分类分组节点
 # 基础信息审核（封面/格式/错别字逻辑/关键信息）
