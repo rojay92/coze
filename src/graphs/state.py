@@ -497,11 +497,23 @@ class QualificationGroupGraphOutput(BaseModel):
 
 
 class SummaryAuditInput(BaseModel):
-    """汇总节点输入"""
-    basic_group_result: dict = Field(default={}, description="基础信息审核分组汇总结果")
-    multi_group_result: dict = Field(default={}, description="多源数据审核分组汇总结果")
-    compliance_group_result: dict = Field(default={}, description="合规性审核分组汇总结果")
-    qualification_group_result: dict = Field(default={}, description="资质审核分组汇总结果")
+    """汇总节点输入（12 个子维度审核结果直接汇聚）"""
+    # 基础信息审核（4 个子维度）
+    cover_result: dict = Field(default={}, description="封面内容审核结果")
+    format_result: dict = Field(default={}, description="文档格式审核结果")
+    typo_result: dict = Field(default={}, description="错别字与语言逻辑审核结果")
+    keyinfo_result: dict = Field(default={}, description="关键信息一致性审核结果")
+    # 多源数据审核（4 个子维度）
+    completeness_result: dict = Field(default={}, description="文件完整性审核结果")
+    entrust_consistency_result: dict = Field(default={}, description="委托单一致性审核结果")
+    record_crosscheck_result: dict = Field(default={}, description="原始记录一致性审核结果")
+    date_logic_result: dict = Field(default={}, description="日期逻辑审核结果")
+    # 合规性审核（3 个子维度）
+    coding_result: dict = Field(default={}, description="编码合规审核结果")
+    instrument_result: dict = Field(default={}, description="仪器适配与超期审核结果")
+    standard_result: dict = Field(default={}, description="标准适配及废止审核结果")
+    # 资质审核（1 个子维度）
+    qualification_result: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
 
 
 class SummaryAuditOutput(BaseModel):

@@ -102,46 +102,55 @@ def _join_text(*texts: str) -> str:
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将基础信息、多源数据、合规性、资质四类审核分组结果聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）
+    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
-    # 四类审核分组的汇总结果
-    group_specs = [
-        ("基础信息审核", state.basic_group_result),
-        ("多源数据审核", state.multi_group_result),
-        ("合规性审核", state.compliance_group_result),
-        ("资质审核", state.qualification_group_result),
+    # 12 个子维度审核结果
+    dim_specs = [
+        ("基础信息审核", DIM_COVER, state.cover_result),
+        ("基础信息审核", DIM_FORMAT, state.format_result),
+        ("基础信息审核", DIM_TYPO, state.typo_result),
+        ("基础信息审核", DIM_KEYINFO, state.keyinfo_result),
+        ("多源数据审核", DIM_COMPLETENESS, state.completeness_result),
+        ("多源数据审核", DIM_ENTRUST, state.entrust_consistency_result),
+        ("多源数据审核", DIM_RECORD, state.record_crosscheck_result),
+        ("多源数据审核", DIM_DATE, state.date_logic_result),
+        ("合规性审核", DIM_CODING, state.coding_result),
+        ("合规性审核", DIM_INSTRUMENT, state.instrument_result),
+        ("合规性审核", DIM_STANDARD, state.standard_result),
+        ("资质审核", DIM_QUALIFICATION, state.qualification_result),
     ]
 
+    # 按类别聚合
     cat_summaries: Dict[str, Any] = {}
     details: Dict[str, Any] = {}
     sub_details_all: Dict[str, Any] = {}
     total_issues: list = []
 
-    for cat_name, group in group_specs:
-        g = _normalize_group(group, cat_name)
-        sub_details = g.get("sub_details", {}) if isinstance(g.get("sub_details", {}), dict) else {}
-        sub_passed_map = g.get("sub_dimensions", {}) if isinstance(g.get("sub_dimensions", {}), dict) else {}
-        cat_issues_raw = _extract_issues(g)
-
-        cat_issues: list = []
-        for issue in cat_issues_raw:
-            cat_issues.append(str(issue))
+    for cat_name, dim_name, dim_result in dim_specs:
+        if cat_name not in cat_summaries:
+            cat_summaries[cat_name] = {"passed": True, "issues": [], "sub_dimensions": {}, "sub_details": {}}
+        
+        # 提取该维度的 issues
+        dim_issues = _extract_issues(dim_result)
+        cat_summaries[cat_name]["issues"].extend(dim_issues)
+        for issue in dim_issues:
             total_issues.append(f"[{cat_name}] {issue}")
-
-        passed = g.get("passed") is True
-        # 兼容未执行分组时无 sub_dimensions / 无详情的情况
-        cat_summaries[cat_name] = {
-            "passed": passed,
-            "issues": cat_issues,
-            "sub_dimensions": sub_passed_map,
-            "sub_details": sub_details,
-        }
-        details[cat_name] = sub_details
-        for dim_name, dim_result in sub_details.items():
-            sub_details_all[str(dim_name)] = dim_result
+        
+        # 判断该维度是否通过
+        dim_passed = dim_result.get("passed") is True if isinstance(dim_result, dict) else False
+        cat_summaries[cat_name]["sub_dimensions"][dim_name] = dim_passed
+        cat_summaries[cat_name]["sub_details"][dim_name] = dim_result
+        
+        # 如果任一维度不通过，整个类别不通过
+        if not dim_passed:
+            cat_summaries[cat_name]["passed"] = False
+        
+        # 存储到全局 sub_details
+        sub_details_all[dim_name] = dim_result
+        details[cat_name] = cat_summaries[cat_name]["sub_details"]
 
     all_passed = all(s["passed"] is True for s in cat_summaries.values())
 

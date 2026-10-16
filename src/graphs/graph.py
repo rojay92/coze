@@ -59,20 +59,20 @@ builder.add_node("aux_db_store", aux_db_store_node)  # 原始记录结构化数�
 
 # ---- 阶段五：四类审核分组（12 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
-builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_cfg.json"})
-builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_cfg.json"})
-builder.add_node("typo_logic_audit", typo_logic_audit_node, metadata={"type": "agent", "llm_cfg": "config/typo_logic_audit_cfg.json"})
+builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
+builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
+builder.add_node("typo_logic_audit", typo_logic_audit_node, metadata={"type": "agent", "llm_cfg": "config/typo_logic_audit_llm_cfg.json"})
 builder.add_node("keyinfo_audit", keyinfo_audit_node)
 builder.add_node("basic_group", basic_group_node)
 # 多源数据审核分组
-builder.add_node("completeness_audit", completeness_audit_node, metadata={"type": "agent", "llm_cfg": "config/completeness_audit_cfg.json"})
+builder.add_node("completeness_audit", completeness_audit_node)
 builder.add_node("entrust_consistency", entrust_consistency_node)
 builder.add_node("record_crosscheck", record_crosscheck_node)
 builder.add_node("date_logic_audit", date_logic_audit_node)
 builder.add_node("multi_group", multi_group_node)
 # 合规性审核分组
 builder.add_node("coding_rule_fetch", coding_rule_fetch_node)
-builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_cfg.json"})
+builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})
 builder.add_node("lims_fetch_instrument", lims_fetch_instrument_node)
 builder.add_node("instrument_audit", instrument_audit_node)
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
@@ -100,33 +100,41 @@ builder.add_edge("structured_extract", "aux_structured_extract")
 builder.add_edge("structured_extract", "lims_system_fetch")
 builder.add_edge(["aux_structured_extract", "lims_system_fetch"], "aux_db_store")
 
-# 原始记录入库完成 → 四类审核分组（12 个子维度并行）
-# 基础信息审核分组
-builder.add_edge("aux_db_store", "cover_audit")
-builder.add_edge("aux_db_store", "format_audit")
-builder.add_edge("aux_db_store", "typo_logic_audit")
-builder.add_edge("aux_db_store", "keyinfo_audit")
-builder.add_edge(["cover_audit", "format_audit", "typo_logic_audit", "keyinfo_audit"], "basic_group")
-# 多源数据审核分组
-builder.add_edge("aux_db_store", "completeness_audit")
-builder.add_edge("aux_db_store", "entrust_consistency")
-builder.add_edge("aux_db_store", "record_crosscheck")
-builder.add_edge("aux_db_store", "date_logic_audit")
-builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_group")
-# 合规性审核分组（三条等长 2 节点分支）
-builder.add_edge("aux_db_store", "coding_rule_fetch")
-builder.add_edge("coding_rule_fetch", "coding_audit")
-builder.add_edge("aux_db_store", "lims_fetch_instrument")
-builder.add_edge("lims_fetch_instrument", "instrument_audit")
-builder.add_edge("aux_db_store", "lims_fetch_standard")
-builder.add_edge("lims_fetch_standard", "standard_audit")
-builder.add_edge(["instrument_audit", "standard_audit", "coding_audit"], "compliance_group")
-# 资质审核分组
-builder.add_edge("aux_db_store", "qualification_audit")
-builder.add_edge("qualification_audit", "qualification_group")
+# 原始记录入库完成 → 四类审核分组（透传节点）→ 子维度审核分支
+# aux_db_store → 4 个分组透传节点
+builder.add_edge("aux_db_store", "basic_group")
+builder.add_edge("aux_db_store", "multi_group")
+builder.add_edge("aux_db_store", "compliance_group")
+builder.add_edge("aux_db_store", "qualification_group")
 
-# 四类审核分组汇聚 → 汇总
-builder.add_edge(["basic_group", "multi_group", "compliance_group", "qualification_group"], "summary")
+# 基础信息审核分组：basic_group → 4 个子维度并行
+builder.add_edge("basic_group", "cover_audit")
+builder.add_edge("basic_group", "format_audit")
+builder.add_edge("basic_group", "typo_logic_audit")
+builder.add_edge("basic_group", "keyinfo_audit")
+
+# 多源数据审核分组：multi_group → 4 个子维度并行
+builder.add_edge("multi_group", "completeness_audit")
+builder.add_edge("multi_group", "entrust_consistency")
+builder.add_edge("multi_group", "record_crosscheck")
+builder.add_edge("multi_group", "date_logic_audit")
+
+# 合规性审核分组：compliance_group → 3 条等长 2 节点分支
+builder.add_edge("compliance_group", "coding_rule_fetch")
+builder.add_edge("coding_rule_fetch", "coding_audit")
+builder.add_edge("compliance_group", "lims_fetch_instrument")
+builder.add_edge("lims_fetch_instrument", "instrument_audit")
+builder.add_edge("compliance_group", "lims_fetch_standard")
+builder.add_edge("lims_fetch_standard", "standard_audit")
+
+# 资质审核分组：qualification_group → 1 个子维度
+builder.add_edge("qualification_group", "qualification_audit")
+
+# 12 个子维度审核结果按分组汇聚 → 汇总
+builder.add_edge(["cover_audit", "format_audit", "typo_logic_audit", "keyinfo_audit"], "summary")
+builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "summary")
+builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "summary")
+builder.add_edge(["qualification_audit"], "summary")
 builder.add_edge("summary", "report_webview")
 builder.add_edge("report_webview", END)
 

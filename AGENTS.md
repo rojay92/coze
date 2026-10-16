@@ -26,40 +26,36 @@
 | coding_rule_fetch | `nodes/coding_rule_fetch_node.py` | task | 编码规则获取（双通道）：通道1 按领域名称调用资源库工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【工作流开始节点输入参数】，出参 output 规则原文），通道2 兜底检索工作区 `coding_rules` 数据集；位于合规性审核分组内、编码规则审核之前（aux_db_store → coding_rule_fetch → coding_audit） | - | - |
 | coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则与四类编号（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`）交大模型判断，长度含分隔符、先比长度再逐段比对、重复编号只审一次；无规则或无编号时标记 skipped | - | `config/coding_audit_llm_cfg.json` |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质审核（检测项目/检测参数是否在资质范围内），基于 LIMS 参考数据 | - | - |
-| basic_group | `nodes/basic_group_call_node.py` | task | 「基础信息审核」分组（**子图节点**）：调用子图 `graphs/basic_group_graph.py`，内部并行执行封面/格式/错别字逻辑/关键信息四子维度并汇聚；作为 aux_db_store 的直接子节点 | - | - |
-| multi_group | `nodes/multi_group_call_node.py` | task | 「多源数据审核」分组（**子图节点**）：调用子图 `graphs/multi_group_graph.py`，内部并行执行完整性/委托单一致/原始记录一致/日期逻辑四子维度并汇聚；作为 aux_db_store 的直接子节点 | - | - |
-| compliance_group | `nodes/compliance_group_call_node.py` | task | 「合规性审核」分组（**子图节点**）：调用子图 `graphs/compliance_group_graph.py`，内部执行编码/仪器/标准三条等长分支并汇聚；作为 aux_db_store 的直接子节点 | - | - |
-| qualification_group | `nodes/qualification_group_call_node.py` | task | 「资质审核」分组（**子图节点**）：调用子图 `graphs/qualification_group_graph.py`，内部执行项目与参数资质范围审核并汇聚；作为 aux_db_store 的直接子节点 | - | - |
-| summary_audit | `nodes/summary_audit_node.py` | task | 汇总四类分组的子维度结果生成 final_report（categories 按四大类组织） | - | - |
+| basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 4 个子维度（cover_audit/format_audit/typo_logic_audit/keyinfo_audit） | - | - |
+| multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
+| compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit） | - | - |
+| qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 1 个子维度（qualification_audit） | - | - |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 12 个子维度审核结果生成 final_report（categories 按四大类组织） | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard）已下沉到对应子图文件内，不在主图注册；主图仅注册 4 个分组调用节点。
+**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
 extract_inputs(文本提取+知识库存入) → number_extract(编号抽取，产出统一变量reportNo) →
 structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 + **报告入库 report_records**) → 两路并行 [aux_structured_extract(原始记录结构化抽取) / lims_system_fetch(LIMS系统数据获取)] → aux_db_store(原始记录入库) →
-四类审核分组（每个分组为一个**子图节点**，作为 aux_db_store 的直接子节点并行执行）：[basic_group(基础信息子图)]、[multi_group(多源数据子图)]、[compliance_group(合规性子图)]、[qualification_group(资质子图)] →
-basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 → summary_audit → report_webview(生成网页应用URL) → END
+四类审核分组透传节点（每个分组作为 aux_db_store 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
+各分组向下分发到子维度审核分支：
+- basic_group → [cover_audit, format_audit, typo_logic_audit, keyinfo_audit]
+- multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
+- compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit, lims_fetch_standard→standard_audit]
+- qualification_group → [qualification_audit]
+→ 12 个子维度审核结果按分组汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / lims_system_fetch / cover_audit）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库（original_record_records 表）由 `aux_db_store` 节点完成
 - 编号抽取在 structured_extract 之前：number_extract 完成后直接进入 structured_extract（其内合并基础信息+标准+封面三合一抽取+报告入库）
 - LIMS系统数据获取位于 aux_db_store 之前：structured_extract → lims_system_fetch 与 aux_structured_extract 两路并行，两者完成才入库原始记录
-- 四类审核分组（方案A）封装为**子图**：主图 `aux_db_store` 直接挂 4 个子图节点，每个子图节点内部执行该分类的子维度并行审核并汇聚；12 个子维度节点下沉到子图文件内，不在主画布展开
-- 合规性审核子图内为**三条等长（各 2 节点）并行分支**：① coding_rule_fetch → coding_audit；② lims_fetch_instrument → instrument_audit；③ lims_fetch_standard → standard_audit；三者汇聚到 compliance_group。**平台 DAG 校验器要求同一汇聚点的并行分支长度一致**，故三条分支必须等长
+- 四类审核分组为**透传节点**：4 个分组节点（basic_group/multi_group/compliance_group/qualification_group）不做聚合，仅作为 aux_db_store 的子节点向下分发到各自的子维度审核分支；12 个子维度审核节点全部在主图注册，画布上可见
+- 合规性审核分组内为**三条等长（各 2 节点）并行分支**：① coding_rule_fetch → coding_audit；② lims_fetch_instrument → instrument_audit；③ lims_fetch_standard → standard_audit；三者汇聚到 summary。**平台 DAG 校验器要求同一汇聚点的并行分支长度一致**，故三条分支必须等长
 - LIMS 仪器/标准数据分别由 `lims_fetch_instrument` / `lims_fetch_standard` 在对应审核前获取，输出**独立状态键** `lims_instrument_data` / `lims_standard_data`（避免两个并行取数节点写同一状态键 `lims_system_data` 触发 LangGraph InvalidUpdateError）
-- 主图节点调用子图采用"普通节点内 `子图.invoke(payload, context=runtime.context)`"方式（**不**通过 add_node 直接挂子图）；子图内部节点经各自 add_node metadata 注入 llm_cfg，故调用子图时**不透传父 config**，避免 metadata 被覆盖导致取不到 llm_cfg
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，报告数据库入库在 structured_extract 完成，原始记录数据库入库在 aux_db_store 完成后资料才全部就绪，之后才进入审核阶段
-
-### 子图清单
-| 子图名 | 文件位置 | 功能描述 | 被调用节点 |
-|-------|---------|------|---------|
-| basic_group_subgraph | `graphs/basic_group_graph.py` | 基础信息审核：封面/格式/错别字逻辑/关键信息 四子维度并行→汇聚 | basic_group_call_node（主图节点 basic_group） |
-| multi_group_subgraph | `graphs/multi_group_graph.py` | 多源数据审核：完整性/委托单一致/原始记录一致/日期逻辑 四子维度并行→汇聚 | multi_group_call_node（主图节点 multi_group） |
-| compliance_group_subgraph | `graphs/compliance_group_graph.py` | 合规性审核：编码/仪器/标准 三条等长（各2节点）分支并行→汇聚 | compliance_group_call_node（主图节点 compliance_group） |
-| qualification_group_subgraph | `graphs/qualification_group_graph.py` | 资质审核：项目与参数资质范围审核→汇聚 | qualification_group_call_node（主图节点 qualification_group） |
 
 ### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
 共 18 个变量，名称与类型严格对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）：7 个数组 `DevAudit/tepAudit/NoAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 11 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit`。
