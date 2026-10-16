@@ -15,6 +15,23 @@ logger = logging.getLogger(__name__)
 NUMBER_KEYS = ("报告编号", "委托编号", "任务编号", "样品编号")
 
 
+def _first_number_value(number_data: dict, key: str = "报告编号") -> str:
+    """从编号抽取结果中取指定类型的首个非空编号值"""
+    if not isinstance(number_data, dict):
+        return ""
+    items = number_data.get(key)
+    if not isinstance(items, list):
+        return ""
+    for item in items:
+        if isinstance(item, dict):
+            value = str(item.get("value", "") or "").strip()
+            if value:
+                return value
+        elif isinstance(item, str) and item.strip():
+            return item.strip()
+    return ""
+
+
 def _normalize_number_data(result: Any) -> dict:
     """规范化编号抽取结果：4 类编号各为 [{value, context}] 数组"""
     data: dict = {}
@@ -65,11 +82,12 @@ def number_extract_node(
     )
     if not report_text or not report_text.strip():
         logger.warning("报告文本为空，编号抽取返回空结果")
-        return NumberExtractOutput(number_data={key: [] for key in NUMBER_KEYS})
+        return NumberExtractOutput(number_data={key: [] for key in NUMBER_KEYS}, rptNo="")
 
     result = call_review_llm(ctx, config, {"report_text": report_text})
     number_data = _normalize_number_data(result)
 
+    rpt_no = _first_number_value(number_data, "报告编号")
     total = sum(len(number_data.get(key, [])) for key in NUMBER_KEYS)
-    logger.info(f"编号抽取完成，共抽取 {total} 个编号")
-    return NumberExtractOutput(number_data=number_data)
+    logger.info(f"编号抽取完成，共抽取 {total} 个编号，报告编号(rptNo)={rpt_no or '未抽取到'}")
+    return NumberExtractOutput(number_data=number_data, rptNo=rpt_no)

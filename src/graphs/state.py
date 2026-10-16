@@ -15,7 +15,7 @@ class GlobalState(BaseModel):
     lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
-    report_no: str = Field(default="", description="报告编号")
+    rptNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
@@ -133,7 +133,7 @@ class ExtractInputsOutput(BaseModel):
 
 class LimsSystemFetchInput(BaseModel):
     """LIMS 系统数据获取节点输入"""
-    number_data: dict = Field(default={}, description="编号抽取结果，从中取报告编号用于 LIMS 查询关联数据")
+    rptNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联数据")
 
 
 class LimsSystemFetchOutput(BaseModel):
@@ -172,6 +172,7 @@ class NumberExtractInput(BaseModel):
 class NumberExtractOutput(BaseModel):
     """编号抽取节点输出"""
     number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
+    rptNo: str = Field(default="", description="报告编号（从编号抽取结果中取首个报告编号值），供后续节点统一作为报告编号使用")
 
 
 class StandardExtractInput(BaseModel):
@@ -201,6 +202,7 @@ class StructuredExtractInput(BaseModel):
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     number_data: dict = Field(default={}, description="编号抽取结果（并行节点传入）")
+    rptNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
     standards_data: dict = Field(default={}, description="标准抽取结果（并行节点传入）")
     cover_extract_data: dict = Field(default={}, description="封面抽取结果（并行节点传入）")
 
@@ -208,14 +210,14 @@ class StructuredExtractInput(BaseModel):
 class StructuredExtractOutput(BaseModel):
     """审核结构化数据抽取节点输出"""
     report_id: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
-    report_no: str = Field(..., description="报告编号")
+    rptNo: str = Field(default="", description="报告编号（统一变量，透传编号抽取节点的报告编号）")
     structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
 
 
 class DbStoreInput(BaseModel):
     """审核数据统一数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    report_no: str = Field(..., description="报告编号")
+    rptNo: str = Field(default="", description="报告编号（统一变量）")
     structured_data: dict = Field(default={}, description="审核所需结构化数据")
     report_library: list = Field(default=[], description="报告知识库文档ID列表")
     entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
@@ -293,7 +295,7 @@ class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
     report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    report_no: str = Field(default="", description="报告编号，用于调用 LIMS 工作流获取系统封面数据")
+    rptNo: str = Field(default="", description="报告编号（统一变量），用于调用 LIMS 工作流获取系统封面数据")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
 

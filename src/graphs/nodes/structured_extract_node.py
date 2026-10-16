@@ -145,8 +145,11 @@ def structured_extract_node(
             if cover_val and not report_val:
                 structured_data[field_name] = cover_val
 
-    # ---- report_id / report_no ----
-    report_no = _safe_str(structured_data.get("报告编号")).strip()
+    # ---- report_id / rptNo ----
+    # 报告编号优先使用编号抽取节点产出的统一变量 rptNo
+    report_no = state.rptNo.strip() if state.rptNo else ""
+    if not report_no:
+        report_no = _safe_str(structured_data.get("报告编号")).strip()
     if not report_no:
         report_no = _safe_str(base.get("report_no") or base.get("report_id")).strip()
     report_id = _safe_str(base.get("report_id")).strip() or report_no
@@ -175,4 +178,4 @@ def structured_extract_node(
         f"标准{len(detection_standards)}项, 封面{'是' if cover_extract.get('is_cover') else '否'}, "
         f"report_no={report_no}"
     )
-    return StructuredExtractOutput(report_id=report_id, report_no=report_no, structured_data=structured_data)
+    return StructuredExtractOutput(report_id=report_id, rptNo=report_no, structured_data=structured_data)
