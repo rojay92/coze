@@ -432,6 +432,70 @@ class QualificationGroupOutput(BaseModel):
     qualification_group_result: dict = Field(default={}, description="资质审核分组汇总（含子维度明细）")
 
 
+# ---------------- 分组子图（方案A：分组封装为子图，作为 aux_db_store 的直接子节点） ----------------
+
+
+class BasicGroupGraphInput(BaseModel):
+    """基础信息审核分组子图输入"""
+    reportText: str = Field(default="", description="报告全文文本")
+    reportLibrary: list = Field(default=[], description="报告知识库文档ID列表")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    lims_system_data: dict = Field(default={}, description="LIMS 系统数据（人员/证书/职称等）")
+    reportNo: str = Field(default="", description="报告编号")
+
+
+class BasicGroupGraphOutput(BaseModel):
+    """基础信息审核分组子图输出"""
+    basic_group_result: dict = Field(default={}, description="基础信息审核分组汇总结果")
+
+
+class MultiGroupGraphInput(BaseModel):
+    """多源数据审核分组子图输入"""
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    lims_system_data: dict = Field(default={}, description="LIMS 系统数据")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
+
+
+class MultiGroupGraphOutput(BaseModel):
+    """多源数据审核分组子图输出"""
+    multi_group_result: dict = Field(default={}, description="多源数据审核分组汇总结果")
+
+
+class ComplianceGroupGraphInput(BaseModel):
+    """合规性审核分组子图输入"""
+    reportText: str = Field(default="", description="报告全文文本")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据")
+    reportNo: str = Field(default="", description="报告编号（LIMS 取数与编码审核使用）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（编码规则检索使用）")
+    entrustNo: str = Field(default="", description="委托编号（编码审核使用）")
+    taskNo: str = Field(default="", description="任务编号（编码审核使用）")
+    sampleNo: str = Field(default="", description="样品编号（编码审核使用）")
+
+
+class ComplianceGroupGraphOutput(BaseModel):
+    """合规性审核分组子图输出"""
+    compliance_group_result: dict = Field(default={}, description="合规性审核分组汇总结果")
+
+
+class QualificationGroupGraphInput(BaseModel):
+    """资质审核分组子图输入"""
+    reportText: str = Field(default="", description="报告全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
+    lims_system_data: dict = Field(default={}, description="LIMS 系统数据（机构资质范围/检测能力附表）")
+    structured_data: dict = Field(default={}, description="报告结构化数据")
+    entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
+
+
+class QualificationGroupGraphOutput(BaseModel):
+    """资质审核分组子图输出"""
+    qualification_group_result: dict = Field(default={}, description="资质审核分组汇总结果")
+
+
 class SummaryAuditInput(BaseModel):
     """汇总节点输入"""
     basic_group_result: dict = Field(default={}, description="基础信息审核分组汇总结果")
