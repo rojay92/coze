@@ -81,7 +81,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
         "org_name": str(org_name) if org_name else None,
         "report_date": str(report_date) if report_date else None,
         "structured_data": sd,
-        "knowledge_doc_ids": list(state.report_library or []),
+        "knowledge_doc_ids": list(state.reportLibrary or []),
     }
     report_result = _write_row(client, "report_records", report_row, "report_id")
     logger.info(f"报告结构化数据已入库: {report_result}")
@@ -98,7 +98,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
             "org_name": "",
             "commission_date": str(cd.get("委托日期") or cd.get("commission_date") or ""),
             "structured_data": cd,
-            "knowledge_doc_ids": list(state.entrust_library or []),
+            "knowledge_doc_ids": list(state.entrustLibrary or []),
         }
         entrust_result = _write_row(client, "commission_records", entrust_row, "report_id")
         logger.info(f"委托单结构化数据已入库: {entrust_result}")
@@ -114,7 +114,7 @@ def db_store_node(state: DbStoreInput, config: RunnableConfig, runtime: Runtime[
             "org_name": "",
             "record_date": str(rd.get("检测日期") or rd.get("记录日期") or rd.get("record_date") or ""),
             "structured_data": rd,
-            "knowledge_doc_ids": list(state.original_records_library or []),
+            "knowledge_doc_ids": list(state.originLibrary or []),
         }
         record_result = _write_row(client, "original_record_records", record_row, "report_id")
         logger.info(f"原始记录结构化数据已入库: {record_result}")

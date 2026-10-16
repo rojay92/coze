@@ -116,8 +116,8 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
 
     report_text = resolve_document_text(
         ctx,
-        text=state.report_text,
-        library_ids=state.report_library,
+        text=state.reportText,
+        library_ids=state.reportLibrary,
         title="报告",
     )
 

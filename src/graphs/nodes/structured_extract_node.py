@@ -118,8 +118,8 @@ def structured_extract_node(
     # 统一文档内容获取策略：优先复用已解析文本，其次知识库
     report_text = resolve_document_text(
         ctx,
-        text=state.report_text,
-        library_ids=state.report_library,
+        text=state.reportText,
+        library_ids=state.reportLibrary,
         title="报告",
     )
 

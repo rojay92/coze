@@ -5,7 +5,7 @@
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(reportfiles 单文件 / entrustfiles 数组 / orginfiles 数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 report_library/entrust_library/original_records_library；文本为空时优雅跳过入库不中断 | - | - |
+| extract_inputs | `nodes/input_extract_node.py` | task | 工作流唯一文档解析入口：按类型化输入(reportfiles 单文件 / entrustfiles 数组 / orginfiles 数组)逐份健壮提取全文文本（文本层/多模态OCR/文档fetch/扫描PDF拆页OCR/URL直识），并统一将报告/委托单/原始记录存入知识库，输出 reportText(报告全文)、entrustTexts(委托单文本数组)、originTexts(原始记录文本数组) 与 reportLibrary/entrustLibrary/originLibrary；文本为空时优雅跳过入库不中断 | - | - |
 | lims_system_fetch | `nodes/lims_system_fetch_node.py` | task | 使用统一变量 `rptNo` 作为报告编号，调用 LIMS 系统获取数据（人员/仪器/标准/编码规则/资质范围），供后续代码化审核节点使用；编排上位于统一数据库入库(db_store)之前，与 aux_structured_extract / coding_rule_fetch 并行（LIMS 按报告编号查询关联数据） | - | - |
 | number_extract | `nodes/number_extract_node.py` | agent | 报告编号抽取：从报告原文提取报告编号/委托编号/任务编号/样品编号四类编号及所在上下文，规范化为 [{value,context}] 数组；同时输出统一变量 `rptNo`（首个报告编号值），供后续所有节点使用 | - | `config/number_extract_llm_cfg.json` |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 结构化抽取汇总节点（三合一）：按"已解析文本 > 知识库"获取报告原文，**一次大模型调用**完成①基础信息抽取（检测日期/签发日期/检测项目/样品名称/检测数据/使用仪器/判断依据等）②检测依据标准抽取③基于开头片段（前800字）的封面判断与13字段抽取；再合并编号抽取节点的编号明细，生成 report_id；报告编号优先使用统一变量 `rptNo`，透传到输出 | - | `config/structured_extract_llm_cfg.json` |
@@ -73,7 +73,7 @@ basic_group/multi_group/compliance_group/qualification_group 四分组汇聚 →
 
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
-- extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 report_library/entrust_library/original_records_library
+- extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 reportLibrary/entrustLibrary/originLibrary
 - number_extract / structured_extract（含原标准抽取与封面抽取职责，三合一）/ aux_structured_extract / cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
 - lims_system_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，扩展 type=5~9）获取人员/仪器/标准/编码规则/资质范围等参考数据

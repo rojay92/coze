@@ -28,7 +28,7 @@ def standard_audit_node(state: StandardAuditInput, config: RunnableConfig, runti
     basis = safe_list(sd.get("检测依据"))
     if not basis:
         # 退化：尝试从报告中解析标准编号
-        basis = _extract_standards(state.report_text)
+        basis = _extract_standards(state.reportText)
 
     issues: list = []
     suggestions: list = []

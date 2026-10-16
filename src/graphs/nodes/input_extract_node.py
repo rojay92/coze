@@ -160,60 +160,51 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
 def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runtime: Runtime[Context]) -> ExtractInputsOutput:
     """
     title: 输入文本提取
-    desc: 按类型化的输入变量(报告文件 reportfiles / 委托单文件数组 entrustfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），并汇总上传情况
+    desc: 按类型化的输入变量(报告文件 reportfiles / 委托单文件数组 entrustfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），分别产出报告全文(reportText)、委托单文本数组(entrustTexts)、原始记录文本数组(originTexts)，并统一存入知识库
     integrations: 大语言模型
     """
     ctx = runtime.context
     _ = config
 
     # 报告（单文件，必传）
-    report_text = ""
+    reportText = ""
     if state.reportfiles is not None:
-        report_text = _extract_file_text(ctx, state.reportfiles)
+        reportText = _extract_file_text(ctx, state.reportfiles)
 
-    # 委托单（数组，可空）
-    entrust_texts: List[str] = []
+    # 委托单（数组，可空）：逐份提取，保留每份文本
+    entrustTexts: List[str] = []
     if state.entrustfiles:
         for ef in state.entrustfiles:
-            entrust_texts.append(_extract_file_text(ctx, ef))
-    entrust_text = "\n\n".join([t for t in entrust_texts if t.strip()]).strip()
+            entrustTexts.append(_extract_file_text(ctx, ef))
 
-    # 原始记录（数组，可空）
-    record_texts: List[str] = []
+    # 原始记录（数组，可空）：逐份提取，保留每份文本
+    originTexts: List[str] = []
     if state.orginfiles:
         for rf in state.orginfiles:
-            t = _extract_file_text(ctx, rf)
-            record_texts.append(t)
-    original_record_text = "\n\n".join([t for t in record_texts if t.strip()]).strip()
-
-    # 上传情况
-    items = [
-        {"item": "检测报告", "status": "已提取" if report_text.strip() else "已上传但内容为空", "detail": "检测报告文本提取完成"},
-        {"item": "委托单", "status": "已提取" if entrust_text.strip() else ("未上传" if not state.entrustfiles else "已上传但内容为空"), "detail": "委托单文本提取完成" if entrust_text.strip() else "未收到有效委托单"},
-        {"item": "原始记录", "status": f"已提取{len([t for t in record_texts if t.strip()])}份" if any(t.strip() for t in record_texts) else ("未上传" if not state.orginfiles else "已上传但内容为空"), "detail": "原始记录文本提取完成" if any(t.strip() for t in record_texts) else "未收到有效原始记录"},
-    ]
-    upload_check = {"passed": bool(report_text.strip()), "items": items}
+            originTexts.append(_extract_file_text(ctx, rf))
 
     # 统一存入知识库（报告/委托单/原始记录分别存入）
-    report_library = []
-    if report_text.strip():
-        report_library = _store_knowledge_doc(ctx, report_text, "报告")
-    entrust_library = []
-    if entrust_text.strip():
-        entrust_library = _store_knowledge_doc(ctx, entrust_text, "委托单")
-    record_library: List[str] = []
-    for idx, rt in enumerate(record_texts, start=1):
+    reportLibrary: List[str] = []
+    if reportText.strip():
+        reportLibrary = _store_knowledge_doc(ctx, reportText, "报告")
+
+    entrustLibrary: List[str] = []
+    for idx, et in enumerate(entrustTexts, start=1):
+        if et.strip():
+            entrustLibrary.extend(_store_knowledge_doc(ctx, et, f"委托单{idx}"))
+    entrustLibrary = list(dict.fromkeys(entrustLibrary))
+
+    originLibrary: List[str] = []
+    for idx, rt in enumerate(originTexts, start=1):
         if rt.strip():
-            record_library.extend(_store_knowledge_doc(ctx, rt, f"原始记录{idx}"))
-    record_library = list(dict.fromkeys(record_library))
+            originLibrary.extend(_store_knowledge_doc(ctx, rt, f"原始记录{idx}"))
+    originLibrary = list(dict.fromkeys(originLibrary))
 
     return ExtractInputsOutput(
-        report_text=report_text,
-        entrust_text=entrust_text,
-        original_record_texts=record_texts,
-        original_record_text=original_record_text,
-        report_library=report_library,
-        entrust_library=entrust_library,
-        original_records_library=record_library,
-        upload_check=upload_check,
+        reportText=reportText,
+        entrustTexts=entrustTexts,
+        originTexts=originTexts,
+        reportLibrary=reportLibrary,
+        entrustLibrary=entrustLibrary,
+        originLibrary=originLibrary,
     )

@@ -19,7 +19,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     _ = config
     _ = ctx
 
-    if not state.entrust_text or not state.entrust_text.strip():
+    if not state.entrustTexts or not any(t and t.strip() for t in state.entrustTexts):
         return EntrustConsistencyOutput(entrust_result=build_result(True, [], [], checks=[], skipped=True, reason="未携带委托单或委托单内容为空，已跳过委托单一致性审核"))
 
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}

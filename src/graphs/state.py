@@ -10,16 +10,15 @@ class GlobalState(BaseModel):
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     isCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
-    report_text: str = Field(default="", description="检测报告解析出的全文文本")
-    entrust_text: str = Field(default="", description="委托单解析出的全文文本")
-    original_record_text: str = Field(default="", description="各原始记录解析文本的聚合")
-    original_record_texts: list = Field(default=[], description="多份原始记录各自解析出的全文文本列表")
+    reportText: str = Field(default="", description="检测报告解析出的全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
     # ---- 报告入库（知识库 + 数据库） ----
     report_id: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     rptNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
     structured_data: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
     # ---- 报告专业抽取（编号抽取结果，标准/封面已合并入 structured_data） ----
     number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
@@ -29,12 +28,10 @@ class GlobalState(BaseModel):
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 report_id 关联） ----
     entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
-    entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
+    entrustLibrary: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表")
+    originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
     record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
-    # ---- 资料上传检查 ----
-    upload_check: dict = Field(default={}, description="报告/委托单/原始记录上传及识别情况")
     # ---- 基础信息审核 ----
     cover_result: dict = Field(default={}, description="封面内容审核结果")
     format_result: dict = Field(default={}, description="文档格式审核结果")
@@ -123,14 +120,12 @@ class ExtractInputsInput(BaseModel):
 
 class ExtractInputsOutput(BaseModel):
     """输入文本提取节点输出"""
-    report_text: str = Field(default="", description="报告全文文本")
-    entrust_text: str = Field(default="", description="委托单全文文本")
-    original_record_texts: list = Field(default=[], description="各原始记录全文文本列表")
-    original_record_text: str = Field(default="", description="各原始记录全文文本聚合")
-    report_library: list = Field(default=[], description="报告存入知识库的文档ID列表")
-    entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
-    upload_check: dict = Field(default={}, description="报告/委托单/原始记录上传情况")
+    reportText: str = Field(default="", description="报告全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
+    entrustLibrary: list = Field(default=[], description="委托单存入知识库的文档ID列表")
+    originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
 
 
 class LimsSystemFetchInput(BaseModel):
@@ -143,32 +138,10 @@ class LimsSystemFetchOutput(BaseModel):
     lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
 
 
-class ReportParseInput(BaseModel):
-    """报告解析节点输入"""
-    report: File = Field(..., description="待审核的检测报告文件")
-
-
-class ReportParseOutput(BaseModel):
-    """报告解析节点输出"""
-    report_text: str = Field(..., description="报告全文文本")
-    report_no: str = Field(default="", description="报告编号")
-
-
-class KnowledgeStoreInput(BaseModel):
-    """报告知识库存入节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
-    report_no: str = Field(default="", description="报告编号")
-
-
-class KnowledgeStoreOutput(BaseModel):
-    """报告知识库存入节点输出"""
-    report_library: list = Field(..., description="报告存入知识库后返回的文档ID列表")
-
-
 class NumberExtractInput(BaseModel):
     """编号抽取节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class NumberExtractOutput(BaseModel):
@@ -179,8 +152,8 @@ class NumberExtractOutput(BaseModel):
 
 class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     number_data: dict = Field(default={}, description="编号抽取结果（编号抽取节点传入）")
     rptNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
 
@@ -197,11 +170,11 @@ class DbStoreInput(BaseModel):
     report_id: str = Field(..., description="报告业务ID（关联键）")
     rptNo: str = Field(default="", description="报告编号（统一变量）")
     structured_data: dict = Field(default={}, description="审核所需结构化数据")
-    report_library: list = Field(default=[], description="报告知识库文档ID列表")
+    reportLibrary: list = Field(default=[], description="报告知识库文档ID列表")
     entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
-    entrust_library: list = Field(default=[], description="委托单知识库文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录知识库文档ID列表")
+    entrustLibrary: list = Field(default=[], description="委托单知识库文档ID列表")
+    originLibrary: list = Field(default=[], description="原始记录知识库文档ID列表")
 
 
 class DbStoreOutput(BaseModel):
@@ -211,28 +184,13 @@ class DbStoreOutput(BaseModel):
     record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
 
 
-class AuxKnowledgeStoreInput(BaseModel):
-    """委托单/原始记录知识库存入节点输入"""
-    report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_text: str = Field(default="", description="委托单全文文本，为空表示未上传")
-    original_record_texts: list = Field(default=[], description="多份原始记录各自全文文本，空表示未上传")
-    entrust_library: list = Field(default=[], description="委托单知识库文档ID（已存则无需重存）")
-    original_records_library: list = Field(default=[], description="原始记录知识库文档ID（已存则无需重存）")
-
-
-class AuxKnowledgeStoreOutput(BaseModel):
-    """委托单/原始记录知识库存入节点输出"""
-    entrust_library: list = Field(default=[], description="委托单存入知识库的文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
-
-
 class AuxStructuredExtractInput(BaseModel):
     """委托单/原始记录结构化数据抽取节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_text: str = Field(default="", description="委托单全文文本，优先复用已解析内容；为空表示未上传")
-    original_record_text: str = Field(default="", description="原始记录聚合全文文本，优先复用已解析内容；为空表示未上传")
-    entrust_library: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，文本为空时从此读取")
-    original_records_library: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表，优先复用已解析内容；为空表示未上传")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，优先复用已解析内容；为空表示未上传")
+    entrustLibrary: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，文本为空时从此读取")
+    originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class AuxStructuredExtractOutput(BaseModel):
@@ -241,38 +199,10 @@ class AuxStructuredExtractOutput(BaseModel):
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
 
 
-class AuxDbStoreInput(BaseModel):
-    """委托单/原始记录数据库入库节点输入"""
-    report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
-    original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
-    entrust_library: list = Field(default=[], description="委托单知识库文档ID列表")
-    original_records_library: list = Field(default=[], description="原始记录知识库文档ID列表")
-
-
-class AuxDbStoreOutput(BaseModel):
-    """委托单/原始记录数据库入库节点输出"""
-    entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
-    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
-
-
-class DocParseInput(BaseModel):
-    """委托资料解析节点输入"""
-    entrust: Optional[File] = Field(default=None, description="委托单文件")
-    original_records: Optional[List[File]] = Field(default=None, description="原始记录文件数组")
-
-
-class DocParseOutput(BaseModel):
-    """委托资料解析节点输出"""
-    entrust_text: str = Field(..., description="委托单全文文本")
-    original_record_text: str = Field(..., description="原始记录聚合全文文本")
-    upload_check: dict = Field(..., description="资料上传检查结果")
-
-
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     rptNo: str = Field(default="", description="报告编号（统一变量），用于调用 LIMS 工作流获取系统封面数据")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
 
@@ -284,8 +214,8 @@ class CoverAuditOutput(BaseModel):
 
 class FormatAuditInput(BaseModel):
     """文档格式审核节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     structured_data: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
 
 
@@ -296,8 +226,8 @@ class FormatAuditOutput(BaseModel):
 
 class TypoLogicAuditInput(BaseModel):
     """错别字与语言逻辑审核节点输入"""
-    report_text: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    report_library: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class TypoLogicAuditOutput(BaseModel):
@@ -307,7 +237,7 @@ class TypoLogicAuditOutput(BaseModel):
 
 class KeyinfoAuditInput(BaseModel):
     """关键信息一致性审核节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
+    reportText: str = Field(..., description="报告全文文本")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(人员、证书、职称等)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测依据、人员、参建单位等)")
 
@@ -319,7 +249,8 @@ class KeyinfoAuditOutput(BaseModel):
 
 class CompletenessAuditInput(BaseModel):
     """文件完整性审核节点输入"""
-    upload_check: dict = Field(default={}, description="资料上传检查结果(委托单/原始记录缺失情况)")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表，为空表示未上传委托单")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，为空表示未上传原始记录")
 
 
 class CompletenessAuditOutput(BaseModel):
@@ -329,7 +260,7 @@ class CompletenessAuditOutput(BaseModel):
 
 class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
-    entrust_text: str = Field(..., description="委托单全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据")
     structured_data: dict = Field(default={}, description="报告结构化数据")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
@@ -342,8 +273,8 @@ class EntrustConsistencyOutput(BaseModel):
 
 class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
-    entrust_text: str = Field(..., description="委托单全文文本")
-    original_record_text: str = Field(..., description="原始记录全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据")
     structured_data: dict = Field(default={}, description="报告结构化数据")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据")
@@ -367,26 +298,10 @@ class DateLogicAuditOutput(BaseModel):
     date_logic_result: dict = Field(..., description="日期逻辑审核结果")
 
 
-class ShouldRunRecordInput(BaseModel):
-    """条件分支输入：判断是否需要执行原始记录比对"""
-    original_record_text: str = Field(..., description="原始记录文本，为空表示未上传原始记录")
-
-
-class RecordSkipInput(BaseModel):
-    """原始记录跳过节点输入"""
-    original_record_text: str = Field(default="", description="原始记录文本")
-    upload_check: dict = Field(default={}, description="资料上传检查结果，含原始记录上传状态")
-
-
-class RecordSkipOutput(BaseModel):
-    """原始记录跳过节点输出"""
-    record_result: dict = Field(..., description="未携带原始记录时跳过审核的占位结果")
-
-
 class InstrumentAuditInput(BaseModel):
     """仪器适配与超期审核节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
-    original_record_text: str = Field(..., description="原始记录全文文本")
+    reportText: str = Field(default="", description="报告全文文本")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(仪器设备及检定有效期)")
     structured_data: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
     original_record_structured_data: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
@@ -399,7 +314,7 @@ class InstrumentAuditOutput(BaseModel):
 
 class StandardAuditInput(BaseModel):
     """标准适配及废止审核节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
+    reportText: str = Field(default="", description="报告全文文本")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(标准规范及状态)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测依据等)")
 
@@ -434,8 +349,8 @@ class CodingAuditOutput(BaseModel):
 
 class QualificationAuditInput(BaseModel):
     """资质范围审核节点输入"""
-    report_text: str = Field(..., description="报告全文文本")
-    entrust_text: str = Field(..., description="委托单全文文本")
+    reportText: str = Field(default="", description="报告全文文本")
+    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
     lims_system_data: dict = Field(default={}, description="从 LIMS 获取的数据(机构资质范围/检测能力附表)")
     structured_data: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数等)")
     entrust_structured_data: dict = Field(default={}, description="委托单结构化数据(检测项目等)")
@@ -496,7 +411,6 @@ class QualificationGroupOutput(BaseModel):
 
 class SummaryAuditInput(BaseModel):
     """汇总节点输入"""
-    upload_check: dict = Field(..., description="资料上传检查结果")
     basic_group_result: dict = Field(default={}, description="基础信息审核分组汇总结果")
     multi_group_result: dict = Field(default={}, description="多源数据审核分组汇总结果")
     compliance_group_result: dict = Field(default={}, description="合规性审核分组汇总结果")

@@ -116,7 +116,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     ]
 
     cat_summaries: Dict[str, Any] = {}
-    details: Dict[str, Any] = {"资料上传检查": state.upload_check if isinstance(state.upload_check, dict) else {}}
+    details: Dict[str, Any] = {}
     sub_details_all: Dict[str, Any] = {}
     total_issues: list = []
 

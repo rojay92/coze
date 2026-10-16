@@ -18,27 +18,23 @@ def completeness_audit_node(state: CompletenessAuditInput, config: RunnableConfi
     _ = config
     _ = ctx
 
-    uc = state.upload_check if isinstance(state.upload_check, dict) else {}
-    items = uc.get("items") if isinstance(uc.get("items"), list) else []
-    status_map: dict = {}
-    for it in items:
-        if isinstance(it, dict):
-            status_map[str(it.get("item", ""))] = str(it.get("status", ""))
+    entrust_present = bool(state.entrustTexts) and any(t and t.strip() for t in state.entrustTexts)
+    record_present = bool(state.originTexts) and any(t and t.strip() for t in state.originTexts)
+
+    entrust_status = "已上传" if entrust_present else "未上传"
+    record_status = "已上传" if record_present else "未上传"
 
     issues: list = []
     suggestions: list = []
     checks: list = []
 
-    entrust_status = status_map.get("委托单", "未上传")
-    record_status = status_map.get("原始记录", "未上传")
+    checks.append({"文件": "委托单", "状态": entrust_status, "detail": "委托单已上传" if entrust_present else "未识别到委托单，无法完成委托单交叉比对"})
+    checks.append({"文件": "原始记录", "状态": record_status, "detail": "原始记录已上传" if record_present else "未识别到原始记录，无法完成原始记录三方交叉比对"})
 
-    checks.append({"文件": "委托单", "状态": entrust_status, "detail": "委托单已上传" if "已" in entrust_status else "未识别到委托单，无法完成委托单交叉比对"})
-    checks.append({"文件": "原始记录", "状态": record_status, "detail": "原始记录已上传" if "已" in record_status else "未识别到原始记录，无法完成原始记录三方交叉比对"})
-
-    if "未" in entrust_status or "空" in entrust_status:
+    if not entrust_present:
         issues.append("委托单缺失，无法进行委托单一致性审核")
         suggestions.append("补充提交委托单资料")
-    if "未" in record_status or "空" in record_status:
+    if not record_present:
         issues.append("原始记录缺失，无法进行原始记录一致性审核")
         suggestions.append("补充提交原始记录资料")
 

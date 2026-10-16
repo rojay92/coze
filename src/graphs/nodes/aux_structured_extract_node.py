@@ -25,15 +25,15 @@ def aux_structured_extract_node(
     # 统一文档内容获取策略：优先复用已解析文本，其次知识库
     entrust_text = resolve_document_text(
         ctx,
-        text=state.entrust_text,
-        library_ids=state.entrust_library,
+        text="\n\n".join([t for t in (state.entrustTexts or []) if t and t.strip()]),
+        library_ids=state.entrustLibrary,
         title="委托单",
     )
 
     original_record_text = resolve_document_text(
         ctx,
-        text=state.original_record_text,
-        library_ids=state.original_records_library,
+        text="\n\n".join([t for t in (state.originTexts or []) if t and t.strip()]),
+        library_ids=state.originLibrary,
         title="原始记录",
     )
 

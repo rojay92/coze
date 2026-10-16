@@ -76,8 +76,8 @@ def number_extract_node(
 
     report_text = resolve_document_text(
         ctx,
-        text=state.report_text,
-        library_ids=state.report_library,
+        text=state.reportText,
+        library_ids=state.reportLibrary,
         title="报告",
     )
     if not report_text or not report_text.strip():
