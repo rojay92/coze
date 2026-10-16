@@ -8,7 +8,7 @@ class GlobalState(BaseModel):
     """工作流全局过程状态（LangGraph 自动合并各节点输出）"""
     # ---- 输入原始数据 ----
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
-    isCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
@@ -85,7 +85,7 @@ class GraphInput(BaseModel):
     entrustfiles: List[File] = Field(default=[], description="委托单文件数组（可为空数组，未传表示无委托单）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
     lyName: Optional[str] = Field(default=None, description="领域名称")
-    isCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
 
 
