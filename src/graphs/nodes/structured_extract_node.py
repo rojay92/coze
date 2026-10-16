@@ -1,10 +1,12 @@
-"""报告结构化数据抽取节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，并汇总编号抽取结果，生成报告业务ID。"""
+"""报告结构化数据抽取及入库节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表。"""
 import logging
-from typing import Any, List
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
+from postgrest.exceptions import APIError
+from storage.database.supabase_client import get_supabase_client
 
 from graphs.state import StructuredExtractInput, StructuredExtractOutput
 from graphs.nodes._llm_helper import call_review_llm
@@ -130,13 +132,43 @@ def _pick_number(unified: str, raw_val: Any) -> str:
     return _safe_str(raw_val).strip()
 
 
+def _write_row(client, table_name: str, row: Dict[str, Any], conflict_col: str) -> Dict[str, Any]:
+    """以 on_conflict 优先、缺约束时回退「先查-增-改」的方式写入单行数据，返回 {id, ...}"""
+    table = client.table(table_name)
+    response = None
+    try:
+        response = table.upsert(row, on_conflict=conflict_col).execute()
+    except APIError as e:
+        message = (e.message or "").lower()
+        if "no unique or exclusion constraint" not in message and "on conflict" not in message:
+            raise Exception(f"数据入库失败: {e.message}")
+        # 表缺少唯一约束导致 ON CONFLICT 不可用，回退为「先查-增-改」（不依赖唯一约束）
+        try:
+            conflict_val = row.get(conflict_col)
+            existing = table.select("id").eq(conflict_col, conflict_val).limit(1).execute()
+            rows = existing.data if hasattr(existing, "data") else []
+            if rows and isinstance(rows, list) and rows:
+                response = table.update(row).eq(conflict_col, conflict_val).execute()
+            else:
+                response = table.insert(row).execute()
+        except APIError as fe:
+            raise Exception(f"数据入库失败: {fe.message}")
+
+    inserted = getattr(response, "data", None) if response is not None else None
+    db_id = None
+    if isinstance(inserted, list) and inserted and isinstance(inserted[0], dict):
+        db_id = inserted[0].get("id")
+    result: Dict[str, Any] = {conflict_col: row.get(conflict_col), "db_record_id": db_id, "stored": True, "table": table_name}
+    return result
+
+
 def structured_extract_node(
     state: StructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> StructuredExtractOutput:
     """
-    title: 报告结构化数据抽取
-    desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息、检测依据标准与封面数据（依据提示词的输入 reportText / isCover 与输出字段），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID。
-    integrations: 大语言模型
+    title: 报告结构化数据抽取及入库
+    desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息、检测依据标准与封面数据（依据提示词的输入 reportText / isCover 与输出字段），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID，并将报告结构化数据写入 report_records 表（失败时记录警告并继续，不阻断后续审核）。
+    integrations: 大语言模型, 数据库
     """
     ctx = runtime.context
 
@@ -221,8 +253,34 @@ def structured_extract_node(
     structured_data["report_no"] = report_no
     structured_data["report_id"] = report_id
 
+    # 8) 报告入库（report_records 表）：失败时记录警告并继续，不阻断后续审核
+    db_store_result: Dict[str, Any] = {}
+    try:
+        client = get_supabase_client()
+        project_name = structured_data.get("project_name") or structured_data.get("工程名称") or ""
+        client_name = structured_data.get("client_name") or structured_data.get("委托单位") or ""
+        org_name = structured_data.get("org_name") or structured_data.get("检测机构") or ""
+        report_date = structured_data.get("report_date") or structured_data.get("报告日期") or ""
+        report_row = {
+            "report_id": report_id,
+            "report_no": report_no or "",
+            "report_url": "",
+            "project_name": str(project_name) if project_name else None,
+            "client_name": str(client_name) if client_name else None,
+            "org_name": str(org_name) if org_name else None,
+            "report_date": str(report_date) if report_date else None,
+            "structured_data": structured_data,
+            "knowledge_doc_ids": list(state.reportLibrary or []),
+        }
+        db_store_result = _write_row(client, "report_records", report_row, "report_id")
+        logger.info(f"报告结构化数据已入库: {db_store_result}")
+    except Exception as e:
+        logger.warning(f"报告入库失败（不阻断后续审核）: {e}")
+        db_store_result = {"stored": False, "error": str(e)}
+
     return StructuredExtractOutput(
         report_id=report_id,
         reportNo=report_no,
         structured_data=structured_data,
+        db_store_result=db_store_result,
     )

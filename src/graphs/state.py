@@ -166,27 +166,24 @@ class StructuredExtractInput(BaseModel):
 
 
 class StructuredExtractOutput(BaseModel):
-    """报告结构化数据抽取节点输出"""
+    """报告结构化数据抽取及入库节点输出"""
     report_id: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
     reportNo: str = Field(default="", description="报告编号（统一变量，透传编号抽取节点的报告编号）")
     structured_data: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
+    db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
 
 
-class DbStoreInput(BaseModel):
-    """审核数据统一数据库入库节点输入"""
+class AuxDbStoreInput(BaseModel):
+    """委托单/原始记录数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    reportNo: str = Field(default="", description="报告编号（统一变量）")
-    structured_data: dict = Field(default={}, description="审核所需结构化数据")
-    reportLibrary: list = Field(default=[], description="报告知识库文档ID列表")
     entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
     entrustLibrary: list = Field(default=[], description="委托单知识库文档ID列表")
     originLibrary: list = Field(default=[], description="原始记录知识库文档ID列表")
 
 
-class DbStoreOutput(BaseModel):
-    """审核数据统一数据库入库节点输出"""
-    db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果（含数据库记录ID）")
+class AuxDbStoreOutput(BaseModel):
+    """委托单/原始记录数据库入库节点输出"""
     entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
     record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
 
