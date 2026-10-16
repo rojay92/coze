@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 委托单/原始记录抽取 → 委托单/原始记录入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度；LIMS 取数节点分别前置于 仪器/标准/关键信息/资质 四个审核) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 原始记录抽取 → 原始记录入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度；LIMS 取数节点分别前置于 仪器/标准/关键信息/资质 四个审核) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -45,9 +45,9 @@ builder.add_node("number_extract", number_extract_node, metadata={"type": "agent
 
 # ---- 阶段三：基础信息+标准+封面抽取 + 结构化数据汇总（报告 / 委托单及原始记录） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总
-builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 委托单/原始记录→结构化抽取
+builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→结构化抽取
 
-# ---- 阶段四：委托单/原始记录数据库入库（报告入库已在 structured_extract 完成） ----
+# ---- 阶段四：原始记录数据库入库（报告入库已在 structured_extract 完成） ----
 builder.add_node("aux_db_store", aux_db_store_node)  # 委托单+原始记录结构化数据→数据库
 
 # ---- 阶段五：四类审核（十二个子维度，按四大类分组并行） ----

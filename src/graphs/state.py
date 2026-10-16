@@ -174,32 +174,26 @@ class StructuredExtractOutput(BaseModel):
 
 
 class AuxDbStoreInput(BaseModel):
-    """委托单/原始记录数据库入库节点输入"""
+    """原始记录数据库入库节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrust_structured_data: dict = Field(default={}, description="委托单审核所需结构化数据")
     original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
-    entrustLibrary: list = Field(default=[], description="委托单知识库文档ID列表")
     originLibrary: list = Field(default=[], description="原始记录知识库文档ID列表")
 
 
 class AuxDbStoreOutput(BaseModel):
-    """委托单/原始记录数据库入库节点输出"""
-    entrust_db_result: dict = Field(default={}, description="委托单结构化数据存入数据库的结果")
+    """原始记录数据库入库节点输出"""
     record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
 
 
 class AuxStructuredExtractInput(BaseModel):
-    """委托单/原始记录结构化数据抽取节点输入"""
+    """原始记录结构化数据抽取节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表，优先复用已解析内容；为空表示未上传")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，优先复用已解析内容；为空表示未上传")
-    entrustLibrary: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表，文本为空时从此读取")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class AuxStructuredExtractOutput(BaseModel):
-    """委托单/原始记录结构化数据抽取节点输出"""
-    entrust_structured_data: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
+    """原始记录结构化数据抽取节点输出"""
     original_record_structured_data: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
 
 

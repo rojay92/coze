@@ -1,4 +1,4 @@
-"""委托单/原始记录数据库入库节点：将委托单、原始记录的结构化数据按 report_id 分别写入 commission_records、original_record_records 表"""
+"""原始记录数据库入库节点：将原始记录的结构化数据按 report_id 写入 original_record_records 表"""
 import logging
 from typing import Any, Dict
 from langchain_core.runnables import RunnableConfig
@@ -50,8 +50,8 @@ def _has_data(d: Dict[str, Any]) -> bool:
 
 def aux_db_store_node(state: AuxDbStoreInput, config: RunnableConfig, runtime: Runtime[Context]) -> AuxDbStoreOutput:
     """
-    title: 委托单/原始记录入库
-    desc: 将委托单、原始记录的结构化审核数据分别按报告业务ID(report_id)写入数据库 commission_records、original_record_records 表（报告入库已在 structured_extract 节点完成）
+    title: 原始记录入库
+    desc: 将原始记录的结构化审核数据按报告业务ID(report_id)写入数据库 original_record_records 表（报告入库已在 structured_extract 节点完成）
     integrations: 数据库
     """
     ctx = runtime.context
@@ -62,25 +62,7 @@ def aux_db_store_node(state: AuxDbStoreInput, config: RunnableConfig, runtime: R
         raise Exception("report_id 为空，无法写入数据库")
 
     client = get_supabase_client()
-    entrust_result: Dict[str, Any] = {}
     record_result: Dict[str, Any] = {}
-
-    # 委托单入库（仅当有有效结构化数据时）
-    if state.entrust_structured_data and _has_data(state.entrust_structured_data):
-        cd = state.entrust_structured_data
-        entrust_row = {
-            "report_id": state.report_id,
-            "commission_url": "",
-            "commission_text": "",
-            "project_name": str(cd.get("工程名称") or cd.get("project_name") or ""),
-            "client_name": str(cd.get("委托单位") or cd.get("client_name") or ""),
-            "org_name": "",
-            "commission_date": str(cd.get("委托日期") or cd.get("commission_date") or ""),
-            "structured_data": cd,
-            "knowledge_doc_ids": list(state.entrustLibrary or []),
-        }
-        entrust_result = _write_row(client, "commission_records", entrust_row, "report_id")
-        logger.info(f"委托单结构化数据已入库: {entrust_result}")
 
     # 原始记录入库（仅当有有效结构化数据时）
     if state.original_record_structured_data and _has_data(state.original_record_structured_data):
@@ -99,6 +81,5 @@ def aux_db_store_node(state: AuxDbStoreInput, config: RunnableConfig, runtime: R
         logger.info(f"原始记录结构化数据已入库: {record_result}")
 
     return AuxDbStoreOutput(
-        entrust_db_result=entrust_result,
         record_db_result=record_result,
     )
