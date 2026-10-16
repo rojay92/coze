@@ -15,8 +15,6 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
-NUMBER_KEYS = ("报告编号", "委托编号", "任务编号", "样品编号")
-
 # docx 文本无分页信息，取报告开头片段作为封面候选区
 COVER_SEGMENT_LEN = 800
 
@@ -40,39 +38,6 @@ _SPECIAL_KEYS = ("detection_standards", "is_cover", "cover_data", "cover_message
 
 def _safe_str(v: Any) -> str:
     return str(v) if v is not None else ""
-
-
-def _first_number_value(number_data: dict, key: str) -> str:
-    """从编号明细数组中取第一个有效编号值"""
-    items = number_data.get(key)
-    if isinstance(items, list):
-        for item in items:
-            if isinstance(item, dict):
-                value = str(item.get("value", "") or "").strip()
-                if value:
-                    return value
-            elif isinstance(item, str) and item.strip():
-                return item.strip()
-    return ""
-
-
-def _normalize_numbers(number_data: Any) -> dict:
-    """规范化编号明细：4 类编号各为 [{value, context}] 数组"""
-    normalized: dict = {}
-    source = number_data if isinstance(number_data, dict) else {}
-    for key in NUMBER_KEYS:
-        items: List[dict] = []
-        raw = source.get(key)
-        if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict):
-                    value = str(item.get("value", "") or "").strip()
-                    if value:
-                        items.append({"value": value, "context": str(item.get("context", "") or "").strip()})
-                elif isinstance(item, str) and item.strip():
-                    items.append({"value": item.strip(), "context": ""})
-        normalized[key] = items
-    return normalized
 
 
 def _normalize_standards(result: Any) -> List[str]:
@@ -110,7 +75,7 @@ def structured_extract_node(
 ) -> StructuredExtractOutput:
     """
     title: 审核结构化数据抽取
-    desc: 调用大模型一次性抽取报告基础信息（工程名称、委托单位、检测机构、日期、检测项目、样品名称、检测数据、使用仪器、判断依据、参建单位、检测人员）、检测依据标准，并基于报告开头片段判断是否为封面及抽取封面字段；随后汇总编号抽取节点的编号明细，生成报告业务ID。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 调用大模型一次性抽取报告基础信息（工程名称、委托单位、检测机构、日期、检测项目、样品名称、检测数据、使用仪器、判断依据、参建单位、检测人员）、检测依据标准，并基于报告开头片段判断是否为封面及抽取封面字段；随后汇总编号抽取节点产出的报告编号/委托编号/任务编号/样品编号统一变量，生成报告业务ID。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -142,13 +107,17 @@ def structured_extract_node(
 
     structured_data: dict = dict(base)
 
-    # ---- 汇总编号明细（编号抽取节点结果） ----
-    numbers_detail = _normalize_numbers(state.number_data)
-    structured_data["编号明细"] = numbers_detail
-    for key in NUMBER_KEYS:
-        first_val = _first_number_value(numbers_detail, key)
-        if first_val:
-            structured_data[key] = first_val
+    # ---- 汇总编号（编号抽取节点产出的统一变量） ----
+    number_map = {
+        "报告编号": state.rptNo,
+        "委托编号": state.entrustNo,
+        "任务编号": state.taskNo,
+        "样品编号": state.sampleNo,
+    }
+    structured_data["编号明细"] = {k: _safe_str(v).strip() for k, v in number_map.items() if _safe_str(v).strip()}
+    for key, val in number_map.items():
+        if _safe_str(val).strip():
+            structured_data[key] = _safe_str(val).strip()
         elif not _safe_str(structured_data.get(key)).strip():
             structured_data[key] = ""
 
@@ -198,8 +167,9 @@ def structured_extract_node(
         if not _safe_str(structured_data.get(en_key)).strip():
             structured_data[en_key] = _safe_str(structured_data.get(cn_key)).strip()
 
+    number_detail_cnt = len(structured_data.get("编号明细", {})) if isinstance(structured_data.get("编号明细"), dict) else 0
     logger.info(
-        f"结构化数据汇总完成: 编号{sum(len(v) for v in numbers_detail.values())}个, "
+        f"结构化数据汇总完成: 编号{number_detail_cnt}项, "
         f"标准{len(detection_standards)}项, 封面{'是' if cover_extract.get('is_cover') else '否'}, "
         f"report_no={report_no}"
     )

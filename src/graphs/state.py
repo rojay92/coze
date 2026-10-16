@@ -21,7 +21,9 @@ class GlobalState(BaseModel):
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
     # ---- 报告专业抽取（编号抽取结果，标准/封面已合并入 structured_data） ----
-    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
+    entrustNo: str = Field(default="", description="委托编号（由编号抽取节点统一产出）")
+    taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出）")
+    sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出）")
     # ---- 编码规则 ----
     coding_rules_text: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     coding_rule_status: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
@@ -146,16 +148,20 @@ class NumberExtractInput(BaseModel):
 
 class NumberExtractOutput(BaseModel):
     """编号抽取节点输出"""
-    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号，各为[{value,context}]数组")
     rptNo: str = Field(default="", description="报告编号（从编号抽取结果中取首个报告编号值），供后续节点统一作为报告编号使用")
+    entrustNo: str = Field(default="", description="委托编号（取首个非空值）")
+    taskNo: str = Field(default="", description="任务编号（取首个非空值）")
+    sampleNo: str = Field(default="", description="样品编号（取首个非空值）")
 
 
 class StructuredExtractInput(BaseModel):
     """审核结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    number_data: dict = Field(default={}, description="编号抽取结果（编号抽取节点传入）")
     rptNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
+    entrustNo: str = Field(default="", description="委托编号（编号抽取节点产出）")
+    taskNo: str = Field(default="", description="任务编号（编号抽取节点产出）")
+    sampleNo: str = Field(default="", description="样品编号（编号抽取节点产出）")
 
 
 class StructuredExtractOutput(BaseModel):
@@ -338,7 +344,10 @@ class CodingRuleFetchOutput(BaseModel):
 class CodingAuditInput(BaseModel):
     """编码合规审核节点输入"""
     coding_rules_text: str = Field(default="", description="编码规则原文（注入 {{rule}}）")
-    number_data: dict = Field(default={}, description="编号抽取结果：报告编号/委托编号/任务编号/样品编号明细（注入 {{rptNo}}）")
+    rptNo: str = Field(default="", description="报告编号（统一变量，注入 {{rptNo}}）")
+    entrustNo: str = Field(default="", description="委托编号（注入 {{rptNo}}）")
+    taskNo: str = Field(default="", description="任务编号（注入 {{rptNo}}）")
+    sampleNo: str = Field(default="", description="样品编号（注入 {{rptNo}}）")
     coding_rule_status: dict = Field(default={}, description="编码规则获取过程状态，用于规则缺失时输出具体原因")
 
 

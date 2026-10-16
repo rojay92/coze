@@ -12,26 +12,21 @@ from graphs.nodes._audit_utils import build_result
 
 logger = logging.getLogger(__name__)
 
-NUMBER_KEYS = ("报告编号", "委托编号", "任务编号", "样品编号")
-
-
-def _format_rpt_no(number_data: dict) -> str:
-    """将编号明细格式化为待审核文本：类型: 编号值（重复编号去重）"""
+def _format_number_text(rpt_no: str, entrust_no: str, task_no: str, sample_no: str) -> str:
+    """将四类编号格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
+    pairs = (
+        ("报告编号", rpt_no),
+        ("委托编号", entrust_no),
+        ("任务编号", task_no),
+        ("样品编号", sample_no),
+    )
     lines: List[str] = []
     seen: set = set()
-    for key in NUMBER_KEYS:
-        items = number_data.get(key)
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            value = ""
-            if isinstance(item, dict):
-                value = str(item.get("value", "") or "").strip()
-            elif isinstance(item, str):
-                value = item.strip()
-            if value and value not in seen:
-                seen.add(value)
-                lines.append(f"{key}: {value}")
+    for key, value in pairs:
+        v = str(value or "").strip()
+        if v and v not in seen:
+            seen.add(v)
+            lines.append(f"{key}: {v}")
     return "\n".join(lines)
 
 
@@ -48,8 +43,7 @@ def coding_audit_node(
     ctx = runtime.context
 
     rule_text = str(state.coding_rules_text or "").strip()
-    number_data = state.number_data if isinstance(state.number_data, dict) else {}
-    rpt_no = _format_rpt_no(number_data)
+    rpt_no = _format_number_text(state.rptNo, state.entrustNo, state.taskNo, state.sampleNo)
 
     # 编码规则获取失败 → 跳过审核（输出具体失败原因）
     if not rule_text:

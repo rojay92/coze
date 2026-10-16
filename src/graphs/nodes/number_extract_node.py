@@ -69,7 +69,7 @@ def number_extract_node(
 ) -> NumberExtractOutput:
     """
     title: 报告编号抽取
-    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号及其原文片段定位，找不到返回空数组，禁止编造
+    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号，分别输出 rptNo/entrustNo/taskNo/sampleNo（各取首个非空值），找不到返回空字符串，禁止编造
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -82,12 +82,18 @@ def number_extract_node(
     )
     if not report_text or not report_text.strip():
         logger.warning("报告文本为空，编号抽取返回空结果")
-        return NumberExtractOutput(number_data={key: [] for key in NUMBER_KEYS}, rptNo="")
+        return NumberExtractOutput(rptNo="", entrustNo="", taskNo="", sampleNo="")
 
     result = call_review_llm(ctx, config, {"report_text": report_text})
     number_data = _normalize_number_data(result)
 
     rpt_no = _first_number_value(number_data, "报告编号")
+    entrust_no = _first_number_value(number_data, "委托编号")
+    task_no = _first_number_value(number_data, "任务编号")
+    sample_no = _first_number_value(number_data, "样品编号")
     total = sum(len(number_data.get(key, [])) for key in NUMBER_KEYS)
-    logger.info(f"编号抽取完成，共抽取 {total} 个编号，报告编号(rptNo)={rpt_no or '未抽取到'}")
-    return NumberExtractOutput(number_data=number_data, rptNo=rpt_no)
+    logger.info(
+        f"编号抽取完成，共抽取 {total} 个编号，报告编号(rptNo)={rpt_no or '未抽取到'}"
+        f"，委托编号={entrust_no or '空'}，任务编号={task_no or '空'}，样品编号={sample_no or '空'}"
+    )
+    return NumberExtractOutput(rptNo=rpt_no, entrustNo=entrust_no, taskNo=task_no, sampleNo=sample_no)
