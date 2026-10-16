@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 结构化抽取(基础信息+检测依据标准+封面，一次大模型调用) → 三路并行(LIMS系统数据获取/委托+原始记录抽取/编码规则获取) → 统一数据库入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 两路并行(LIMS系统数据获取/委托+原始记录抽取) → 委托单/原始记录入库 → 四类审核(基础信息/多源数据/合规性/资质，各自含若干并行子维度；合规性组内 coding_rule_fetch 为入口 → 仪器/标准/编码三子维度并行) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -42,7 +42,7 @@ builder.add_node("extract_inputs", extract_inputs_node)
 
 # ---- 阶段二：编号抽取（统一报告编号 reportNo 的源头） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})            # 报告编号抽取
-builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS系统数据获取（依赖编号抽取的报告编号，位于统一入库之前）
+builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS系统数据获取（依赖编号抽取的报告编号，位于委托单/原始记录入库之前）
 
 # ---- 阶段三：基础信息+标准+封面抽取 + 结构化数据汇总（报告 / 委托单及原始记录） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总
@@ -67,7 +67,7 @@ builder.add_node("multi_group", multi_group_node)  # 多源数据审核分组汇
 # 合规性审核（三子维度）
 builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "task"})
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "task"})
-builder.add_node("coding_rule_fetch", coding_rule_fetch_node)  # 编码规则获取（知识库检索）
+builder.add_node("coding_rule_fetch", coding_rule_fetch_node)  # 编码规则获取（合规性分组内，编码审核之前）
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})  # 编码规则审核（LLM）
 builder.add_node("compliance_group", compliance_group_node)  # 合规性审核分组汇聚
 # 资质审核（一子维度）
@@ -89,13 +89,12 @@ builder.add_edge("extract_inputs", "number_extract")
 # 编号抽取完成 → 结构化抽取（基础信息 + 检测依据标准 + 封面，一次大模型调用完成）
 builder.add_edge("number_extract", "structured_extract")
 
-# 结构化汇总 → LIMS系统数据获取（用报告编号查询）/ 委托单+原始记录抽取（依赖 report_id）/ 编码规则获取（依赖工作流入参领域名称lyName） 三路并行
+# 结构化汇总 → LIMS系统数据获取（用报告编号查询）/ 委托单+原始记录抽取（依赖 report_id） 两路并行
 builder.add_edge("structured_extract", "aux_structured_extract")
-builder.add_edge("structured_extract", "coding_rule_fetch")
 builder.add_edge("structured_extract", "lims_system_fetch")
 
-# LIMS系统数据获取 + 委托单/原始记录抽取 + 编码规则获取 全部完成 → 委托单/原始记录入库
-builder.add_edge(["aux_structured_extract", "coding_rule_fetch", "lims_system_fetch"], "aux_db_store")
+# LIMS系统数据获取 + 委托单/原始记录抽取 全部完成 → 委托单/原始记录入库
+builder.add_edge(["aux_structured_extract", "lims_system_fetch"], "aux_db_store")
 
 # 三类资料全部入库完成 → 进入四类审核：各分类下子维度并行，再汇聚到分类分组节点
 # 基础信息审核（封面/格式/错别字逻辑/关键信息）
@@ -110,10 +109,11 @@ builder.add_edge("aux_db_store", "entrust_consistency")
 builder.add_edge("aux_db_store", "record_crosscheck")
 builder.add_edge("aux_db_store", "date_logic_audit")
 builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_group")
-# 合规性审核（仪器/标准/编码）：三子维度从 aux_db_store 并行分叉
-builder.add_edge("aux_db_store", "instrument_audit")
-builder.add_edge("aux_db_store", "standard_audit")
-builder.add_edge("aux_db_store", "coding_audit")
+# 合规性审核（仪器/标准/编码）：编码规则获取作为分组入口（依赖工作流入参领域名称lyName），随后三子维度并行 → 汇聚
+builder.add_edge("aux_db_store", "coding_rule_fetch")   # 编码规则获取（先取规则）
+builder.add_edge("coding_rule_fetch", "instrument_audit")
+builder.add_edge("coding_rule_fetch", "standard_audit")
+builder.add_edge("coding_rule_fetch", "coding_audit")   # 规则取到后再交大模型审核
 builder.add_edge(["instrument_audit", "standard_audit", "coding_audit"], "compliance_group")
 # 资质审核（项目与参数资质范围）
 builder.add_edge("aux_db_store", "qualification_audit")
