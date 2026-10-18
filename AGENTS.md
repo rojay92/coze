@@ -30,6 +30,10 @@
 | multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit） | - | - |
 | qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 aux_db_store 的子节点，向下分发到 1 个子维度（qualification_audit） | - | - |
+| basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」分组汇聚透传节点：等待 cover_audit/format_audit/typo_logic_audit/keyinfo_audit 完成后汇聚，仅写完成标记 `basic_group_done`，不加工数据 | - | - |
+| multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multi_group_done` | - | - |
+| compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/instrument_audit/standard_audit 完成后汇聚，仅写完成标记 `compliance_group_done` | - | - |
+| qualification_collector | `nodes/qualification_collector_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，仅写完成标记 `qualification_group_done` | - | - |
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总 12 个子维度审核结果生成 final_report（categories 按四大类组织） | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
@@ -46,7 +50,7 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit, lims_fetch_standard→standard_audit]
 - qualification_group → [qualification_audit]
-→ 12 个子维度审核结果按分组汇聚 → summary_audit → report_webview(生成网页应用URL) → END
+→ 12 个子维度审核结果先按分组汇聚到 4 个透传收集器（basic_collector / multi_collector / compliance_collector / qualification_collector）→ 4 个收集器以单条 list 边单次汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / lims_system_fetch / cover_audit）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库（original_record_records 表）由 `aux_db_store` 节点完成
@@ -97,5 +101,5 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - **[已修复] 汇总字段名不匹配**：`SummaryAuditInput` 曾用 `entrust_consistency_result`/`record_crosscheck_result`，与状态键 `entrust_result`/`record_result` 不符，导致 rptDataAudit 恒为"未执行该维度审核"；已统一为 `entrust_result`/`record_result`。
 - **[已修复] 委托单结构化数据缺失误报**：当前不再抽取委托单结构化数据（`entrust_structured_data` 恒空），`entrust_consistency` 的列表比对曾把单侧缺失判为"不一致"；现已改为 esd 为空直接跳过、单侧为空记"待确认"。
 - **[已修复] report_url 未透出**：`GraphOutput` 已新增 `report_url`。
-- **[待优化] summary / report_webview 重复执行**：因 `summary` 由 4 组独立 list 汇聚边触发（平台 DAG 校验器要求按分组汇聚），单次运行 summary 及 report_webview 会各执行 2 次（2 次 S3 上传），最终以最后一次（数据完整）为准，结果正确但有冗余开销。若需消除，可为每类审核新增一个"透传汇聚节点"，再以单条 list 边汇聚到 summary（会略微改变画布结构，需评估）。
+- **[已修复] summary / report_webview 重复执行**：原 `summary` 由 4 组独立 list 汇聚边触发，单次运行 summary/report_webview 会各执行 2 次（2 次 S3 上传）。现已在各分组审核后新增 4 个透传汇聚节点（basic_collector/multi_collector/compliance_collector/qualification_collector），每组审核先汇聚到本组收集器，再由 4 个收集器以单条 list 边汇聚到 summary；经日志验证 summary/report_webview 已各执行 1 次。收集器输出写入独立标记字段（basic_group_done 等，已在 GlobalState 声明），避免空模型返回触发 LangGraph "Expected dict" 报错。
 - 已清理死代码：`basic_group_graph.py`/`compliance_group_graph.py`/`multi_group_graph.py`/`qualification_group_graph.py` 及对应 `*_group_call_node.py`（旧子图方案遗留，已不被引用）。

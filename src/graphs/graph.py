@@ -39,6 +39,11 @@ from graphs.nodes.qualification_audit_node import qualification_audit_node
 from graphs.nodes.qualification_group_node import qualification_group_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.nodes.report_webview_node import report_webview_node
+# 分组汇聚透传节点（保证 summary/report_webview 只执行一次）
+from graphs.nodes.basic_collector_node import basic_collector_node
+from graphs.nodes.multi_collector_node import multi_collector_node
+from graphs.nodes.compliance_collector_node import compliance_collector_node
+from graphs.nodes.qualification_collector_node import qualification_collector_node
 
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
@@ -82,7 +87,11 @@ builder.add_node("compliance_group", compliance_group_node)
 builder.add_node("qualification_audit", qualification_audit_node)
 builder.add_node("qualification_group", qualification_group_node)
 
-# ---- 阶段六：汇总 ----
+# ---- 阶段六：分组汇聚 + 汇总 ----
+builder.add_node("basic_collector", basic_collector_node)
+builder.add_node("multi_collector", multi_collector_node)
+builder.add_node("compliance_collector", compliance_collector_node)
+builder.add_node("qualification_collector", qualification_collector_node)
 builder.add_node("summary", summary_audit_node)
 
 # ---- 阶段七：审核结果网页应用展示 ----
@@ -130,11 +139,13 @@ builder.add_edge("lims_fetch_standard", "standard_audit")
 # 资质审核分组：qualification_group → 1 个子维度
 builder.add_edge("qualification_group", "qualification_audit")
 
-# 12 个子维度审核结果按分组汇聚 → 汇总
-builder.add_edge(["cover_audit", "format_audit", "typo_logic_audit", "keyinfo_audit"], "summary")
-builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "summary")
-builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "summary")
-builder.add_edge(["qualification_audit"], "summary")
+# 12 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
+builder.add_edge(["cover_audit", "format_audit", "typo_logic_audit", "keyinfo_audit"], "basic_collector")
+builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_collector")
+builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "compliance_collector")
+builder.add_edge(["qualification_audit"], "qualification_collector")
+# 4 个分组收集器单次汇聚 → 汇总（保证 summary/report_webview 只执行一次）
+builder.add_edge(["basic_collector", "multi_collector", "compliance_collector", "qualification_collector"], "summary")
 builder.add_edge("summary", "report_webview")
 builder.add_edge("report_webview", END)
 

@@ -57,6 +57,11 @@ class GlobalState(BaseModel):
     multi_group_result: dict = Field(default={}, description="多源数据审核分组汇总结果")
     compliance_group_result: dict = Field(default={}, description="合规性审核分组汇总结果")
     qualification_group_result: dict = Field(default={}, description="资质审核分组汇总结果")
+    # ---- 分组汇聚完成标记（透传收集器用，避免空返回） ----
+    basic_group_done: str = Field(default="", description="基础信息审核分组汇聚完成标记")
+    multi_group_done: str = Field(default="", description="多源数据审核分组汇聚完成标记")
+    compliance_group_done: str = Field(default="", description="合规性审核分组汇聚完成标记")
+    qualification_group_done: str = Field(default="", description="资质审核分组汇聚完成标记")
     # ---- 最终汇总 ----
     final_report: dict = Field(default={}, description="最终汇总审核报告")
     report_url: str = Field(default="", description="审核结果网页应用的访问URL")
@@ -549,3 +554,39 @@ class ReportWebviewInput(BaseModel):
 class ReportWebviewOutput(BaseModel):
     """审核结果网页展示节点输出"""
     report_url: str = Field(..., description="审核结果网页应用的访问URL")
+
+
+class BasicCollectorInput(BaseModel):
+    """基础信息审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class BasicCollectorOutput(BaseModel):
+    """基础信息审核分组汇聚节点输出"""
+    basic_group_done: str = Field(default="done", description="基础信息审核分组汇聚完成标记")
+
+
+class MultiCollectorInput(BaseModel):
+    """多源数据审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class MultiCollectorOutput(BaseModel):
+    """多源数据审核分组汇聚节点输出"""
+    multi_group_done: str = Field(default="done", description="多源数据审核分组汇聚完成标记")
+
+
+class ComplianceCollectorInput(BaseModel):
+    """合规性审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class ComplianceCollectorOutput(BaseModel):
+    """合规性审核分组汇聚节点输出"""
+    compliance_group_done: str = Field(default="done", description="合规性审核分组汇聚完成标记")
+
+
+class QualificationCollectorInput(BaseModel):
+    """资质审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class QualificationCollectorOutput(BaseModel):
+    """资质审核分组汇聚节点输出"""
+    qualification_group_done: str = Field(default="done", description="资质审核分组汇聚完成标记")
