@@ -1,4 +1,4 @@
-"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_verify 工作流调用，获取人员/仪器/标准/编码规则/资质范围等参考数据"""
+"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_verify 工作流调用，获取仪器/标准/委托单等参考数据"""
 import os
 import json
 import logging
@@ -10,12 +10,9 @@ logger = logging.getLogger(__name__)
 
 _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 
-# LIMS 系统数据类型映射（待 LIMS 工作流扩展后按此对接）
-LIMS_TYPE_PERSONNEL: str = "5"
+# LIMS 系统数据类型映射（仪器/标准/委托单）
 LIMS_TYPE_INSTRUMENT: str = "6"
 LIMS_TYPE_STANDARD: str = "7"
-LIMS_TYPE_CODING_RULE: str = "8"
-LIMS_TYPE_QUALIFICATION: str = "9"
 LIMS_TYPE_ENTRUST: str = "10"
 
 
@@ -120,12 +117,6 @@ def _build_lims_input(data_type: str, report_no: Optional[str] = None) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def fetch_personnel(report_no: Optional[str] = None) -> List[Any]:
-    """获取人员列表"""
-    data = _call_lims_workflow(LIMS_TYPE_PERSONNEL, _build_lims_input("personnel", report_no))
-    return _parse_list_field(data, "personnel")
-
-
 def fetch_instruments(report_no: Optional[str] = None) -> List[Any]:
     """获取仪器列表"""
     data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, _build_lims_input("instrument", report_no))
@@ -138,18 +129,6 @@ def fetch_standards(report_no: Optional[str] = None) -> List[Any]:
     return _parse_list_field(data, "standards")
 
 
-def fetch_coding_rules(report_no: Optional[str] = None) -> Dict[str, Any]:
-    """获取编码规则"""
-    data = _call_lims_workflow(LIMS_TYPE_CODING_RULE, _build_lims_input("codingRule", report_no))
-    return _parse_dict_field(data, "codingRules")
-
-
-def fetch_qualifications(report_no: Optional[str] = None) -> List[Any]:
-    """获取资质范围列表"""
-    data = _call_lims_workflow(LIMS_TYPE_QUALIFICATION, _build_lims_input("qualification", report_no))
-    return _parse_list_field(data, "qualifications")
-
-
 def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
     """获取委托单结构化数据（LIMS type=10）
 
@@ -158,23 +137,3 @@ def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
     """
     data = _call_lims_workflow(LIMS_TYPE_ENTRUST, _build_lims_input("entrust", report_no))
     return _parse_dict_field(data, "entrust")
-
-
-def fetch_all_lims_data(report_no: Optional[str] = None) -> Dict[str, Any]:
-    """获取全部 LIMS 系统数据，返回统一结构的 dict
-
-    report_no：报告编号，LIMS 按报告编号查询关联的参考数据（人员/仪器/标准/编码规则/资质范围）
-    返回字段与历史 reference_data JSON 结构保持一致，便于下游审核节点直接消费：
-    - 人员
-    - 仪器设备
-    - 标准规范
-    - 编码规则
-    - 资质范围
-    """
-    return {
-        "人员": fetch_personnel(report_no),
-        "仪器设备": fetch_instruments(report_no),
-        "标准规范": fetch_standards(report_no),
-        "编码规则": fetch_coding_rules(report_no),
-        "资质范围": fetch_qualifications(report_no),
-    }

@@ -138,16 +138,6 @@ class ExtractInputsOutput(BaseModel):
     originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
 
 
-class LimsSystemFetchInput(BaseModel):
-    """LIMS 系统数据获取节点输入"""
-    reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联数据")
-
-
-class LimsSystemFetchOutput(BaseModel):
-    """LIMS 系统数据获取节点输出"""
-    lims_system_data: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
-
-
 class LimsFetchInstrumentInput(BaseModel):
     """LIMS 仪器数据获取节点输入"""
     reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联仪器数据")

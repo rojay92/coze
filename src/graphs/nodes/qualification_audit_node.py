@@ -37,13 +37,16 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     entrust_params = safe_list(esd.get("检测参数"))
     all_params = _merge_items(report_params, entrust_params)
 
+    # 空数据守卫：删除 lims_system_fetch 后 lims_system_data 恒为空，
+    # 缺少机构资质范围参考数据时不做超资质预审，降级为跳过，避免恒定误报"不通过"
+    if not scope:
+        return QualificationAuditOutput(qualification_result=build_result(
+            True, [], [], checks=[], skipped=True,
+            reason="缺少机构资质范围(检测能力附表)参考数据，已跳过超资质预审"))
+
     issues: list = []
     suggestions: list = []
     checks: list = []
-
-    if not scope:
-        issues.append("参考数据未提供机构资质范围(检测能力附表)，无法进行超资质预审")
-        suggestions.append("补充机构资质范围检测能力附表后重新审核")
 
     allowed = _build_allowed(scope)
     allowed_params = _build_allowed_params(scope)

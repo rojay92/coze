@@ -75,8 +75,10 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                     issues.append(basis_issue)
                     suggestions.append(f"将检测依据中的废止标准 {b} 替换为现行标准 {replacement}")
                 break
+    basis_status = "不一致" if basis_issue else ("待确认" if not standards_ref else "一致")
+    basis_detail = basis_issue or ("缺少LIMS标准规范参考数据，无法核对是否废止" if not standards_ref else "检测依据未见废止标准")
     fields.append({"field": "检测依据", "reported": basis_str, "reference": f"{len(standards_ref)}项标准",
-                   "status": "不一致" if basis_issue else "一致", "detail": basis_issue or "检测依据未见废止标准"})
+                   "status": basis_status, "detail": basis_detail})
 
     # 4) 人员证书/职称：与 LIMS 人员表比对
     persons = sd.get("检测人员") if isinstance(sd.get("检测人员"), list) else []
@@ -106,7 +108,7 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                 if person_issue not in issues:
                     issues.append(person_issue)
                 suggestions.append(f"补充 {name} 的职称 {ref_title}")
-        else:
+        elif personnel_ref:
             person_issue = f"报告人员 {name} 未在参考数据人员列表中找到"
             issues.append(person_issue)
             suggestions.append(f"确认 {name} 是否在册检测人员")
@@ -116,20 +118,25 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                     if isinstance(p, dict) and not str(p.get("证书编号") or "").strip()
                     and _find_reference_item(personnel_ref, first_str(p.get("姓名")))]
 
+    person_status = "不一致" if (person_issue or missing_cert) else ("待确认" if persons and not personnel_ref else "一致")
+    person_detail = person_issue or ("缺少LIMS人员参考数据，无法核验证书/职称" if persons and not personnel_ref else "人员及证书职称与参考数据一致")
     fields.append({"field": "人员/证书/职称", "reported": "、".join([first_str(p.get("姓名")) for p in persons]) or "无",
                    "reference": f"{len(personnel_ref)}名在册人员",
-                   "status": "不一致" if (person_issue or missing_cert) else "一致",
-                   "detail": person_issue or "人员及证书职称与参考数据一致"})
+                   "status": person_status,
+                   "detail": person_detail})
 
     # 5) 委托编号格式
     commission_no = first_str(sd.get("委托编号"))
-    if commission_no:
+    if commission_no and code_rule_commission:
         ok, cdetail = _check_code(code_rule_commission, commission_no)
         if not ok:
             issues.append(f"委托编号 {commission_no} 不符合编码规则: {cdetail}")
             suggestions.append(f"按照编码规则修正委托编号: {cdetail}")
         fields.append({"field": "委托编号", "reported": commission_no, "reference": code_rule_commission,
                        "status": "一致" if ok else "不一致", "detail": "符合编码规则" if ok else cdetail})
+    elif commission_no:
+        fields.append({"field": "委托编号", "reported": commission_no, "reference": "无编码规则参考数据",
+                       "status": "待确认", "detail": "缺少编码规则，无法校验委托编号格式"})
 
     # 6) 仪器设备超期核对
     instrs = sd.get("仪器设备") if isinstance(sd.get("仪器设备"), list) else []
@@ -150,10 +157,14 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                 msg = f"检测使用的仪器 {iname}({ino}) 已超检定有效期"
                 issues.append(msg)
                 suggestions.append(f"更换在检定有效期内的 {iname} 或重新检定合格后使用")
-        else:
+        elif instruments_ref:
             if ino and ino not in [norm(it.get("编号")) for it in instruments_ref]:
                 issues.append(f"报告中仪器 {iname}({ino}) 未在参考仪器设备列表中备案")
                 suggestions.append(f"补充 {iname}({ino}) 的检定备案信息")
+
+    if instrs and not instruments_ref:
+        fields.append({"field": "仪器设备", "reported": f"{len(instrs)}台", "reference": "无LIMS仪器参考数据",
+                       "status": "待确认", "detail": "缺少LIMS仪器参考数据，无法核对备案与超期"})
 
     passed = len(issues) == 0
     return KeyinfoAuditOutput(keyinfo_result=build_result(passed, issues, suggestions, fields=fields))
