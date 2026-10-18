@@ -18,17 +18,11 @@ logger = logging.getLogger(__name__)
 _SPECIAL_KEYS = ("detectionStandards", "coverData")
 
 # 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
+# 仅保留「真正需要改名」的项；恒等字段（entrustUnit/testUnit/... 等）由步骤①原样保留，无需重复映射。
+# 语义重复的源键（engName、entrust_date）在步骤①不保留，统一由步骤②以驼峰目标键写入，避免同义并存。
 _FIELD_MAP = {
     "engName": "projectName",
-    "entrustUnit": "entrustUnit",
-    "testUnit": "testUnit",
-    "testCategory": "testCategory",
-    "testDate": "testDate",
-    "issueDate": "issueDate",
     "entrust_date": "entrustDate",
-    "archivesName": "archivesName",
-    "sampleName": "sampleName",
-    "testData": "testData",
 }
 
 # 封面字段（coverData）→ 报告结构化字段（英文驼峰，仅用于补充报告缺失字段）
@@ -213,9 +207,12 @@ def structured_extract_node(
 
     structured_data: dict = {}
 
-    # 1) 保留提示词输出的基础字段（剔除标准/封面专用字段，避免混淆）
+    # 1) 保留提示词输出的基础字段（剔除标准/封面专用字段；剔除语义重复的源键，避免与驼峰目标键同义并存）
     for key, value in result.items():
         if key in _SPECIAL_KEYS:
+            continue
+        if key in _FIELD_MAP:
+            # 如 engName→projectName、entrust_date→entrustDate：源键不再保留，由步骤②写入目标键
             continue
         structured_data[key] = value
 
