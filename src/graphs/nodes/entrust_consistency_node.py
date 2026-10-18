@@ -25,6 +25,10 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     sd = state.structured_data if isinstance(state.structured_data, dict) else {}
     esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
 
+    # 当前流程不再对委托单做结构化抽取，esd 恒为空；无结构化数据时无法比对，直接跳过避免误报
+    if not esd:
+        return EntrustConsistencyOutput(entrust_result=build_result(True, [], [], checks=[], skipped=True, reason="委托单结构化数据未抽取，已跳过委托单一致性审核"))
+
     issues: list = []
     suggestions: list = []
     checks: list = []
@@ -87,6 +91,25 @@ def _compare_list_field(checks, issues, suggestions, name, report_items, entrust
     report_items = report_items or []
     entrust_items = entrust_items or []
     if not report_items and not entrust_items:
+        return
+    # 单侧为空时无法比对，记为待确认，避免把整侧判为"未包含"从而误报不一致
+    if report_items and not entrust_items:
+        checks.append({
+            "比对项": name,
+            "报告": "、".join(report_items),
+            "委托单": "未解析",
+            "status": "待确认",
+            "detail": f"委托单未能解析{name}，无法比对",
+        })
+        return
+    if entrust_items and not report_items:
+        checks.append({
+            "比对项": name,
+            "报告": "未解析",
+            "委托单": "、".join(entrust_items),
+            "status": "待确认",
+            "detail": f"报告未能解析{name}，无法比对",
+        })
         return
 
     report_only = [r for r in report_items if not any(r in e or e in r for e in entrust_items)]

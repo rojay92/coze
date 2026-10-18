@@ -111,6 +111,7 @@ class GraphOutput(BaseModel):
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
+    report_url: str = Field(default="", description="审核结果网页应用的访问URL")
 
 
 # ---------------- 节点独立出入参定义 ----------------
@@ -505,8 +506,8 @@ class SummaryAuditInput(BaseModel):
     keyinfo_result: dict = Field(default={}, description="关键信息一致性审核结果")
     # 多源数据审核（4 个子维度）
     completeness_result: dict = Field(default={}, description="文件完整性审核结果")
-    entrust_consistency_result: dict = Field(default={}, description="委托单一致性审核结果")
-    record_crosscheck_result: dict = Field(default={}, description="原始记录一致性审核结果")
+    entrust_result: dict = Field(default={}, description="委托单一致性审核结果")
+    record_result: dict = Field(default={}, description="原始记录一致性审核结果")
     date_logic_result: dict = Field(default={}, description="日期逻辑审核结果")
     # 合规性审核（3 个子维度）
     coding_result: dict = Field(default={}, description="编码合规审核结果")

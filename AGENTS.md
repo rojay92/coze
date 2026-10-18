@@ -16,7 +16,7 @@
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核错别字与语言逻辑 | - | `config/typo_logic_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（工程/参建单位/检测依据废止/人员证书职称/仪器/委托编号），基于 LIMS 参考数据 | - | - |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
-| entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单或内容为空时跳过 | - | - |
+| entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单文本、或委托单结构化数据(`entrust_structured_data`)未抽取时跳过（避免把单侧缺失误判为不一致） | - | - |
 | record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录且结构化数据为空时跳过 | - | - |
 | date_logic_audit | `nodes/date_logic_audit_node.py` | task | 日期逻辑审核（委托/检测/原始记录/报告出具日期先后逻辑） | - | - |
 | lims_fetch_instrument | `nodes/lims_fetch_instrument_node.py` | task | LIMS 仪器数据获取：仪器设备审核前，用报告编号调用 LIMS 工作流获取仪器设备数据，输出独立状态键 `lims_instrument_data`，供 instrument_audit 消费（合规性分组并行分支之一） | - | - |
@@ -58,7 +58,7 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，报告数据库入库在 structured_extract 完成，原始记录数据库入库在 aux_db_store 完成后资料才全部就绪，之后才进入审核阶段
 
 ### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
-共 18 个变量，名称与类型严格对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）：7 个数组 `DevAudit/tepAudit/NoAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 11 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit`。
+共 19 个变量：在 18 个对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）的变量（7 个数组 `DevAudit/tepAudit/NoAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 11 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit`）基础上，额外输出 `report_url`（审核结果网页访问URL）。
 由 `summary_audit_node.py` 从四类分组 sub_details 生成，映射关系：
 
 | 输出变量 | 来源审核维度 |
@@ -75,7 +75,7 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 | InvalidRpt | 文件完整性审核 |
 | rptResult | 四类审核总结论 + 问题总数 |
 
-注：原 final_report / report_url / 各维度明细仍在 GlobalState 中，但不再作为工作流结束节点输出（report_webview 仍生成网页 URL 并写入 GlobalState）。
+注：`report_url` 由 report_webview 生成并作为结束节点输出；final_report 与各维度明细仍在 GlobalState 中，不作为结束节点输出。
 
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
@@ -92,3 +92,10 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - report_webview 使用对象存储技能（S3SyncStorage），将渲染的 HTML 网页上传并返回签名 URL
 - agent 节点公共工具位于 `nodes/_llm_helper.py`（call_review_llm / parse_json_response）和 `nodes/_knowledge_helper.py`（resolve_document_text：统一按"已解析文本 > 知识库"获取文档内容；fetch_full_text_from_knowledge 为内部子步骤）
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`
+
+### 已知问题 / 待优化
+- **[已修复] 汇总字段名不匹配**：`SummaryAuditInput` 曾用 `entrust_consistency_result`/`record_crosscheck_result`，与状态键 `entrust_result`/`record_result` 不符，导致 rptDataAudit 恒为"未执行该维度审核"；已统一为 `entrust_result`/`record_result`。
+- **[已修复] 委托单结构化数据缺失误报**：当前不再抽取委托单结构化数据（`entrust_structured_data` 恒空），`entrust_consistency` 的列表比对曾把单侧缺失判为"不一致"；现已改为 esd 为空直接跳过、单侧为空记"待确认"。
+- **[已修复] report_url 未透出**：`GraphOutput` 已新增 `report_url`。
+- **[待优化] summary / report_webview 重复执行**：因 `summary` 由 4 组独立 list 汇聚边触发（平台 DAG 校验器要求按分组汇聚），单次运行 summary 及 report_webview 会各执行 2 次（2 次 S3 上传），最终以最后一次（数据完整）为准，结果正确但有冗余开销。若需消除，可为每类审核新增一个"透传汇聚节点"，再以单条 list 边汇聚到 summary（会略微改变画布结构，需评估）。
+- 已清理死代码：`basic_group_graph.py`/`compliance_group_graph.py`/`multi_group_graph.py`/`qualification_group_graph.py` 及对应 `*_group_call_node.py`（旧子图方案遗留，已不被引用）。
