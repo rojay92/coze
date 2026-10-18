@@ -590,3 +590,14 @@ class QualificationCollectorInput(BaseModel):
 class QualificationCollectorOutput(BaseModel):
     """资质审核分组汇聚节点输出"""
     qualification_group_done: str = Field(default="done", description="资质审核分组汇聚完成标记")
+
+
+class EntrustFetchInput(BaseModel):
+    """委托单获取节点输入（LIMS type=10）"""
+    reportNo: str = Field(default="", description="报告编号，用于 LIMS 查询委托单")
+
+
+class EntrustFetchOutput(BaseModel):
+    """委托单获取节点输出"""
+    entrust_structured_data: dict = Field(default={}, description="LIMS 委托单结构化数据（工程名称/检测机构/参建单位/检测项目/检测依据/委托编号/委托日期/检测参数）")
+    entrustTexts: List[str] = Field(default=[], description="由委托单结构化数据拼装的可读文本，供完整性/一致性审核判断委托单是否存在")

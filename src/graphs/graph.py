@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 两路并行[原始记录抽取 / LIMS系统数据获取] → 原始记录入库 → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 两路并行[原始记录抽取 / LIMS系统数据获取] → 原始记录入库 → 委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -14,6 +14,7 @@ from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.aux_db_store_node import aux_db_store_node
+from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.format_audit_node import format_audit_node
@@ -62,6 +63,9 @@ builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS 系统数�
 # ---- 阶段四：原始记录数据库入库（报告入库已在 structured_extract 完成） ----
 builder.add_node("aux_db_store", aux_db_store_node)  # 原始记录结构化数据→数据库
 
+# ---- 阶段四(补)：委托单获取（LIMS type=10，结构化返回） ----
+builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据
+
 # ---- 阶段五：四类审核分组（12 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
 builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
@@ -109,12 +113,13 @@ builder.add_edge("structured_extract", "aux_structured_extract")
 builder.add_edge("structured_extract", "lims_system_fetch")
 builder.add_edge(["aux_structured_extract", "lims_system_fetch"], "aux_db_store")
 
-# 原始记录入库完成 → 四类审核分组（透传节点）→ 子维度审核分支
-# aux_db_store → 4 个分组透传节点
-builder.add_edge("aux_db_store", "basic_group")
-builder.add_edge("aux_db_store", "multi_group")
-builder.add_edge("aux_db_store", "compliance_group")
-builder.add_edge("aux_db_store", "qualification_group")
+# 原始记录入库完成 → 委托单获取(LIMS) → 四类审核分组（透传节点）→ 子维度审核分支
+# aux_db_store → entrust_fetch → 4 个分组透传节点
+builder.add_edge("aux_db_store", "entrust_fetch")
+builder.add_edge("entrust_fetch", "basic_group")
+builder.add_edge("entrust_fetch", "multi_group")
+builder.add_edge("entrust_fetch", "compliance_group")
+builder.add_edge("entrust_fetch", "qualification_group")
 
 # 基础信息审核分组：basic_group → 4 个子维度并行
 builder.add_edge("basic_group", "cover_audit")

@@ -16,6 +16,7 @@ LIMS_TYPE_INSTRUMENT: str = "6"
 LIMS_TYPE_STANDARD: str = "7"
 LIMS_TYPE_CODING_RULE: str = "8"
 LIMS_TYPE_QUALIFICATION: str = "9"
+LIMS_TYPE_ENTRUST: str = "10"
 
 
 def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]:
@@ -147,6 +148,16 @@ def fetch_qualifications(report_no: Optional[str] = None) -> List[Any]:
     """获取资质范围列表"""
     data = _call_lims_workflow(LIMS_TYPE_QUALIFICATION, _build_lims_input("qualification", report_no))
     return _parse_list_field(data, "qualifications")
+
+
+def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
+    """获取委托单结构化数据（LIMS type=10）
+
+    返回结构化 dict，键约定与多源数据审核子维度读取对齐：
+    工程名称、检测机构、参建单位、检测项目、检测依据、委托编号、委托日期、检测参数
+    """
+    data = _call_lims_workflow(LIMS_TYPE_ENTRUST, _build_lims_input("entrust", report_no))
+    return _parse_dict_field(data, "entrust")
 
 
 def fetch_all_lims_data(report_no: Optional[str] = None) -> Dict[str, Any]:
