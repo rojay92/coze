@@ -527,6 +527,7 @@ class SummaryAuditOutput(BaseModel):
 class ReportWebviewInput(BaseModel):
     """审核结果网页展示节点输入"""
     final_report: dict = Field(..., description="最终汇总审核报告")
+    report_id: str = Field(default="", description="报告业务ID（用于回填 report_records.report_url）")
 
 
 class ReportWebviewOutput(BaseModel):

@@ -10,6 +10,21 @@ from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, 
 logger = logging.getLogger(__name__)
 
 
+def _name_list(raw: Any, key: str) -> list:
+    """从人员/仪器列表中提取指定名称字段（兼容 list[dict] 与 list[str]），去重保序"""
+    names: list = []
+    if isinstance(raw, list):
+        for it in raw:
+            name = ""
+            if isinstance(it, dict):
+                name = first_str(it.get(key))
+            elif isinstance(it, str):
+                name = it.strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
     title: 原始记录三方交叉核对
@@ -32,9 +47,9 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     suggestions: list = []
     checks: list = []
 
-    # 1) 检测人员一致性（报告 vs 原记录）
-    report_persons = norm_items(sd.get("检测人员"))
-    record_persons = norm_items(osd.get("检测人员"))
+    # 1) 检测人员一致性（报告 vs 原记录；原记录人员键为「参与人员」）
+    report_persons = _name_list(sd.get("检测人员"), "姓名")
+    record_persons = _name_list(osd.get("参与人员"), "姓名") or _name_list(osd.get("检测人员"), "姓名")
     if report_persons and record_persons:
         missing = [p for p in report_persons if not any(p in r or r in p for r in record_persons)]
         if missing:
@@ -94,8 +109,8 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                        "status": "一致" if (record_project) else "待确认", "detail": "工程名称一致"})
 
     # 5) 仪器设备一致性
-    report_instr = norm_items(sd.get("仪器设备"))
-    record_instr = norm_items(osd.get("仪器设备"))
+    report_instr = _name_list(sd.get("仪器设备"), "名称")
+    record_instr = _name_list(osd.get("仪器设备"), "名称")
     if report_instr and record_instr:
         missing = [i for i in report_instr if not any(i in r or r in i for r in record_instr)]
         if missing:

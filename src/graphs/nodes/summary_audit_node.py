@@ -99,6 +99,28 @@ def _join_text(*texts: str) -> str:
     return "；".join(valid)
 
 
+def _dim_status(result: Dict[str, Any]) -> str:
+    """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
+    if not isinstance(result, dict) or not result:
+        return "未执行"
+    if result.get("skipped") is True:
+        return "跳过"
+    issues = _extract_issues(result)
+    if issues:
+        return "通过" if result.get("passed") is True else "不通过"
+    # 文档格式审核：审核内容中存在不通过项
+    if _format_issues(result):
+        return "不通过"
+    checks = result.get("checks", [])
+    if isinstance(checks, list):
+        for c in checks:
+            if isinstance(c, dict) and str(c.get("status", "") or "").strip() == "待确认":
+                return "待确认"
+    if result.get("passed") is False:
+        return "不通过"
+    return "通过"
+
+
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
@@ -141,7 +163,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         
         # 判断该维度是否通过
         dim_passed = dim_result.get("passed") is True if isinstance(dim_result, dict) else False
-        cat_summaries[cat_name]["sub_dimensions"][dim_name] = dim_passed
+        cat_summaries[cat_name]["sub_dimensions"][dim_name] = _dim_status(dim_result)
         cat_summaries[cat_name]["sub_details"][dim_name] = dim_result
         
         # 如果任一维度不通过，整个类别不通过

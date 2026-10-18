@@ -109,12 +109,26 @@ def _normalize_users(test_users: Any) -> List[dict]:
 
 
 def _normalize_equipment(result: dict) -> List[dict]:
-    """仪器设备：equipmentName / equipmentNo → [{名称, 编号}]"""
-    name = _first_str(result.get("equipmentName"))
-    no = _first_str(result.get("equipmentNo"))
-    if name or no:
-        return [{"名称": name, "编号": no}]
-    return []
+    """仪器设备：优先解析提示词输出的 equipment 列表，兼容顶层 equipmentName / equipmentNo → [{名称, 编号}]"""
+    items: List[dict] = []
+    raw = result.get("equipment")
+    if isinstance(raw, list):
+        for it in raw:
+            name = ""
+            no = ""
+            if isinstance(it, dict):
+                name = _first_str(it.get("equipmentName"), it.get("名称"))
+                no = _first_str(it.get("equipmentNo"), it.get("编号"))
+            elif isinstance(it, str) and it.strip():
+                name = it.strip()
+            if name or no:
+                items.append({"名称": name, "编号": no})
+    if not items:
+        name = _first_str(result.get("equipmentName"))
+        no = _first_str(result.get("equipmentNo"))
+        if name or no:
+            items.append({"名称": name, "编号": no})
+    return items
 
 
 def _pick_number(unified: str, raw_val: Any) -> str:

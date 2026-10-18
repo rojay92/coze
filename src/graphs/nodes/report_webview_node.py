@@ -7,6 +7,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from coze_coding_dev_sdk.s3 import S3SyncStorage
+from storage.database.supabase_client import get_supabase_client
 from graphs.state import ReportWebviewInput, ReportWebviewOutput
 
 logger = logging.getLogger(__name__)
@@ -32,8 +33,21 @@ def _render_category_card(name: str, cat: Dict[str, Any]) -> str:
     sub_dims: Dict[str, Any] = _safe_get(cat, "sub_dimensions", {})
 
     sub_items = []
-    for dim_name, dim_passed in sub_dims.items():
-        dim_badge = '<span class="sub-pass">● 通过</span>' if dim_passed else '<span class="sub-fail">● 不通过</span>'
+    for dim_name, dim_status in sub_dims.items():
+        if isinstance(dim_status, bool):
+            status_text = "通过" if dim_status else "不通过"
+        else:
+            status_text = str(dim_status or "").strip() or "未执行"
+        if status_text == "通过":
+            dim_badge = '<span class="sub-pass">● 通过</span>'
+        elif status_text == "不通过":
+            dim_badge = '<span class="sub-fail">● 不通过</span>'
+        elif status_text == "跳过":
+            dim_badge = '<span class="sub-skip">● 跳过</span>'
+        elif status_text == "待确认":
+            dim_badge = '<span class="sub-warn">● 待确认</span>'
+        else:
+            dim_badge = f'<span class="sub-warn">● {_esc(status_text)}</span>'
         sub_items.append(f'<div class="sub-dim"><span class="sub-name">{_esc(dim_name)}</span>{dim_badge}</div>')
 
     issue_items = []
@@ -170,6 +184,8 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     .sub-name {{ font-size: 14px; }}
     .sub-pass {{ color: var(--pass); font-size: 13px; font-weight: 600; }}
     .sub-fail {{ color: var(--fail); font-size: 13px; font-weight: 600; }}
+    .sub-skip {{ color: var(--muted); font-size: 13px; font-weight: 600; }}
+    .sub-warn {{ color: #e67e22; font-size: 13px; font-weight: 600; }}
     .issue-list {{
       margin: 0;
       padding-left: 18px;
@@ -251,5 +267,15 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
     )
     url = storage.generate_presigned_url(key=key, expire_time=86400)
     logger.info(f"审核结果网页已上传，key={key}")
+
+    # 回填 report_records.report_url（失败仅告警，不阻断）
+    report_id = (state.report_id or "").strip()
+    if report_id:
+        try:
+            client = get_supabase_client()
+            client.table("report_records").update({"report_url": url}).eq("report_id", report_id).execute()
+            logger.info(f"已回填 report_records.report_url, report_id={report_id}")
+        except Exception as e:
+            logger.warning(f"回填 report_records.report_url 失败（不阻断）: {e}")
 
     return ReportWebviewOutput(report_url=url)

@@ -33,7 +33,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     # 检测日期：优先原记录，其次报告
     detect_date_str = first_str(osd.get("检测日期"), sd.get("检测日期"))
     report_date_str = first_str(sd.get("报告日期"))
-    today = parse_date("")
+    today = datetime.now()
     detect_dt = parse_date(detect_date_str)
     key_date = detect_dt or today
 
@@ -64,6 +64,11 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
         seen.add(key)
         ref_i = _find_instrument(instruments_ref, iname, ino)
         if not ref_i:
+            if not instruments_ref:
+                # 无 LIMS 仪器参考数据时不做「未备案」判定，降级为待确认，避免误报
+                checks.append({"instrument": f"{iname}({ino})", "source": ins["source"],
+                               "status": "待确认", "detail": "缺少LIMS仪器参考数据，无法核对备案"})
+                continue
             checks.append({"instrument": f"{iname}({ino})", "source": ins["source"],
                            "status": "未备案", "detail": "未在LIMS仪器设备表中找到该仪器"})
             issues.append(f"{ins['source']}使用仪器 {iname}({ino}) 未在参考仪器设备列表中备案")
