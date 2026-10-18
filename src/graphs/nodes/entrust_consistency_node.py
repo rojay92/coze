@@ -20,46 +20,46 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     _ = ctx
 
     if not state.entrustTexts or not any(t and t.strip() for t in state.entrustTexts):
-        return EntrustConsistencyOutput(entrust_result=build_result(True, [], [], checks=[], skipped=True, reason="未携带委托单或委托单内容为空，已跳过委托单一致性审核"))
+        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="未携带委托单或委托单内容为空，已跳过委托单一致性审核"))
 
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
 
     # 当前流程不再对委托单做结构化抽取，esd 恒为空；无结构化数据时无法比对，直接跳过避免误报
     if not esd:
-        return EntrustConsistencyOutput(entrust_result=build_result(True, [], [], checks=[], skipped=True, reason="委托单结构化数据未抽取，已跳过委托单一致性审核"))
+        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="委托单结构化数据未抽取，已跳过委托单一致性审核"))
 
     issues: list = []
     suggestions: list = []
     checks: list = []
 
     _compare_field(checks, issues, suggestions, "工程名称",
-                   first_str(sd.get("工程名称")), first_str(esd.get("工程名称")))
+                   first_str(sd.get("projectName")), first_str(esd.get("projectName")))
 
     _compare_field(checks, issues, suggestions, "检测机构",
-                   first_str(sd.get("检测机构")), first_str(esd.get("检测机构")))
+                   first_str(sd.get("testUnit")), first_str(esd.get("testUnit")))
 
     # 参建单位一致性（双向比对）
     _compare_list_field(
         checks, issues, suggestions, "参建单位",
-        norm_items(sd.get("参建单位")), norm_items(esd.get("参建单位"))
+        norm_items(sd.get("constructionUnits")), norm_items(esd.get("constructionUnits"))
     )
 
     # 检测项目一致性（双向比对）
     _compare_list_field(
         checks, issues, suggestions, "检测项目",
-        norm_items(sd.get("检测项目")), norm_items(esd.get("检测项目"))
+        norm_items(sd.get("archivesName")), norm_items(esd.get("archivesName"))
     )
 
     # 检测依据一致性（双向比对）
     _compare_list_field(
         checks, issues, suggestions, "检测依据",
-        norm_items(sd.get("检测依据")), norm_items(esd.get("检测依据"))
+        norm_items(sd.get("detectionStandards")), norm_items(esd.get("detectionStandards"))
     )
 
     # 委托编号一致性
-    report_commission_no = first_str(sd.get("委托编号"))
-    entrust_no = first_str(esd.get("委托编号"))
+    report_commission_no = first_str(sd.get("entrustNo"))
+    entrust_no = first_str(esd.get("entrustNo"))
     if report_commission_no and entrust_no and norm(report_commission_no) != norm(entrust_no):
         issues.append(f"报告委托编号 {report_commission_no} 与委托单编号 {entrust_no} 不一致")
         suggestions.append("核实报告与委托单的委托编号一致性")
@@ -67,7 +67,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
                        "status": "不一致", "detail": "委托编号不一致"})
 
     passed = len(issues) == 0
-    return EntrustConsistencyOutput(entrust_result=build_result(passed, issues, suggestions, checks=checks))
+    return EntrustConsistencyOutput(entrustResult=build_result(passed, issues, suggestions, checks=checks))
 
 
 def _compare_field(checks, issues, suggestions, name, report_val, entrust_val):

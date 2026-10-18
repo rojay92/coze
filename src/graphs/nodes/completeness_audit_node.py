@@ -38,4 +38,4 @@ def completeness_audit_node(state: CompletenessAuditInput, config: RunnableConfi
         issues.append("原始记录缺失，无法进行原始记录一致性审核")
         suggestions.append("补充提交原始记录资料")
 
-    return CompletenessAuditOutput(completeness_result=build_result(len(issues) == 0, issues, suggestions, checks=checks))
+    return CompletenessAuditOutput(completenessResult=build_result(len(issues) == 0, issues, suggestions, checks=checks))

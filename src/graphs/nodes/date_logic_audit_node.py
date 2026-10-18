@@ -18,14 +18,14 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     _ = config
     _ = ctx
 
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
-    osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
+    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
 
-    report_date = first_str(sd.get("报告日期")) or first_str(sd.get("report_date"))
-    detect_date = first_str(osd.get("检测日期")) or first_str(sd.get("检测日期"))
-    record_date = first_str(osd.get("记录日期")) or first_str(osd.get("原始记录日期"))
-    entrust_date = first_str(esd.get("委托日期")) or first_str(esd.get("commission_date"))
+    report_date = first_str(sd.get("reportDate"))
+    detect_date = first_str(osd.get("testDate")) or first_str(sd.get("testDate"))
+    record_date = first_str(osd.get("recordDate")) or first_str(osd.get("recordDate"))
+    entrust_date = first_str(esd.get("entrustDate")) or first_str(esd.get("commission_date"))
 
     issues: list = []
     suggestions: list = []
@@ -57,4 +57,4 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     checks.append({"时间项": "检测/原始记录日期", "日期": (detect_date or record_date) or "未解析", "status": "通过" if not (d_detect and d_report and d_detect > d_report) else "异常"})
     checks.append({"时间项": "报告出具日期", "日期": report_date or "未解析", "status": "通过"})
 
-    return DateLogicAuditOutput(date_logic_result=build_result(len(issues) == 0, issues, suggestions, checks=checks))
+    return DateLogicAuditOutput(dateLogicResult=build_result(len(issues) == 0, issues, suggestions, checks=checks))

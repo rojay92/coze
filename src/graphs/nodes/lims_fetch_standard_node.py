@@ -31,4 +31,4 @@ def lims_fetch_standard_node(
         logger.warning("reportNo 为空，LIMS 标准数据获取将缺少报告编号查询条件")
 
     standards = fetch_standards(report_no or None)
-    return LimsFetchStandardOutput(lims_standard_data={"标准规范": standards})
+    return LimsFetchStandardOutput(limsStandardData={"standards": standards})

@@ -34,13 +34,13 @@ def aux_structured_extract_node(
     record_empty = not original_record_text or not original_record_text.strip()
     if record_empty:
         return AuxStructuredExtractOutput(
-            original_record_structured_data={},
+            originalRecordStructuredData={},
         )
 
     result = call_review_llm(
         ctx, config,
         up_params={
-            "report_id": state.report_id,
+            "reportId": state.reportId,
             "original_record_text": original_record_text,
         },
     )
@@ -56,10 +56,10 @@ def aux_structured_extract_node(
     # 仅当对应文本存在且有实际抽取字段时，补充 report_id 关联并保留；空文本保持空对象
     record_data = dict(record_data)
     if original_record_text.strip() and record_data:
-        record_data["report_id"] = state.report_id
+        record_data["reportId"] = state.reportId
     else:
         record_data = {}
 
     return AuxStructuredExtractOutput(
-        original_record_structured_data=record_data,
+        originalRecordStructuredData=record_data,
     )

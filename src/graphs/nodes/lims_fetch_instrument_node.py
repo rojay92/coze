@@ -31,4 +31,4 @@ def lims_fetch_instrument_node(
         logger.warning("reportNo 为空，LIMS 仪器数据获取将缺少报告编号查询条件")
 
     instruments = fetch_instruments(report_no or None)
-    return LimsFetchInstrumentOutput(lims_instrument_data={"仪器设备": instruments})
+    return LimsFetchInstrumentOutput(limsInstrumentData={"equipment": instruments})

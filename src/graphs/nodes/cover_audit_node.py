@@ -122,7 +122,7 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
     )
 
     if not report_text or not report_text.strip():
-        return CoverAuditOutput(cover_result={
+        return CoverAuditOutput(coverResult={
             "passed": False,
             "issues": ["未获取到报告文件内容，无法完成封面内容审核"],
             "suggestions": ["确认检测报告已正确上传"],
@@ -132,7 +132,7 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
 
     lims_cover = _fetch_lims_cover(state.reportNo)
     if lims_cover is None:
-        return CoverAuditOutput(cover_result={
+        return CoverAuditOutput(coverResult={
             "passed": True,
             "issues": [],
             "suggestions": ["确认报告编号在 LIMS 系统中存在", "检查 LIMS 接口服务状态"],
@@ -144,6 +144,6 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
     result = call_review_llm(ctx, config, {
         "report_text": report_text,
         "lims_cover": lims_cover,
-        "structured_data": state.structured_data,
+        "structured_data": state.structuredData,
     })
-    return CoverAuditOutput(cover_result=result)
+    return CoverAuditOutput(coverResult=result)

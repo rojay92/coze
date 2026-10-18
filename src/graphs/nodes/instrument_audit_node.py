@@ -20,33 +20,33 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     _ = config
     _ = ctx
 
-    ref = state.lims_instrument_data if isinstance(state.lims_instrument_data, dict) else {}
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
+    ref = state.limsInstrumentData if isinstance(state.limsInstrumentData, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
 
-    instruments_ref = ref.get("仪器设备") if isinstance(ref.get("仪器设备"), list) else []
+    instruments_ref = ref.get("equipment") if isinstance(ref.get("equipment"), list) else []
 
     issues: list = []
     suggestions: list = []
     checks: list = []
 
     # 检测日期：优先原记录，其次报告
-    detect_date_str = first_str(osd.get("检测日期"), sd.get("检测日期"))
-    report_date_str = first_str(sd.get("报告日期"))
+    detect_date_str = first_str(osd.get("testDate"), sd.get("testDate"))
+    report_date_str = first_str(sd.get("reportDate"))
     today = datetime.now()
     detect_dt = parse_date(detect_date_str)
     key_date = detect_dt or today
 
     # 报告/原记录中使用的仪器
     used_instruments: List[Dict[str, Any]] = []
-    for src, label in ((sd.get("仪器设备"), "报告"), (osd.get("仪器设备"), "原记录")):
+    for src, label in ((sd.get("equipment"), "报告"), (osd.get("equipment"), "原记录")):
         items = src if isinstance(src, list) else []
         for it in items:
             if not isinstance(it, dict):
                 continue
             used_instruments.append({
-                "name": first_str(it.get("名称")),
-                "no": first_str(it.get("编号")),
+                "name": first_str(it.get("name")),
+                "no": first_str(it.get("no")),
                 "source": label,
             })
 
@@ -101,7 +101,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
                        "status": "超期" if over else "在有效期", "detail": detail})
 
     # 适配性：仪器适用范围 vs 检测标准（若适用范围内有明确标准且与检测依据不符则提示）
-    basis = safe_list(sd.get("检测依据"))
+    basis = safe_list(sd.get("detectionStandards"))
     for ins in used_instruments:
         ref_i = _find_instrument(instruments_ref, ins["name"], ins["no"])
         if not ref_i or not ins["name"]:
@@ -119,7 +119,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
                 break
 
     passed = len(issues) == 0
-    return InstrumentAuditOutput(instrument_result=build_result(passed, issues, suggestions, checks=checks))
+    return InstrumentAuditOutput(instrumentResult=build_result(passed, issues, suggestions, checks=checks))
 
 
 def _find_instrument(ref_list: List[Any], name: str, no: str) -> Dict[str, Any]:

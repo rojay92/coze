@@ -21,4 +21,4 @@ def typo_logic_audit_node(state: TypoLogicAuditInput, config: RunnableConfig, ru
         title="报告",
     )
     result = call_review_llm(ctx, config, {"report_text": report_text})
-    return TypoLogicAuditOutput(typo_result=result)
+    return TypoLogicAuditOutput(typoResult=result)

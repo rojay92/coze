@@ -19,28 +19,28 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     _ = config
     _ = ctx
 
-    ref = state.lims_system_data if isinstance(state.lims_system_data, dict) else {}
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
+    ref = state.limsSystemData if isinstance(state.limsSystemData, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
 
-    scope = ref.get("机构资质范围检测能力附表") if isinstance(ref.get("机构资质范围检测能力附表"), list) else []
+    scope = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
     if not scope:
-        scope = ref.get("资质范围") if isinstance(ref.get("资质范围"), list) else []
+        scope = ref.get("qualificationRange") if isinstance(ref.get("qualificationRange"), list) else []
 
     # 检测项目来源：报告 + 委托单
-    report_items = safe_list(sd.get("检测项目"))
-    entrust_items = safe_list(esd.get("检测项目"))
+    report_items = safe_list(sd.get("archivesName"))
+    entrust_items = safe_list(esd.get("archivesName"))
     all_items = _merge_items(report_items, entrust_items)
 
     # 检测参数来源：报告 + 委托单
-    report_params = safe_list(sd.get("检测参数"))
-    entrust_params = safe_list(esd.get("检测参数"))
+    report_params = safe_list(sd.get("testParams"))
+    entrust_params = safe_list(esd.get("testParams"))
     all_params = _merge_items(report_params, entrust_params)
 
     # 空数据守卫：删除 lims_system_fetch 后 lims_system_data 恒为空，
     # 缺少机构资质范围参考数据时不做超资质预审，降级为跳过，避免恒定误报"不通过"
     if not scope:
-        return QualificationAuditOutput(qualification_result=build_result(
+        return QualificationAuditOutput(qualificationResult=build_result(
             True, [], [], checks=[], skipped=True,
             reason="缺少机构资质范围(检测能力附表)参考数据，已跳过超资质预审"))
 
@@ -81,7 +81,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
         suggestions.append("补充报告/委托单中的检测项目及检测参数后重新审核")
 
     passed = len(issues) == 0
-    return QualificationAuditOutput(qualification_result=build_result(passed, issues, suggestions, checks=checks))
+    return QualificationAuditOutput(qualificationResult=build_result(passed, issues, suggestions, checks=checks))
 
 
 def _merge_items(a: List[Any], b: List[Any]) -> List[str]:

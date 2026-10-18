@@ -17,33 +17,33 @@ logger = logging.getLogger(__name__)
 # 大模型「标准 / 封面」专用字段，需从基础信息中剔除
 _SPECIAL_KEYS = ("detectionStandards", "coverData")
 
-# 提示词输出字段（英文） → 审核比对使用字段（中文）
+# 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
 _FIELD_MAP = {
-    "engName": "工程名称",
-    "entrustUnit": "委托单位",
-    "testUnit": "检测机构",
-    "testCategory": "检测类别",
-    "testDate": "检测日期",
-    "issueDate": "签发日期",
-    "entrust_date": "委托日期",
-    "archivesName": "检测项目",
-    "sampleName": "样品名称",
-    "testData": "检测数据",
+    "engName": "projectName",
+    "entrustUnit": "entrustUnit",
+    "testUnit": "testUnit",
+    "testCategory": "testCategory",
+    "testDate": "testDate",
+    "issueDate": "issueDate",
+    "entrust_date": "entrustDate",
+    "archivesName": "archivesName",
+    "sampleName": "sampleName",
+    "testData": "testData",
 }
 
-# 封面字段（coverData）→ 报告结构化字段（仅用于补充报告缺失字段）
+# 封面字段（coverData）→ 报告结构化字段（英文驼峰，仅用于补充报告缺失字段）
 _COVER_FIELD_MAP = {
-    "reportNo": "报告编号",
-    "engName": "工程名称",
-    "entrustUnit": "委托单位",
-    "sampleName": "样品名称",
-    "sampleNo": "样品编号",
-    "entrustDate": "委托日期",
-    "testDate": "检测日期",
-    "archivesName": "检测项目",
-    "issueDate": "签发日期",
-    "testUnit": "检测机构",
-    "testCategory": "检测类别",
+    "reportNo": "reportNo",
+    "engName": "projectName",
+    "entrustUnit": "entrustUnit",
+    "sampleName": "sampleName",
+    "sampleNo": "sampleNo",
+    "entrustDate": "entrustDate",
+    "testDate": "testDate",
+    "archivesName": "archivesName",
+    "issueDate": "issueDate",
+    "testUnit": "testUnit",
+    "testCategory": "testCategory",
 }
 
 
@@ -92,24 +92,24 @@ def _normalize_cover(result: dict) -> dict:
 
 
 def _normalize_users(test_users: Any) -> List[dict]:
-    """检测人员：testUsers → [{姓名, 证书编号, 职称, 岗位}]"""
+    """检测人员：testUsers → [{name, certNo, title, post}]"""
     users: List[dict] = []
     if isinstance(test_users, list):
         for u in test_users:
             if isinstance(u, dict):
-                name = _first_str(u.get("testUserName"), u.get("姓名"))
-                cert = _first_str(u.get("testUserCertNo"), u.get("证书编号"))
-                profess = _first_str(u.get("检测人员职称"), u.get("testUserProfess"), u.get("职称"))
-                post = _first_str(u.get("testUserPost"), u.get("岗位"))
+                name = _first_str(u.get("testUserName"))
+                cert = _first_str(u.get("testUserCertNo"))
+                profess = _first_str(u.get("testUserTitle"), u.get("testUserProfess"))
+                post = _first_str(u.get("testUserPost"))
                 if name or cert:
-                    users.append({"姓名": name, "证书编号": cert, "职称": profess, "岗位": post})
+                    users.append({"name": name, "certNo": cert, "title": profess, "post": post})
             elif isinstance(u, str) and u.strip():
-                users.append({"姓名": u.strip(), "证书编号": "", "职称": "", "岗位": ""})
+                users.append({"name": u.strip(), "certNo": "", "title": "", "post": ""})
     return users
 
 
 def _normalize_equipment(result: dict) -> List[dict]:
-    """仪器设备：优先解析提示词输出的 equipment 列表，兼容顶层 equipmentName / equipmentNo → [{名称, 编号}]"""
+    """仪器设备：优先解析提示词输出的 equipment 列表，兼容顶层 equipmentName / equipmentNo → [{name, no}]"""
     items: List[dict] = []
     raw = result.get("equipment")
     if isinstance(raw, list):
@@ -117,17 +117,17 @@ def _normalize_equipment(result: dict) -> List[dict]:
             name = ""
             no = ""
             if isinstance(it, dict):
-                name = _first_str(it.get("equipmentName"), it.get("名称"))
-                no = _first_str(it.get("equipmentNo"), it.get("编号"))
+                name = _first_str(it.get("equipmentName"), it.get("name"))
+                no = _first_str(it.get("equipmentNo"), it.get("no"))
             elif isinstance(it, str) and it.strip():
                 name = it.strip()
             if name or no:
-                items.append({"名称": name, "编号": no})
+                items.append({"name": name, "no": no})
     if not items:
         name = _first_str(result.get("equipmentName"))
         no = _first_str(result.get("equipmentNo"))
         if name or no:
-            items.append({"名称": name, "编号": no})
+            items.append({"name": name, "no": no})
     return items
 
 
@@ -219,27 +219,27 @@ def structured_extract_node(
             continue
         structured_data[key] = value
 
-    # 2) 中文别名：供下游审核节点按统一字段名比对
-    for en_key, cn_key in _FIELD_MAP.items():
+    # 2) 统一字段名映射：供下游审核节点按统一字段名比对
+    for en_key, target_key in _FIELD_MAP.items():
         raw_val = result.get(en_key)
         if isinstance(raw_val, list):
-            structured_data[cn_key] = [str(x) for x in raw_val]
+            structured_data[target_key] = [str(x) for x in raw_val]
         else:
-            structured_data[cn_key] = _safe_str(raw_val).strip()
+            structured_data[target_key] = _safe_str(raw_val).strip()
 
     # 3) 人员 / 仪器 / 检测依据
-    structured_data["检测人员"] = _normalize_users(result.get("testUsers"))
-    structured_data["仪器设备"] = _normalize_equipment(result)
-    structured_data["检测依据"] = detection_standards
+    structured_data["testUsers"] = _normalize_users(result.get("testUsers"))
+    structured_data["equipment"] = _normalize_equipment(result)
+    structured_data["detectionStandards"] = detection_standards
 
     # 4) 编号（优先统一变量，模型输出兜底）
-    structured_data["报告编号"] = _pick_number(state.reportNo, result.get("reportNo"))
-    structured_data["委托编号"] = _pick_number(state.entrustNo, result.get("entrustNo"))
-    structured_data["任务编号"] = _pick_number(state.taskNo, result.get("taskNo"))
-    structured_data["样品编号"] = _pick_number(state.sampleNo, result.get("sampleNo"))
-    structured_data["编号明细"] = {
+    structured_data["reportNo"] = _pick_number(state.reportNo, result.get("reportNo"))
+    structured_data["entrustNo"] = _pick_number(state.entrustNo, result.get("entrustNo"))
+    structured_data["taskNo"] = _pick_number(state.taskNo, result.get("taskNo"))
+    structured_data["sampleNo"] = _pick_number(state.sampleNo, result.get("sampleNo"))
+    structured_data["numberDetail"] = {
         k: structured_data[k]
-        for k in ("报告编号", "委托编号", "任务编号", "样品编号")
+        for k in ("reportNo", "entrustNo", "taskNo", "sampleNo")
         if structured_data.get(k)
     }
 
@@ -247,34 +247,30 @@ def structured_extract_node(
     structured_data["cover"] = cover
     cover_data = cover.get("coverData")
     if cover.get("isCover") and isinstance(cover_data, dict):
-        for ck, cn in _COVER_FIELD_MAP.items():
+        for ck, target_key in _COVER_FIELD_MAP.items():
             cv = _safe_str(cover_data.get(ck)).strip()
-            if cv and not _safe_str(structured_data.get(cn)).strip():
-                structured_data[cn] = cv
+            if cv and not _safe_str(structured_data.get(target_key)).strip():
+                structured_data[target_key] = cv
 
-    # 6) 兼容字段（英文别名 / 报告日期）
-    structured_data["project_name"] = _safe_str(structured_data.get("工程名称")).strip()
-    structured_data["client_name"] = _safe_str(structured_data.get("委托单位")).strip()
-    structured_data["org_name"] = _safe_str(structured_data.get("检测机构")).strip()
-    structured_data["报告日期"] = _safe_str(structured_data.get("签发日期")).strip()
-    structured_data["report_date"] = structured_data["报告日期"]
+    # 6) 报告日期别名
+    structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
 
     # 7) 报告业务ID / 关联键
-    report_no = _first_str(state.reportNo, structured_data.get("报告编号"))
-    report_id = _first_str(result.get("report_id"), report_no)
+    report_no = _first_str(state.reportNo, structured_data.get("reportNo"))
+    report_id = _first_str(report_no)
     if not report_id:
         report_id = f"RP{abs(hash(report_text[:64]))}"
-    structured_data["report_no"] = report_no
-    structured_data["report_id"] = report_id
+    structured_data["reportNo"] = report_no
+    structured_data["reportId"] = report_id
 
     # 8) 报告入库（report_records 表）：失败时记录警告并继续，不阻断后续审核
     db_store_result: Dict[str, Any] = {}
     try:
         client = get_supabase_client()
-        project_name = structured_data.get("project_name") or structured_data.get("工程名称") or ""
-        client_name = structured_data.get("client_name") or structured_data.get("委托单位") or ""
-        org_name = structured_data.get("org_name") or structured_data.get("检测机构") or ""
-        report_date = structured_data.get("report_date") or structured_data.get("报告日期") or ""
+        project_name = structured_data.get("projectName") or ""
+        client_name = structured_data.get("entrustUnit") or ""
+        org_name = structured_data.get("testUnit") or ""
+        report_date = structured_data.get("reportDate") or ""
         report_row = {
             "report_id": report_id,
             "report_no": report_no or "",
@@ -293,8 +289,8 @@ def structured_extract_node(
         db_store_result = {"stored": False, "error": str(e)}
 
     return StructuredExtractOutput(
-        report_id=report_id,
+        reportId=report_id,
         reportNo=report_no,
-        structured_data=structured_data,
-        db_store_result=db_store_result,
+        structuredData=structured_data,
+        dbStoreResult=db_store_result,
     )

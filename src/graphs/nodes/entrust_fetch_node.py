@@ -11,18 +11,42 @@ from graphs.nodes._lims_system_helper import fetch_entrust
 
 logger = logging.getLogger(__name__)
 
+# LIMS 委托单返回的中文 key → 内部英文驼峰 key 映射
+_LIMS_TO_EN: Dict[str, str] = {
+    "委托编号": "entrustNo",
+    "工程名称": "projectName",
+    "委托单位": "entrustUnit",
+    "检测机构": "testUnit",
+    "参建单位": "constructionUnits",
+    "检测项目": "archivesName",
+    "检测依据": "detectionStandards",
+    "检测参数": "testParams",
+    "委托日期": "entrustDate",
+}
+
+# 英文 key → 中文展示标签（仅用于拼装可读文本）
+_EN_LABEL: Dict[str, str] = {v: k for k, v in _LIMS_TO_EN.items()}
+
 # 拼装文本时优先呈现的字段顺序（与多源数据审核子维度读取对齐）
 _TEXT_KEY_ORDER: List[str] = [
-    "委托编号",
-    "工程名称",
-    "委托单位",
-    "检测机构",
-    "参建单位",
-    "检测项目",
-    "检测依据",
-    "检测参数",
-    "委托日期",
+    "entrustNo",
+    "projectName",
+    "entrustUnit",
+    "testUnit",
+    "constructionUnits",
+    "archivesName",
+    "detectionStandards",
+    "testParams",
+    "entrustDate",
 ]
+
+
+def _to_english_keys(structured: Dict[str, Any]) -> Dict[str, Any]:
+    """将 LIMS 返回的中文 key 映射为内部英文驼峰 key；未知 key 原样保留"""
+    result: Dict[str, Any] = {}
+    for k, v in structured.items():
+        result[_LIMS_TO_EN.get(k, k)] = v
+    return result
 
 
 def _to_text(value: Any) -> str:
@@ -54,12 +78,12 @@ def _render_entrust_text(structured: Dict[str, Any]) -> List[str]:
             continue
         text = _to_text(structured.get(key))
         if text:
-            lines.append(f"{key}：{text}")
+            lines.append(f"{_EN_LABEL.get(key, key)}：{text}")
     if not lines:
         for key, value in structured.items():
             text = _to_text(value)
             if text:
-                lines.append(f"{key}：{text}")
+                lines.append(f"{_EN_LABEL.get(key, key)}：{text}")
     return ["\n".join(lines)] if lines else []
 
 
@@ -73,11 +97,12 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
     _ = runtime.context
 
     report_no: str = state.reportNo or ""
-    structured: Dict[str, Any] = fetch_entrust(report_no or None)
-    if not isinstance(structured, dict):
-        structured = {}
-    if not structured:
+    raw: Dict[str, Any] = fetch_entrust(report_no or None)
+    if not isinstance(raw, dict):
+        raw = {}
+    if not raw:
         logger.warning("委托单获取(LIMS)未返回结构化数据，reportNo=%s", report_no)
 
+    structured: Dict[str, Any] = _to_english_keys(raw)
     entrust_texts: List[str] = _render_entrust_text(structured)
-    return EntrustFetchOutput(entrust_structured_data=structured, entrustTexts=entrust_texts)
+    return EntrustFetchOutput(entrustStructuredData=structured, entrustTexts=entrust_texts)

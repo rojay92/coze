@@ -33,13 +33,13 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
     _ = config
     _ = ctx
 
-    ref = state.lims_system_data if isinstance(state.lims_system_data, dict) else {}
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
+    ref = state.limsSystemData if isinstance(state.limsSystemData, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
 
-    personnel_ref = ref.get("人员") if isinstance(ref.get("人员"), list) else []
-    instruments_ref = ref.get("仪器设备") if isinstance(ref.get("仪器设备"), list) else []
-    standards_ref = ref.get("标准规范") if isinstance(ref.get("标准规范"), list) else []
-    coding_rules = ref.get("编码规则") if isinstance(ref.get("编码规则"), dict) else {}
+    personnel_ref = ref.get("personnel") if isinstance(ref.get("personnel"), list) else []
+    instruments_ref = ref.get("equipment") if isinstance(ref.get("equipment"), list) else []
+    standards_ref = ref.get("standards") if isinstance(ref.get("standards"), list) else []
+    coding_rules = ref.get("codingRules") if isinstance(ref.get("codingRules"), dict) else {}
     code_rule_report = str(coding_rules.get("报告编号", ""))
     code_rule_commission = str(coding_rules.get("委托编号", ""))
 
@@ -48,17 +48,17 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
     suggestions: list = []
 
     # 1) 工程信息（报告内一致性由上游 format 保证，此处核对结构化工程名称非空）
-    project = first_str(sd.get("工程名称"), sd.get("project_name"))
+    project = first_str(sd.get("projectName"))
     fields.append({"field": "工程信息", "reported": project or "无", "reference": "无", "status": "一致" if project else "缺失",
                    "detail": "报告内已抽取工程名称" if project else "报告未抽取到工程名称"})
 
     # 2) 参建单位（结构化抽取，报告内一致性）
-    units = sd.get("参建单位")
+    units = sd.get("constructionUnits")
     fields.append({"field": "参建单位", "reported": "、".join([str(u) for u in units]) if isinstance(units, list) and units else "无",
                    "reference": "无", "status": "一致", "detail": "报告内参建单位抽取一致"})
 
     # 3) 检测依据：与 LIMS 标准规范状态比对
-    basis = sd.get("检测依据") if isinstance(sd.get("检测依据"), list) else []
+    basis = sd.get("detectionStandards") if isinstance(sd.get("detectionStandards"), list) else []
     basis_str = "、".join([str(b) for b in basis]) if basis else "无"
     basis_issue = ""
     for b in basis:
@@ -81,20 +81,20 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                    "status": basis_status, "detail": basis_detail})
 
     # 4) 人员证书/职称：与 LIMS 人员表比对
-    persons = sd.get("检测人员") if isinstance(sd.get("检测人员"), list) else []
+    persons = sd.get("testUsers") if isinstance(sd.get("testUsers"), list) else []
     person_issue = ""
     for p in persons:
         if not isinstance(p, dict):
             continue
-        name = first_str(p.get("姓名"))
+        name = first_str(p.get("name"))
         if not name:
             continue
         ref_p = _find_reference_item(personnel_ref, name)
         if ref_p:
             ref_cert = str(ref_p.get("证书编号", "")).strip()
             ref_title = str(ref_p.get("职称", "")).strip()
-            rep_cert = str(p.get("证书编号") or "").strip()
-            rep_title = str(p.get("职称") or "").strip()
+            rep_cert = str(p.get("certNo") or "").strip()
+            rep_title = str(p.get("title") or "").strip()
             if ref_cert and rep_cert and norm(ref_cert) != norm(rep_cert):
                 person_issue = f"人员 {name} 证书编号与参考数据不一致({rep_cert} vs {ref_cert})"
                 issues.append(person_issue)
@@ -114,19 +114,19 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
             suggestions.append(f"确认 {name} 是否在册检测人员")
 
     # 证书编号缺失汇总（仅未列明时提示一次）
-    missing_cert = [first_str(p.get("姓名")) for p in persons
-                    if isinstance(p, dict) and not str(p.get("证书编号") or "").strip()
-                    and _find_reference_item(personnel_ref, first_str(p.get("姓名")))]
+    missing_cert = [first_str(p.get("name")) for p in persons
+                    if isinstance(p, dict) and not str(p.get("certNo") or "").strip()
+                    and _find_reference_item(personnel_ref, first_str(p.get("name")))]
 
     person_status = "不一致" if (person_issue or missing_cert) else ("待确认" if persons and not personnel_ref else "一致")
     person_detail = person_issue or ("缺少LIMS人员参考数据，无法核验证书/职称" if persons and not personnel_ref else "人员及证书职称与参考数据一致")
-    fields.append({"field": "人员/证书/职称", "reported": "、".join([first_str(p.get("姓名")) for p in persons]) or "无",
+    fields.append({"field": "人员/证书/职称", "reported": "、".join([first_str(p.get("name")) for p in persons]) or "无",
                    "reference": f"{len(personnel_ref)}名在册人员",
                    "status": person_status,
                    "detail": person_detail})
 
     # 5) 委托编号格式
-    commission_no = first_str(sd.get("委托编号"))
+    commission_no = first_str(sd.get("entrustNo"))
     if commission_no and code_rule_commission:
         ok, cdetail = _check_code(code_rule_commission, commission_no)
         if not ok:
@@ -139,12 +139,12 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                        "status": "待确认", "detail": "缺少编码规则，无法校验委托编号格式"})
 
     # 6) 仪器设备超期核对
-    instrs = sd.get("仪器设备") if isinstance(sd.get("仪器设备"), list) else []
+    instrs = sd.get("equipment") if isinstance(sd.get("equipment"), list) else []
     for ins in instrs:
         if not isinstance(ins, dict):
             continue
-        iname = first_str(ins.get("名称"))
-        ino = first_str(ins.get("编号"))
+        iname = first_str(ins.get("name"))
+        ino = first_str(ins.get("no"))
         ref_i = _find_reference_item(instruments_ref, f"{iname}{ino}", name_key="名称")
         if not ref_i and ino:
             for it in instruments_ref:
@@ -167,7 +167,7 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
                        "status": "待确认", "detail": "缺少LIMS仪器参考数据，无法核对备案与超期"})
 
     passed = len(issues) == 0
-    return KeyinfoAuditOutput(keyinfo_result=build_result(passed, issues, suggestions, fields=fields))
+    return KeyinfoAuditOutput(keyinfoResult=build_result(passed, issues, suggestions, fields=fields))
 
 
 def _check_code(rule: str, value: str) -> tuple:

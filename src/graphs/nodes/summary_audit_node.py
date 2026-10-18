@@ -131,18 +131,18 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 12 个子维度审核结果
     dim_specs = [
-        ("基础信息审核", DIM_COVER, state.cover_result),
-        ("基础信息审核", DIM_FORMAT, state.format_result),
-        ("基础信息审核", DIM_TYPO, state.typo_result),
-        ("基础信息审核", DIM_KEYINFO, state.keyinfo_result),
-        ("多源数据审核", DIM_COMPLETENESS, state.completeness_result),
-        ("多源数据审核", DIM_ENTRUST, state.entrust_result),
-        ("多源数据审核", DIM_RECORD, state.record_result),
-        ("多源数据审核", DIM_DATE, state.date_logic_result),
-        ("合规性审核", DIM_CODING, state.coding_result),
-        ("合规性审核", DIM_INSTRUMENT, state.instrument_result),
-        ("合规性审核", DIM_STANDARD, state.standard_result),
-        ("资质审核", DIM_QUALIFICATION, state.qualification_result),
+        ("基础信息审核", DIM_COVER, state.coverResult),
+        ("基础信息审核", DIM_FORMAT, state.formatResult),
+        ("基础信息审核", DIM_TYPO, state.typoResult),
+        ("基础信息审核", DIM_KEYINFO, state.keyinfoResult),
+        ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
+        ("多源数据审核", DIM_ENTRUST, state.entrustResult),
+        ("多源数据审核", DIM_RECORD, state.recordResult),
+        ("多源数据审核", DIM_DATE, state.dateLogicResult),
+        ("合规性审核", DIM_CODING, state.codingResult),
+        ("合规性审核", DIM_INSTRUMENT, state.instrumentResult),
+        ("合规性审核", DIM_STANDARD, state.standardResult),
+        ("资质审核", DIM_QUALIFICATION, state.qualificationResult),
     ]
 
     # 按类别聚合
@@ -207,7 +207,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     logger.info(f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}")
     return SummaryAuditOutput(
-        final_report=final_report,
+        finalReport=final_report,
         rptResult=rpt_result,
         rptCoverAudit=_dim_text(cover_r),
         rptNoAudit=_join_text(_dim_text(keyinfo_r), _dim_text(coding_r)),

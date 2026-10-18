@@ -42,12 +42,12 @@ def coding_audit_node(
     """
     ctx = runtime.context
 
-    rule_text = str(state.coding_rules_text or "").strip()
+    rule_text = str(state.codingRulesText or "").strip()
     rpt_no = _format_number_text(state.reportNo, state.entrustNo, state.taskNo, state.sampleNo)
 
     # 编码规则获取失败 → 跳过审核（输出具体失败原因）
     if not rule_text:
-        status = state.coding_rule_status if isinstance(state.coding_rule_status, dict) else {}
+        status = state.codingRuleStatus if isinstance(state.codingRuleStatus, dict) else {}
         failed_reasons = status.get("failed_reasons")
         if isinstance(failed_reasons, list) and failed_reasons:
             reason = "编码规则获取失败: " + "；".join(str(r) for r in failed_reasons)
@@ -56,7 +56,7 @@ def coding_audit_node(
         business_type = str(status.get("business_type", "") or "").strip()
         if business_type:
             reason += f"（领域名称lyName: {business_type}）"
-        return CodingAuditOutput(coding_result={
+        return CodingAuditOutput(codingResult={
             "passed": True,
             "issues": [],
             "suggestions": [f"在资源库编码规则知识库中录入领域[{business_type or '未指定'}]的编码规则文档（含编号段位/长度/类型/固定值/含义），或将该领域编码规则录入工作区coding_rules知识库"],
@@ -67,7 +67,7 @@ def coding_audit_node(
 
     # 未解析到任何编号 → 跳过审核
     if not rpt_no:
-        return CodingAuditOutput(coding_result={
+        return CodingAuditOutput(codingResult={
             "passed": True,
             "issues": [],
             "suggestions": ["报告中未解析到任何编号，请补充报告编号/委托编号/任务编号/样品编号"],
@@ -87,7 +87,7 @@ def coding_audit_node(
         details = result.get("details")
     else:
         logger.warning(f"编码审核未返回有效JSON: {str(result)[:200]}")
-        return CodingAuditOutput(coding_result={
+        return CodingAuditOutput(codingResult={
             "passed": False,
             "issues": ["编码规则审核未返回有效结果"],
             "suggestions": ["请重试编码规则审核"],
@@ -116,4 +116,4 @@ def coding_audit_node(
 
     passed = len(issues) == 0
     logger.info(f"编码规则审核完成: {'通过' if passed else '不通过'}, 共审核 {len(checks)} 项")
-    return CodingAuditOutput(coding_result=build_result(passed, issues, suggestions, checks=checks))
+    return CodingAuditOutput(codingResult=build_result(passed, issues, suggestions, checks=checks))

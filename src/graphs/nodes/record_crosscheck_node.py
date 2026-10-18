@@ -34,22 +34,22 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     _ = config
     _ = ctx
 
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    esd = state.entrust_structured_data if isinstance(state.entrust_structured_data, dict) else {}
-    osd = state.original_record_structured_data if isinstance(state.original_record_structured_data, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
+    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
 
     # 未携带原始记录时直接跳过（交由文件完整性审核反馈缺失）
     osd_empty = not osd or len(osd) == 0
     if (not state.originTexts or not any(t and t.strip() for t in state.originTexts)) and osd_empty:
-        return RecordCrosscheckOutput(record_result=build_result(True, [], [], checks=[], skipped=True, reason="未携带原始记录，已跳过原始记录一致性审核"))
+        return RecordCrosscheckOutput(recordResult=build_result(True, [], [], checks=[], skipped=True, reason="未携带原始记录，已跳过原始记录一致性审核"))
 
     issues: list = []
     suggestions: list = []
     checks: list = []
 
     # 1) 检测人员一致性（报告 vs 原记录；原记录人员键为「参与人员」）
-    report_persons = _name_list(sd.get("检测人员"), "姓名")
-    record_persons = _name_list(osd.get("参与人员"), "姓名") or _name_list(osd.get("检测人员"), "姓名")
+    report_persons = _name_list(sd.get("testUsers"), "name")
+    record_persons = _name_list(osd.get("participants"), "name") or _name_list(osd.get("testUsers"), "name")
     if report_persons and record_persons:
         missing = [p for p in report_persons if not any(p in r or r in p for r in record_persons)]
         if missing:
@@ -62,8 +62,8 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                            "status": "一致", "detail": "检测人员一致"})
 
     # 2) 检测标准一致性（报告 vs 原记录）
-    report_basis = norm_items(sd.get("检测依据"))
-    record_basis = norm_items(osd.get("检测标准")) or norm_items(osd.get("检测依据"))
+    report_basis = norm_items(sd.get("detectionStandards"))
+    record_basis = norm_items(osd.get("detectionStandards")) or norm_items(osd.get("detectionStandards"))
     if report_basis and record_basis:
         missing = [b for b in report_basis if not any(b in r or r in b for r in record_basis)]
         if missing:
@@ -76,8 +76,8 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                            "status": "一致", "detail": "检测标准一致"})
 
     # 3) 检测日期逻辑
-    detect_date = first_str(osd.get("检测日期"))
-    report_date = first_str(sd.get("报告日期"))
+    detect_date = first_str(osd.get("testDate"))
+    report_date = first_str(sd.get("reportDate"))
     if detect_date and report_date:
         ddt = parse_date(detect_date)
         rdt = parse_date(report_date)
@@ -91,9 +91,9 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                            "status": "一致", "detail": "检测日期早于/等于报告日期"})
 
     # 4) 工程名称一致性（报告 vs 原记录 vs 委托单）
-    report_project = first_str(sd.get("工程名称"))
-    record_project = first_str(osd.get("工程名称"))
-    entrust_project = first_str(esd.get("工程名称"))
+    report_project = first_str(sd.get("projectName"))
+    record_project = first_str(osd.get("projectName"))
+    entrust_project = first_str(esd.get("projectName"))
     if report_project and record_project and norm(report_project) != norm(record_project):
         issues.append(f"工程名称不一致：报告[{report_project}] 原记录[{record_project}]")
         suggestions.append("核实报告与原始记录工程名称一致性")
@@ -109,8 +109,8 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                        "status": "一致" if (record_project) else "待确认", "detail": "工程名称一致"})
 
     # 5) 仪器设备一致性
-    report_instr = _name_list(sd.get("仪器设备"), "名称")
-    record_instr = _name_list(osd.get("仪器设备"), "名称")
+    report_instr = _name_list(sd.get("equipment"), "name")
+    record_instr = _name_list(osd.get("equipment"), "name")
     if report_instr and record_instr:
         missing = [i for i in report_instr if not any(i in r or r in i for r in record_instr)]
         if missing:
@@ -123,4 +123,4 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                            "status": "一致", "detail": "仪器设备一致"})
 
     passed = len(issues) == 0
-    return RecordCrosscheckOutput(record_result=build_result(passed, issues, suggestions, checks=checks))
+    return RecordCrosscheckOutput(recordResult=build_result(passed, issues, suggestions, checks=checks))

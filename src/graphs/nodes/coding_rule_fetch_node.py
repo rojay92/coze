@@ -202,7 +202,7 @@ def coding_rule_fetch_node(
             reasons.append(f"资源库编码规则检索Workflow({CODING_RULE_WORKFLOW_ID})按领域[{ly_name}]未返回规则内容")
         reasons.append("工作区coding_rules知识库未检索到规则文档")
         logger.warning(f"领域[{ly_name or '未知'}]编码规则获取失败: {'; '.join(reasons)}")
-        return CodingRuleFetchOutput(coding_rules_text="", coding_rule_status={**status, "failed_reasons": reasons})
+        return CodingRuleFetchOutput(codingRulesText="", codingRuleStatus={**status, "failed_reasons": reasons})
 
     logger.info(f"编码规则获取成功（来源: {rule_source}），长度 {len(rule_text)}")
-    return CodingRuleFetchOutput(coding_rules_text=rule_text, coding_rule_status=status)
+    return CodingRuleFetchOutput(codingRulesText=rule_text, codingRuleStatus=status)

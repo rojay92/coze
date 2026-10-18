@@ -250,7 +250,7 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
     _ = config
     _ = ctx
 
-    final_report = state.final_report if isinstance(state.final_report, dict) else {}
+    final_report = state.finalReport if isinstance(state.finalReport, dict) else {}
     html_content = _render_html(final_report)
 
     storage = S3SyncStorage(
@@ -269,7 +269,7 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
     logger.info(f"审核结果网页已上传，key={key}")
 
     # 回填 report_records.report_url（失败仅告警，不阻断）
-    report_id = (state.report_id or "").strip()
+    report_id = (state.reportId or "").strip()
     if report_id:
         try:
             client = get_supabase_client()
@@ -278,4 +278,4 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
         except Exception as e:
             logger.warning(f"回填 report_records.report_url 失败（不阻断）: {e}")
 
-    return ReportWebviewOutput(report_url=url)
+    return ReportWebviewOutput(reportUrl=url)

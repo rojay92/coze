@@ -20,12 +20,12 @@ def standard_audit_node(state: StandardAuditInput, config: RunnableConfig, runti
     _ = config
     _ = ctx
 
-    ref = state.lims_standard_data if isinstance(state.lims_standard_data, dict) else {}
-    sd = state.structured_data if isinstance(state.structured_data, dict) else {}
-    standards_ref = ref.get("标准规范") if isinstance(ref.get("标准规范"), list) else []
-    scope_ref = ref.get("机构资质范围检测能力附表") if isinstance(ref.get("机构资质范围检测能力附表"), list) else []
+    ref = state.limsStandardData if isinstance(state.limsStandardData, dict) else {}
+    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    standards_ref = ref.get("standards") if isinstance(ref.get("standards"), list) else []
+    scope_ref = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
 
-    basis = safe_list(sd.get("检测依据"))
+    basis = safe_list(sd.get("detectionStandards"))
     if not basis:
         # 退化：尝试从报告中解析标准编号
         basis = _extract_standards(state.reportText)
@@ -80,7 +80,7 @@ def standard_audit_node(state: StandardAuditInput, config: RunnableConfig, runti
             checks.append({"standard": str(b), "status": "超资质", "detail": f"标准 {b} 不在能力附表范围内"})
 
     passed = len(issues) == 0
-    return StandardAuditOutput(standard_result=build_result(passed, issues, suggestions, checks=checks))
+    return StandardAuditOutput(standardResult=build_result(passed, issues, suggestions, checks=checks))
 
 
 def _find_standard(ref_list: List[Any], name: str) -> Dict[str, Any]:
