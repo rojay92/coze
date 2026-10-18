@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 两路并行[原始记录抽取 / LIMS系统数据获取] → 原始记录入库 → 委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
+流程：输入文件(报告/委托单/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 两路并行[原始记录抽取 / LIMS系统数据获取] → 委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -13,7 +13,6 @@ from graphs.nodes.lims_system_fetch_node import lims_system_fetch_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
-from graphs.nodes.aux_db_store_node import aux_db_store_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
@@ -60,10 +59,7 @@ builder.add_node("structured_extract", structured_extract_node, metadata={"type"
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→结构化抽取
 builder.add_node("lims_system_fetch", lims_system_fetch_node)  # LIMS 系统数据获取：人员/仪器/标准/编码规则/资质范围（按报告编号查询）
 
-# ---- 阶段四：原始记录数据库入库（报告入库已在 structured_extract 完成） ----
-builder.add_node("aux_db_store", aux_db_store_node)  # 原始记录结构化数据→数据库
-
-# ---- 阶段四(补)：委托单获取（LIMS type=10，结构化返回） ----
+# ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据
 
 # ---- 阶段五：四类审核分组（12 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
@@ -108,14 +104,13 @@ builder.set_entry_point("extract_inputs")
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("number_extract", "structured_extract")
 
-# 结构化汇总 → 两路并行[原始记录抽取（依赖 report_id）/ LIMS 系统取数] → 原始记录入库
+# 结构化汇总 → 两路并行[原始记录抽取（依赖 report_id）/ LIMS 系统取数] → 汇聚后委托单获取(LIMS)
 builder.add_edge("structured_extract", "aux_structured_extract")
 builder.add_edge("structured_extract", "lims_system_fetch")
-builder.add_edge(["aux_structured_extract", "lims_system_fetch"], "aux_db_store")
+builder.add_edge(["aux_structured_extract", "lims_system_fetch"], "entrust_fetch")
 
-# 原始记录入库完成 → 委托单获取(LIMS) → 四类审核分组（透传节点）→ 子维度审核分支
-# aux_db_store → entrust_fetch → 4 个分组透传节点
-builder.add_edge("aux_db_store", "entrust_fetch")
+# 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
+# entrust_fetch → 4 个分组透传节点
 builder.add_edge("entrust_fetch", "basic_group")
 builder.add_edge("entrust_fetch", "multi_group")
 builder.add_edge("entrust_fetch", "compliance_group")

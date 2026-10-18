@@ -201,18 +201,6 @@ class StructuredExtractOutput(BaseModel):
     db_store_result: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
 
 
-class AuxDbStoreInput(BaseModel):
-    """原始记录数据库入库节点输入"""
-    report_id: str = Field(..., description="报告业务ID（关联键）")
-    original_record_structured_data: dict = Field(default={}, description="原始记录审核所需结构化数据")
-    originLibrary: list = Field(default=[], description="原始记录知识库文档ID列表")
-
-
-class AuxDbStoreOutput(BaseModel):
-    """原始记录数据库入库节点输出"""
-    record_db_result: dict = Field(default={}, description="原始记录结构化数据存入数据库的结果")
-
-
 class AuxStructuredExtractInput(BaseModel):
     """原始记录结构化数据抽取节点输入"""
     report_id: str = Field(..., description="报告业务ID（关联键）")
@@ -438,7 +426,7 @@ class QualificationGroupOutput(BaseModel):
     qualification_group_result: dict = Field(default={}, description="资质审核分组汇总（含子维度明细）")
 
 
-# ---------------- 分组子图（方案A：分组封装为子图，作为 aux_db_store 的直接子节点） ----------------
+# ---------------- 分组子图（方案A：分组封装为子图，作为 entrust_fetch 的直接子节点） ----------------
 
 
 class BasicGroupGraphInput(BaseModel):

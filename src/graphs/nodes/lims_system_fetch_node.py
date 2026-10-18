@@ -1,7 +1,7 @@
 """LIMS 系统数据获取节点：从 LIMS 系统获取人员、仪器、标准、编码规则、资质范围等数据
 
-依赖编号抽取节点输出的报告编号（LIMS 按报告编号查询关联数据），编排上位于委托单/原始记录入库（aux_db_store）之前，
-与委托单/原始记录结构化抽取并行执行
+依赖编号抽取节点输出的报告编号（LIMS 按报告编号查询关联数据），编排上位于委托单获取（entrust_fetch）之前，
+与原始记录结构化抽取并行执行
 """
 import logging
 from langchain_core.runnables import RunnableConfig
