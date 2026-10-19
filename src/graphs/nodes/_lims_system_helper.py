@@ -10,10 +10,15 @@ logger = logging.getLogger(__name__)
 
 _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 
-# LIMS 系统数据类型映射（仪器/标准/委托单）
-LIMS_TYPE_INSTRUMENT: str = "6"
+# LIMS 工作流 dzm_lims_http_request_verify 的 type 映射（官方仅支持 1~4）：
+#   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核
+# 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
+LIMS_TYPE_INSTRUMENT: str = "1"
 LIMS_TYPE_STANDARD: str = "7"
 LIMS_TYPE_ENTRUST: str = "10"
+
+# LIMS 工作流出参字段（均为 JSON 字符串）：仪器数据在 dev、标准在 std、封面在 cover
+LIMS_FIELD_INSTRUMENT: str = "dev"
 
 
 def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]:
@@ -117,6 +122,30 @@ def _build_lims_input(data_type: str, report_no: Optional[str] = None) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _parse_lims_field_list(data: Optional[Dict[str, Any]], field: str) -> List[Any]:
+    """从 LIMS 返回的 data 中解析指定出参字段（cover/dev/std，均为 JSON 字符串），
+    反序列化后提取其中的 data 列表；兼容直接为列表的情况"""
+    if not data:
+        return []
+    raw = data.get(field)
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            logger.warning(f"LIMS 出参字段 {field} 非合法 JSON，已忽略")
+            return []
+    if isinstance(raw, dict):
+        inner = raw.get("data")
+        if isinstance(inner, list):
+            return inner
+        return []
+    if isinstance(raw, list):
+        return raw
+    return []
+
+
 def _build_instrument_input(check_date: str, equipment_codes: List[str]) -> str:
     """构造仪器获取的 LIMS input 参数：{checkDate, equipmentCodes}（不含 dataType）"""
     payload: Dict[str, Any] = {
@@ -127,11 +156,13 @@ def _build_instrument_input(check_date: str, equipment_codes: List[str]) -> str:
 
 
 def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
-    """按检测日期与仪器编号列表获取仪器列表"""
+    """按检测日期与仪器编号列表获取仪器列表（type=1，出参取 dev 字段内的 data 列表）"""
     input_data = _build_instrument_input(check_date, equipment_codes)
     logger.info(f"LIMS 仪器获取请求参数: {input_data}")
     data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data)
-    return _parse_list_field(data, "instruments")
+    instruments = _parse_lims_field_list(data, LIMS_FIELD_INSTRUMENT)
+    logger.info(f"LIMS 仪器获取返回 {len(instruments)} 条")
+    return instruments
 
 
 def fetch_standards(report_no: Optional[str] = None) -> List[Any]:
