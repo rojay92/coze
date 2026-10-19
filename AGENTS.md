@@ -54,7 +54,7 @@
 - 原始记录侧：origin_input_extract(**原始记录数据提取**，产出 originTexts/originLibrary)
   → **并行三兄弟（同层，基础数据在最左）**：aux_structured_extract(原始记录基础数据抽取) ∥ equipment_extract(仪器清单：正则优先+LLM兜底) ∥ record_testdata_extract(实验数据)
   → record_extract_group(透传汇聚，单条 list 边收拢)
-→ 两侧在 entrust_fetch(委托单获取, LIMS type=10 结构化) 上方汇合（`add_edge(["report_extract_group","record_extract_group"], "entrust_fetch")`）→
+→ report_extract_group 与 record_extract_group **同层并列**，各自独立连边到同一个后置节点 entrust_fetch(委托单获取, LIMS type=10 结构化)（`add_edge("report_extract_group","entrust_fetch")` + `add_edge("record_extract_group","entrust_fetch")`）→
 
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
@@ -68,7 +68,7 @@
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - **关联键 reportId 归属**：现已改由公共上游 `extract_inputs`（报告数据提取）唯一产出（`RP` + 报告文本 md5 前16位，跨进程稳定），下游**只读不写**——`structured_extract`（入库 `report_id`）与 `aux_structured_extract`（`originRecordData.reportId`）读到同一个值；`number_extract` 不再产出 reportId。**注意：任何与产出节点同层的并行节点都不能再写 reportId，否则触发 `InvalidUpdateError: At key 'reportId'`**
 - **并行结构（现状）**：`input_validate` 同时扇出「报告数据提取」与「原始记录数据提取」两条并列主分支；报告侧再并行「编号抽取 / 基础数据抽取」，原始记录侧串「结构化抽取 →仪器清单/实验数据/基础数据 三并行」
-- **并行汇聚硬约束（实测）**：同一父节点下的多个并行子节点，必须用**一条**汇聚边 `add_edge([子1, 子2], 汇聚节点)` 收拢；把不同父节点的分支混在同一条 list 边里、或分别 `add_edge(子i, target)` 都会被平台校验器拒绝。当前用 `report_extract_group` / `record_extract_group` 两个透传节点分别收拢各侧分支
+- **并行汇聚硬约束（实测）**：①**同一父节点**下的多个并行子节点必须用**一条**汇聚边 `add_edge([子1, 子2], 汇聚节点)` 收拢，分别 `add_edge(子i, target)` 会被校验器拒绝；②**不同父节点**的分支**不要**混在同一条 list 边里（会被判为“同一父节点多分支”），但它们可以各自独立 `add_edge` 连到同一个目标。当前实现：各侧先用 `report_extract_group` / `record_extract_group` 收拢本侧兄弟，再由两条独立边共同指向 `entrust_fetch`
 - **条件边约束（实测）**：同一源节点若要扇出到多个目标，不能复用同一个 path 函数（报 `Branch with name ... already exists`），需为每条条件边定义独立的 path 函数（见 `route_to_report_branch` / `route_to_origin_branch`）
 - 全局前置取数：`{extract_inputs → [number_extract ∥ structured_extract]} ∥ {origin_input_extract → [aux_structured_extract ∥ equipment_extract ∥ record_testdata_extract]}`，两侧各经 group 透传后汇合于 `entrust_fetch`
 
@@ -147,3 +147,4 @@
 - **[已完成] 结构化数据字段命名简化**：`structuredData`→`reportData`（报告结构化数据）、`originalRecordStructuredData`→`originRecordData`（原始记录结构化数据）、`entrustStructuredData`→`entrustData`（委托单结构化数据）。全局统一替换（state.py 字段定义 + 各节点 `state.<field>` 读取 + Output 构造键），同步更新 AGENTS.md 当前描述。**边界保留**：蛇形 `structured_data` 局部变量、`cover_audit`/`format_audit` 的模板参数键 `"structured_data"`（对应 `{{structured_data}}`）、DB 列名、LIMS 外部契约键均不变。验证：全库无旧名残留（仅 `.pyc` 缓存），test_run 通过。
 - **[已完成] 仪器获取(LIMS) 入参改为 `{checkDate, equipmentCodes}`**：按用户要求，节点入参字段本身即 `checkDate`+`equipmentCodes`（而非 `originRecordData`）。映射上移到 `aux_structured_extract`：新增 `_normalize_date`（testDate→YYYY-MM-DD）与 `_extract_equipment_codes`（equipment[].equipmentNo→列表），`AuxStructuredExtractOutput` 增加 `checkDate`/`equipmentCodes`，`GlobalState` 同步新增两通道；`LimsFetchInstrumentInput` 由 `originRecordData` 改为 `checkDate: str`+`equipmentCodes: List[str]`，节点直接读取并调用 `fetch_instruments(check_date, equipment_codes)`，LIMS 请求 payload 为 `{checkDate, equipmentCodes}`（不含 dataType）。验证：日志确认 `仪器获取(LIMS)，检测日期: 2023-07-12, 仪器编号: ['YQ-0012']`、payload `{"checkDate":"2023-07-12","equipmentCodes":["YQ-0012"]}`，test_run 通过。
 - **[已完成] 原始记录基础数据抽取上移为并列节点**：①`aux_structured_extract` 显示名改为**原始记录基础数据抽取**（内部 key 不变），在画布上由「仪器清单/实验数据的父节点」变为与二者**同层并列、位于最左**；②`origin_input_extract` 直接扇出三个并列子节点，汇聚边为 `add_edge(["aux_structured_extract","equipment_extract","record_testdata_extract"], "record_extract_group")`；③为规避同 superstep 写同一全局键，`equipment_extract` 不再回写 `originRecordData`、`aux_structured_extract` 不再产出 `equipmentCodes`，改由 `equipmentList` 承载明细，`instrument_audit` 合并「报告 equipment + 原始记录 equipment + equipmentList」三方来源；④连带删除已无调用方的 `_extract_equipment_codes`
+- **[已完成] 两侧汇聚节点与委托单获取的连边方式调整**：`report_extract_group` 与 `record_extract_group` 保持同层并列（深度均为 4），二者各自用一条独立边指向 `entrust_fetch`（不再合并成一条 list 边）。已验证平台校验器接受该形态（不同父节点的分支可分别连边），`entrust_fetch` 仍只执行一次，`summary`/网页产物正常
