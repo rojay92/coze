@@ -220,6 +220,18 @@ class AuxStructuredExtractOutput(BaseModel):
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（equipment[].equipmentNo），供仪器获取(LIMS)使用")
 
 
+class EquipmentExtractInput(BaseModel):
+    """原始记录仪器清单抽取节点输入"""
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（含表格/OCR 文本）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（来自上游抽取节点，可能因输出截断而不完整）")
+
+
+class EquipmentExtractOutput(BaseModel):
+    """原始记录仪器清单抽取节点输出"""
+    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（正则优先、LLM 兜底抽取）")
+    originRecordData: dict = Field(default={}, description="合并仪器清单后的原始记录结构化数据（equipment 以本次抽取结果为准）")
+
+
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")

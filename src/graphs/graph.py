@@ -13,6 +13,7 @@ from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
+from graphs.nodes.equipment_extract_node import equipment_extract_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
@@ -69,6 +70,7 @@ builder.add_node("number_extract", number_extract_node, metadata={"type": "agent
 # ---- 阶段三：报告结构化抽取及入库 + 原始记录结构化抽取 ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总（并写入 report_records）
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→结构化抽取
+builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
 
 # ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据
@@ -123,9 +125,10 @@ builder.add_conditional_edges(
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("number_extract", "structured_extract")
 
-# 结构化汇总 → 原始记录抽取（依赖 report_id）→ 委托单获取(LIMS)
+# 结构化汇总 → 原始记录抽取（依赖 report_id）→ 仪器清单抽取（正则优先+LLM兜底）→ 委托单获取(LIMS)
 builder.add_edge("structured_extract", "aux_structured_extract")
-builder.add_edge("aux_structured_extract", "entrust_fetch")
+builder.add_edge("aux_structured_extract", "equipment_extract")
+builder.add_edge("equipment_extract", "entrust_fetch")
 
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点
