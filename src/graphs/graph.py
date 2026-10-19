@@ -9,6 +9,7 @@ from graphs.state import (
     GraphOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
+from graphs.nodes.source_data_extract_node import source_data_extract_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
@@ -55,34 +56,19 @@ from graphs.nodes.qualification_collector_node import qualification_collector_no
 def route_after_input_validate(state: GlobalState) -> str:
     """
     title: 入参校验结果分流
-    desc: 校验通过后同时进入「报告数据提取」与「原始记录数据提取」两条并列分支；校验失败直接结束工作流，不再执行后续审核节点。
+    desc: 校验通过后进入「源数据提取」正方形节点，再由该节点并行分出「报告数据提取」与「原始记录数据提取」两条并列分支；校验失败直接结束工作流，不再执行后续审核节点。
     """
     if state.inputValid:
         return "校验通过"
     return "校验失败"
 
 
-def route_to_report_branch(state: GlobalState) -> str:
-    """
-    title: 报告侧分流
-    desc: 校验通过进入「报告数据提取」分支，校验失败结束工作流（与原始记录侧并列扇出）。
-    """
-    return route_after_input_validate(state)
-
-
-def route_to_origin_branch(state: GlobalState) -> str:
-    """
-    title: 原始记录侧分流
-    desc: 校验通过进入「原始记录数据提取」分支，校验失败结束工作流（与报告侧并列扇出）。
-    """
-    return route_after_input_validate(state)
-
-
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：报告数据提取 + 统一知识库存入 ----
+# ---- 阶段一：入参校验 → 源数据提取（正方形）并行分出两侧 ----
 builder.add_node("input_validate", input_validate_node)  # 阶段零：必填项校验（缺失则终止）
+builder.add_node("source_data_extract", source_data_extract_node)  # 入参校验通过后统一入口（正方形 task 节点）
 builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（仅报告文件）
 builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（与报告数据提取并列）
 
@@ -139,25 +125,19 @@ builder.add_node("report_webview", report_webview_node, metadata={"type": "task"
 
 # ---- 边编排 ----
 builder.set_entry_point("input_validate")
-# 校验通过后同时扇出到「报告数据提取」与「原始记录数据提取」（两条并列分支，各自一条条件边）
+# 入参校验：通过后进入「源数据提取」正方形节点，失败后直接结束
 builder.add_conditional_edges(
     source="input_validate",
-    path=route_to_report_branch,
+    path=route_after_input_validate,
     path_map={
-        "校验通过": "extract_inputs",
-        "校验失败": END,
-    },
-)
-builder.add_conditional_edges(
-    source="input_validate",
-    path=route_to_origin_branch,
-    path_map={
-        "校验通过": "origin_input_extract",
+        "校验通过": "source_data_extract",
         "校验失败": END,
     },
 )
 
-# ---- 两侧并行：报告数据提取 || 原始记录数据提取 ----
+# ---- 两侧并行：报告数据提取 || 原始记录数据提取（从源数据提取正方形节点并行分出） ----
+builder.add_edge("source_data_extract", "extract_inputs")
+builder.add_edge("source_data_extract", "origin_input_extract")
 # 报告侧：报告数据提取 → （编号抽取 / 基础数据抽取 并列）
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("extract_inputs", "structured_extract")

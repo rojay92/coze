@@ -140,6 +140,15 @@ class InputValidateOutput(BaseModel):
     inputError: str = Field(default="", description="校验失败原因（缺失项说明），通过时为空")
 
 
+class SourceDataExtractInput(BaseModel):
+    """源数据提取节点输入（透传，不消费字段）"""
+
+
+class SourceDataExtractOutput(BaseModel):
+    """源数据提取节点输出"""
+    sourceDataExtractDone: str = Field(default="done", description="源数据提取（入参校验通过后统一入口）完成标记")
+
+
 class ExtractInputsInput(BaseModel):
     """报告数据提取节点输入"""
     reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
