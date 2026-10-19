@@ -91,7 +91,7 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
                            "status": "一致", "detail": "检测日期早于/等于报告日期"})
 
     # 4) 工程名称一致性（报告 vs 原记录 vs 委托单）
-    report_project = first_str(sd.get("projectName"))
+    report_project = first_str(sd.get("engName"))
     record_project = first_str(osd.get("projectName"))
     entrust_project = first_str(esd.get("projectName"))
     if report_project and record_project and norm(report_project) != norm(record_project):

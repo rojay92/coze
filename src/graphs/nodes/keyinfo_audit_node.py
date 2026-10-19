@@ -48,7 +48,7 @@ def keyinfo_audit_node(state: KeyinfoAuditInput, config: RunnableConfig, runtime
     suggestions: list = []
 
     # 1) 工程信息（报告内一致性由上游 format 保证，此处核对结构化工程名称非空）
-    project = first_str(sd.get("projectName"))
+    project = first_str(sd.get("engName"))
     fields.append({"field": "工程信息", "reported": project or "无", "reference": "无", "status": "一致" if project else "缺失",
                    "detail": "报告内已抽取工程名称" if project else "报告未抽取到工程名称"})
 

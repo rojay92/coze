@@ -21,14 +21,14 @@ _SPECIAL_KEYS = ("detectionStandards", "coverData")
 # 仅保留「真正需要改名」的项；恒等字段（entrustUnit/testUnit/... 等）由步骤①原样保留，无需重复映射。
 # 语义重复的源键（engName、entrust_date）在步骤①不保留，统一由步骤②以驼峰目标键写入，避免同义并存。
 _FIELD_MAP = {
-    "engName": "projectName",
+    "engName": "engName",
     "entrust_date": "entrustDate",
 }
 
 # 封面字段（coverData）→ 报告结构化字段（英文驼峰，仅用于补充报告缺失字段）
 _COVER_FIELD_MAP = {
     "reportNo": "reportNo",
-    "engName": "projectName",
+    "engName": "engName",
     "entrustUnit": "entrustUnit",
     "sampleName": "sampleName",
     "sampleNo": "sampleNo",
@@ -212,7 +212,7 @@ def structured_extract_node(
         if key in _SPECIAL_KEYS:
             continue
         if key in _FIELD_MAP:
-            # 如 engName→projectName、entrust_date→entrustDate：源键不再保留，由步骤②写入目标键
+            # 如 engName→engName、entrust_date→entrustDate：源键不再保留，由步骤②写入目标键
             continue
         structured_data[key] = value
 
@@ -264,7 +264,7 @@ def structured_extract_node(
     db_store_result: Dict[str, Any] = {}
     try:
         client = get_supabase_client()
-        project_name = structured_data.get("projectName") or ""
+        project_name = structured_data.get("engName") or ""
         client_name = structured_data.get("entrustUnit") or ""
         org_name = structured_data.get("testUnit") or ""
         report_date = structured_data.get("reportDate") or ""

@@ -34,7 +34,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     checks: list = []
 
     _compare_field(checks, issues, suggestions, "工程名称",
-                   first_str(sd.get("projectName")), first_str(esd.get("projectName")))
+                   first_str(sd.get("engName")), first_str(esd.get("projectName")))
 
     _compare_field(checks, issues, suggestions, "检测机构",
                    first_str(sd.get("testUnit")), first_str(esd.get("testUnit")))
