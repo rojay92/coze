@@ -137,15 +137,15 @@ builder.add_conditional_edges(
 builder.add_edge("source_data_extract", "extract_inputs")
 builder.add_edge("source_data_extract", "origin_input_extract")
 # 报告侧：报告数据提取 → （编号抽取 / 基础数据抽取 并列）
-builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("extract_inputs", "structured_extract")
+builder.add_edge("extract_inputs", "number_extract")
 # 原始记录侧：原始记录数据提取 → （基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列，基础数据在最左）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("origin_input_extract", "equipment_extract")
 builder.add_edge("origin_input_extract", "record_testdata_extract")
 builder.add_edge(["aux_structured_extract", "equipment_extract", "record_testdata_extract"], "record_extract_group")
 # 报告侧两分支（编号抽取/基础数据抽取）先经透传节点收拢为一条分支
-builder.add_edge(["number_extract", "structured_extract"], "report_extract_group")
+builder.add_edge(["structured_extract", "number_extract"], "report_extract_group")
 # 两侧抽取汇聚后分别连边到委托单获取（不同父节点可各自独立连边到同一目标）
 builder.add_edge("report_extract_group", "entrust_fetch")
 builder.add_edge("record_extract_group", "entrust_fetch")
