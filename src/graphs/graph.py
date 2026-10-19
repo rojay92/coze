@@ -16,7 +16,6 @@ from graphs.nodes.origin_input_extract_node import origin_input_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.equipment_extract_node import equipment_extract_node
 from graphs.nodes.record_testdata_extract_node import record_testdata_extract_node
-from graphs.nodes.record_basic_extract_node import record_basic_extract_node
 from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.report_extract_group_node import report_extract_group_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
@@ -95,7 +94,6 @@ builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata
 # 原始记录抽取并行三兄弟：仪器清单 / 实验数据 / 基础数据
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
 builder.add_node("record_testdata_extract", record_testdata_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_testdata_extract_llm_cfg.json"})  # 原始记录→实验数据
-builder.add_node("record_basic_extract", record_basic_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_basic_extract_llm_cfg.json"})  # 原始记录→基础数据
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录三分支汇聚（透传，不做聚合）
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧两分支汇聚（透传，不做聚合）
 
@@ -165,8 +163,7 @@ builder.add_edge("extract_inputs", "structured_extract")
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("aux_structured_extract", "equipment_extract")
 builder.add_edge("aux_structured_extract", "record_testdata_extract")
-builder.add_edge("aux_structured_extract", "record_basic_extract")
-builder.add_edge(["equipment_extract", "record_testdata_extract", "record_basic_extract"], "record_extract_group")
+builder.add_edge(["equipment_extract", "record_testdata_extract"], "record_extract_group")
 # 报告侧两分支（编号抽取/基础数据抽取）先经透传节点收拢为一条分支
 builder.add_edge(["number_extract", "structured_extract"], "report_extract_group")
 # 两侧在委托单获取(LIMS)节点上方汇合
