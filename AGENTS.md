@@ -1,11 +1,12 @@
 ## 项目概述
 - **名称**: 检测报告智能审核工作流
-- **功能**: 输入领域名称（lyName，必填）、是否含封面（hasCover，必填）、检测报告文件（reportfiles，必填）、检测/试验名称（testName，可空）、原始记录文件数组（orginfiles，可空/多份）；`source_data_extract` 节点合并入参校验（reportfiles/lyName/hasCover 任一缺失即写入 inputError 并终止，不进入审核），两类资料统一存入知识库并抽取结构化数据到数据库（委托单数据由 entrust_fetch 从 LIMS 获取）；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
+- **功能**: 输入领域名称（lyName，必填）、是否含封面（hasCover，必填）、检测报告文件（reportfiles，必填）、检测/试验名称（testName，可空）、原始记录文件数组（orginfiles，可空/多份）；`input_validate` 节点校验必填项（reportfiles/lyName/hasCover 任一缺失即写入 inputError 并终止，不进入审核），通过后由 `source_data_extract` 作为统一入口并行分出「报告数据提取」与「原始记录数据提取」两条并列分支；两类资料统一存入知识库并抽取结构化数据到数据库（委托单数据由 entrust_fetch 从 LIMS 获取）；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
 
 ### 节点清单
 | 节点名 | 文件位置 | 类型 | 功能描述 | 分支逻辑 | 配置文件 |
 |-------|---------|------|---------|---------|---------|
-| source_data_extract | `nodes/source_data_extract_node.py` | task | **源数据提取（合并入参校验）**：校验必填项 reportfiles（File.url 非空）、lyName（去空格非空）、hasCover（去空格非空）；缺失项汇总为 `inputError` 并置 `inputValid=False`；校验通过后作为统一入口正方形 task 节点，并行分出「报告数据提取」与「原始记录数据提取」两条并列分支；校验失败则后续节点不执行 | inputValid==True→extract_inputs；False→END | - |
+| input_validate | `nodes/input_validate_node.py` | condition | **入参校验**：校验必填项 reportfiles（File.url 非空）、lyName（去空格非空）、hasCover（去空格非空）；缺失项汇总为 `inputError` 并置 `inputValid=False`；校验失败则后续节点不执行 | inputValid==True→source_data_extract；False→END | - |
+| source_data_extract | `nodes/source_data_extract_node.py` | task | **源数据提取**：统一入口正方形 task 透传节点，将「报告数据提取」与「原始记录数据提取」作为两条并列分支并行启动 | - | - |
 | extract_inputs | `nodes/input_extract_node.py` | task | **报告数据提取**：仅处理报告文件（reportfiles），做健壮全文提取（文本层/多模态OCR/扫描版PDF逐页OCR兜底）并存入知识库，产出 `reportText`/`reportLibrary`，同时生成报告侧关联键 `reportId`（按报告文本 md5 生成，跨进程稳定）。与 `origin_input_extract` 从 `source_data_extract` 并行分出 | - | - |
 | number_extract | `nodes/number_extract_node.py` | agent | 编号抽取：从报告原文提取报告编号/委托编号/任务编号/样品编号四类编号，分别输出统一变量 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号），各取首个非空值，供后续所有节点使用 | - | `config/number_extract_llm_cfg.json` |
 | structured_extract | `nodes/structured_extract_node.py` | agent | 报告基础数据抽取（三合一）：按"已解析文本 > 知识库"获取报告原文，按提示词输入 `reportText`/`isCover` **一次大模型调用**完成①基础信息抽取②检测依据标准抽取（`detectionStandards`）③封面判断与字段抽取（`coverData` 内嵌 `isCover`）；将提示词英文输出字段归一化为英文驼峰字段（engName/testUnit/testDate/archivesName/equipment/testUsers/detectionStandards 等），汇总编号抽取节点产出的四类编号统一变量（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`），优先复用 number_extract 产出的 `reportId`（缺省时兜底生成）；**并将报告结构化数据写入 report_records 表**（失败时记录警告并继续，不阻断后续审核）；报告编号优先使用统一变量 `reportNo` | - | `config/structured_extract_llm_cfg.json` |
@@ -47,8 +48,9 @@
 **注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
-【源数据提取（正方形，合并入参校验）→ 两侧并行分出】
-- source_data_extract(源数据提取，正方形 task 节点，内嵌入参校验)：校验必填项；通过后条件边 → extract_inputs，同时普通边并行 → origin_input_extract；校验失败 → END
+【入参校验（菱形）→ 源数据提取（正方形）→ 两侧并行分出】
+- input_validate(入参校验，菱形 condition 节点)：校验必填项 reportfiles/lyName/hasCover；通过后 → source_data_extract，失败后 → END
+- source_data_extract(源数据提取，正方形 task 透传节点)：将报告数据提取与原始记录数据提取作为两条并列分支并行启动
 - 两侧并行分出：
   - 报告侧：extract_inputs(**报告数据提取**，产出 reportText/reportLibrary 与关联键 reportId)
     → 【并行两兄弟】number_extract(编号抽取，产出统一变量 reportNo) ∥ structured_extract(报告基础数据抽取 + **报告入库 report_records**)
@@ -69,7 +71,7 @@
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - **关联键 reportId 归属**：现已改由公共上游 `extract_inputs`（报告数据提取）唯一产出（`RP` + 报告文本 md5 前16位，跨进程稳定），下游**只读不写**——`structured_extract`（入库 `report_id`）与 `aux_structured_extract`（`originRecordData.reportId`）读到同一个值；`number_extract` 不再产出 reportId。**注意：任何与产出节点同层的并行节点都不能再写 reportId，否则触发 `InvalidUpdateError: At key 'reportId'`**
-- **并行结构（现状）**：`source_data_extract`（合并入参校验）同时扇出「报告数据提取」与「原始记录数据提取」两条并列主分支；报告侧再并行「编号抽取 / 基础数据抽取」，原始记录侧并行「基础数据 / 仪器清单 / 实验数据 三并列」
+- **并行结构（现状）**：`input_validate`（入参校验，菱形 condition 节点）通过后 → `source_data_extract`（正方形 task 透传节点）同时扇出「报告数据提取」与「原始记录数据提取」两条并列主分支；报告侧再并行「编号抽取 / 基础数据抽取」，原始记录侧并行「基础数据 / 仪器清单 / 实验数据 三并列」
 - **并行汇聚硬约束（实测）**：①**同一父节点**下的多个并行子节点必须用**一条**汇聚边 `add_edge([子1, 子2], 汇聚节点)` 收拢，分别 `add_edge(子i, target)` 会被校验器拒绝；②**不同父节点**的分支**不要**混在同一条 list 边里（会被判为“同一父节点多分支”），但它们可以各自独立 `add_edge` 连到同一个目标。当前实现：各侧先用 `report_extract_group` / `record_extract_group` 收拢本侧兄弟，再由两条独立边共同指向 `entrust_fetch`
 - **条件边约束（实测）**：同一源节点若要扇出到多个目标，不能复用同一个 path 函数（报 `Branch with name ... already exists`），需为每条条件边定义独立的 path 函数
 - 全局前置取数：`{extract_inputs → [number_extract ∥ structured_extract]} ∥ {origin_input_extract → [aux_structured_extract ∥ equipment_extract ∥ record_testdata_extract]}`，两侧各经 group 透传后汇合于 `entrust_fetch`
@@ -151,4 +153,4 @@
 - **[已完成] 原始记录基础数据抽取上移为并列节点**：①`aux_structured_extract` 显示名改为**原始记录基础数据抽取**（内部 key 不变），在画布上由「仪器清单/实验数据的父节点」变为与二者**同层并列、位于最左**；②`origin_input_extract` 直接扇出三个并列子节点，汇聚边为 `add_edge(["aux_structured_extract","equipment_extract","record_testdata_extract"], "record_extract_group")`；③为规避同 superstep 写同一全局键，`equipment_extract` 不再回写 `originRecordData`、`aux_structured_extract` 不再产出 `equipmentCodes`，改由 `equipmentList` 承载明细，`instrument_audit` 合并「报告 equipment + 原始记录 equipment + equipmentList」三方来源；④连带删除已无调用方的 `_extract_equipment_codes`
 - **[已完成] 两侧汇聚节点与委托单获取的连边方式调整**：`report_extract_group` 与 `record_extract_group` 保持同层并列（深度均为 4），二者各自用一条独立边指向 `entrust_fetch`（不再合并成一条 list 边）。已验证平台校验器接受该形态（不同父节点的分支可分别连边），`entrust_fetch` 仍只执行一次，`summary`/网页产物正常
 - **[已完成] 画布布局微调**：`report_extract_group`（报告侧抽取汇聚）调整为紧邻 `entrust_fetch`（委托单获取）之前注册，作为其在画布上方的**主前置节点**；`record_extract_group` 紧随其后注册，二者仍同层并列（深度均为 4），各自独立连边指向 `entrust_fetch`（深度 5）。注册顺序代表画布横向排布：报告侧汇聚位于其正上方，原始记录侧汇聚在其左侧汇入
-- **[已完成] 入参校验合并到源数据提取节点**：删除独立 `input_validate`（condition 菱形节点），将其校验逻辑（reportfiles/lyName/hasCover 非空检查）合并进 `source_data_extract`（源数据提取，正方形 task 节点）。`source_data_extract` 校验失败时设置 `inputValid=False`+`inputError`，由条件边直连 `END`；通过后条件边 → `extract_inputs`，同时普通边并行 → `origin_input_extract`。`GraphInput` 三项保持可空（由 `source_data_extract` 强制校验）、`GlobalState` 的 `inputValid`/`inputError` 继续保留。验证：有效入参全流程通过；缺必填项正确短路并一次列出全部缺失项
+- **[已回滚] 入参校验合并到源数据提取节点**：~~删除独立 `input_validate`（condition 菱形节点），将其校验逻辑合并进 `source_data_extract`（源数据提取，正方形 task 节点）~~。已恢复为独立 `input_validate`（condition 菱形节点）+ `source_data_extract`（正方形 task 透传节点）两层结构：`input_validate` 校验失败后 → `END`，通过后 → `source_data_extract` → 并行分出 `extract_inputs` 与 `origin_input_extract`。
