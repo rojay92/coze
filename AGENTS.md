@@ -31,11 +31,12 @@
 | standard_audit | `nodes/standard_audit_node.py` | task | 标准适配及是否废止审核，基于本分支前置获取的 LIMS 标准数据 `limsStandardData` | - | - |
 | coding_rule_fetch | `nodes/coding_rule_fetch_node.py` | task | 编码规则获取（双通道）：通道1 按领域名称调用资源库工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【工作流开始节点输入参数】，出参 output 规则原文），通道2 兜底检索工作区 `coding_rules` 数据集；位于合规性审核分组内、编码规则审核之前（coding_rule_fetch → coding_audit） | - | - |
 | coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则与四类编号（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`）交大模型判断，长度含分隔符、先比长度再逐段比对、重复编号只审一次；无规则或无编号时标记 skipped | - | `config/coding_audit_llm_cfg.json` |
-| qualification_audit | `nodes/qualification_audit_node.py` | task | 资质审核（检测项目/检测参数是否在资质范围内）；**已加空数据守卫**：缺少机构资质范围参考数据时降级为"跳过"，不恒定误报"不通过" | - | - |
+| qualif_scope_fetch | `nodes/qualif_scope_fetch_node.py` | task | 机构资质范围取数：按 `lyName` 调用资源库工作流 `dzm_qualification_search`（`7698428027038056498`）拉取 qualif_param 资质记录（领域级全量：其余 4 个条件传 `%` 通配），归一化出 领域/项目/参数/标准名/标准编号/级别；失败或空数据降级 `empty`/`error` 不阻断 | - | - |
+| qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围预审（纯代码比对）：领域 → 检测项目 → 检测参数（**资质记录参数为空则跳过该条**）→ CMA/CNAS 级别（按报告**正文标识**判定）→ 标准名称/编号一致性；空数据降级"跳过"，不误报"不通过" | - | - |
 | basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（cover_audit/format_audit/typo_logic_audit/keyinfo_audit） | - | - |
 | multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit） | - | - |
-| qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 1 个子维度（qualification_audit） | - | - |
+| qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（qualif_scope_fetch → qualification_audit） | - | - |
 | basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」分组汇聚透传节点：等待 cover_audit/format_audit/typo_logic_audit/keyinfo_audit 完成后汇聚，仅写完成标记 `basicGroupDone`，不加工数据 | - | - |
 | multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multiGroupDone` | - | - |
 | compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/instrument_audit/standard_audit 完成后汇聚，仅写完成标记 `complianceGroupDone` | - | - |
@@ -45,7 +46,7 @@
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
+**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
 【入参校验（菱形）→ 源数据提取（正方形）→ 两侧并行分出】
@@ -65,7 +66,7 @@
 - basic_group → [cover_audit, format_audit, typo_logic_audit, keyinfo_audit]
 - multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit, lims_fetch_standard→standard_audit]
-- qualification_group → [qualification_audit]
+- qualification_group → qualif_scope_fetch → [qualification_audit]
 → 12 个子维度审核结果先按分组汇聚到 4 个透传收集器（basic_collector / multi_collector / compliance_collector / qualification_collector）→ 4 个收集器以单条 list 边单次汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_audit）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除

@@ -59,6 +59,8 @@ class GlobalState(BaseModel):
     standardResult: dict = Field(default={}, description="标准适配及废止审核结果")
     codingResult: dict = Field(default={}, description="编码合规审核结果")
     # ---- 资质审核 ----
+    qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
+    qualifScopeStatus: dict = Field(default={}, description="机构资质范围取数状态（ok/empty/error、行数、错误信息）")
     qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
     # ---- 四类审核分组汇聚 ----
     basicGroupResult: dict = Field(default={}, description="基础信息审核分组汇总结果")
@@ -414,13 +416,26 @@ class CodingAuditOutput(BaseModel):
     codingResult: dict = Field(..., description="编码合规审核结果")
 
 
+class QualifScopeFetchInput(BaseModel):
+    """机构资质范围取数节点输入"""
+    lyName: str = Field(default="", description="领域名称（按领域拉取机构已拥有的资质范围）")
+    reportData: dict = Field(default={}, description="报告结构化数据（领域名称缺失时兜底取值）")
+
+
+class QualifScopeFetchOutput(BaseModel):
+    """机构资质范围取数节点输出"""
+    qualifScopeData: dict = Field(..., description="机构资质范围数据：{domain, rows, count}，rows 为归一化后的资质记录")
+    qualifScopeStatus: dict = Field(..., description="取数状态：{status: ok|empty|error, message, count}")
+
+
 class QualificationAuditInput(BaseModel):
     """资质范围审核节点输入"""
-    reportText: str = Field(default="", description="报告全文文本")
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
-    limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据(机构资质范围/检测能力附表)")
-    reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数等)")
-    entrustData: dict = Field(default={}, description="委托单结构化数据(检测项目等)")
+    lyName: str = Field(default="", description="领域名称")
+    reportText: str = Field(default="", description="报告全文文本（用于识别正文 CMA/CNAS 资质标识）")
+    qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围取数节点）")
+    qualifScopeStatus: dict = Field(default={}, description="机构资质范围取数状态")
+    reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
+    entrustData: dict = Field(default={}, description="委托单结构化数据(检测项目、检测参数等)")
 
 
 class QualificationAuditOutput(BaseModel):

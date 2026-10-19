@@ -1,158 +1,412 @@
-"""审核节点：资质范围预审（代码实现，基于 LIMS 机构资质能力附表对检测项目超资质预审）"""
+"""审核节点：资质范围预审（代码实现，基于资源库 qualif_param 机构资质范围逐项比对检测项目/参数/标准）"""
+import re
 import logging
-from typing import Any, List, Dict
+from typing import Any, List, Dict, Optional
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import QualificationAuditInput, QualificationAuditOutput
-from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, safe_list
+from graphs.nodes._audit_utils import norm, safe_list, first_str, build_result
 
 logger = logging.getLogger(__name__)
+
+# 报告正文中的资质标识（CMA 资质认定 / CNAS 实验室认可）
+_CMA_PATTERN: re.Pattern = re.compile(r"CMA", re.IGNORECASE)
+_CNAS_PATTERN: re.Pattern = re.compile(r"CNAS", re.IGNORECASE)
+_YEAR_PATTERN: re.Pattern = re.compile(r"(19|20)\d{2}")
 
 
 def qualification_audit_node(state: QualificationAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> QualificationAuditOutput:
     """
     title: 资质范围预审
-    desc: 基于LIMS机构资质范围(检测能力附表)，用代码比对报告/委托单中的检测项目是否超出机构认定资质范围
+    desc: 用代码将报告/委托单中的检测项目、检测参数、领域名称与机构资质范围(qualif_param)逐项比对，CMA/CNAS级别按报告正文标识判定并要求标准名称与编号一致，列出超范围项
+    integrations: 资源库工作流 dzm_qualification_search
     """
     ctx = runtime.context
     _ = config
     _ = ctx
 
-    ref = state.limsSystemData if isinstance(state.limsSystemData, dict) else {}
-    sd = state.reportData if isinstance(state.reportData, dict) else {}
-    esd = state.entrustData if isinstance(state.entrustData, dict) else {}
+    report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    entrust_data: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
+    scope_data: Dict[str, Any] = state.qualifScopeData if isinstance(state.qualifScopeData, dict) else {}
+    scope_status: Dict[str, Any] = state.qualifScopeStatus if isinstance(state.qualifScopeStatus, dict) else {}
 
-    scope = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
-    if not scope:
-        scope = ref.get("qualificationRange") if isinstance(ref.get("qualificationRange"), list) else []
+    rows: List[Dict[str, Any]] = [r for r in (scope_data.get("rows") or []) if isinstance(r, dict)]
+    domain: str = (state.lyName or "").strip() or str(scope_data.get("domain") or "").strip()
 
-    # 检测项目来源：报告 + 委托单
-    report_items = safe_list(sd.get("archivesName"))
-    entrust_items = safe_list(esd.get("archivesName"))
-    all_items = _merge_items(report_items, entrust_items)
-
-    # 检测参数来源：报告 + 委托单
-    report_params = safe_list(sd.get("testParams"))
-    entrust_params = safe_list(esd.get("testParams"))
-    all_params = _merge_items(report_params, entrust_params)
-
-    # 空数据守卫：删除 lims_system_fetch 后 lims_system_data 恒为空，
-    # 缺少机构资质范围参考数据时不做超资质预审，降级为跳过，避免恒定误报"不通过"
-    if not scope:
+    # 空数据守卫：未取到资质范围时不做超范围判定，降级为跳过，避免误报"不通过"
+    if not rows:
+        reason: str = str(scope_status.get("message") or "未获取到机构资质范围数据，已跳过资质范围预审")
+        logger.warning(f"资质范围预审跳过：{reason}")
         return QualificationAuditOutput(qualificationResult=build_result(
-            True, [], [], checks=[], skipped=True,
-            reason="缺少机构资质范围(检测能力附表)参考数据，已跳过超资质预审"))
+            True, [], ["资质范围数据缺失，本次未做超范围判定，建议人工复核"], checks=[],
+            skipped=True, status="skipped", reason=reason,
+            criteria={"领域名称": domain, "资质记录数": 0}))
 
-    issues: list = []
-    suggestions: list = []
-    checks: list = []
+    declared_grades: List[str] = _detect_declared_grades(state.reportText)
+    items: List[str] = _collect_items(report_data, entrust_data)
+    params: List[str] = _collect_params(report_data, entrust_data)
+    standards: List[Dict[str, str]] = _collect_standards(report_data, entrust_data)
 
-    allowed = _build_allowed(scope)
-    allowed_params = _build_allowed_params(scope)
+    if not items and not params:
+        return QualificationAuditOutput(qualificationResult=build_result(
+            True, [], ["未能从报告/委托单中解析出检测项目与检测参数，建议补充后重新审核"], checks=[],
+            status="unknown", skipped=False,
+            criteria={"领域名称": domain, "资质记录数": len(rows),
+                      "报告声明级别": declared_grades or ["未声明"]}))
 
-    # 检测项目资质判断
-    for item in all_items:
-        iname = norm(item)
-        if allowed and iname and not _in_scope(iname, allowed):
-            checks.append({"检测项目": str(item), "来源": "报告|委托单",
-                           "status": "超资质", "detail": f"检测项目 {item} 不在机构资质能力附表范围内"})
-            issues.append(f"检测项目 {item} 超出机构认定资质范围")
-            suggestions.append(f"确认项目 {item} 是否具备检测资质，不具备则不得出具检测报告")
-        else:
-            checks.append({"检测项目": str(item), "来源": "报告|委托单", "status": "在资质内" if allowed else "未评估",
-                           "detail": "在资质能力附表范围内" if allowed else "未提供资质范围，无法判断"})
+    candidates: List[Dict[str, Any]] = _filter_by_domain(rows, domain)
 
-    # 检测参数资质判断（若抽取到参数则比对）
-    for p in all_params:
-        pname = norm(p)
-        if allowed_params and pname and not _in_scope(pname, allowed_params):
-            if allowed and pname and not _in_scope(pname, allowed):
-                checks.append({"检测参数": str(p), "来源": "报告|委托单", "status": "超资质",
-                               "detail": f"检测参数 {p} 不在机构资质能力附表范围内"})
-                issues.append(f"检测参数 {p} 超出机构认定资质范围")
-                suggestions.append(f"确认参数 {p} 是否具备检测资质，不具备则不得出具检测报告")
-        else:
-            checks.append({"检测参数": str(p), "来源": "报告|委托单", "status": "在资质内" if allowed_params else "未评估",
-                           "detail": "参数在资质能力附表范围内" if allowed_params else "未提供资质范围，无法判断"})
+    issues: List[str] = []
+    suggestions: List[str] = []
+    checks: List[Dict[str, Any]] = []
 
-    if not all_items and not all_params:
-        issues.append("未能解析出检测项目及检测参数")
-        suggestions.append("补充报告/委托单中的检测项目及检测参数后重新审核")
+    for item in items:
+        item_rows: List[Dict[str, Any]] = _match_item(candidates, item)
+        if not item_rows:
+            checks.append({
+                "领域名称": domain, "检测项目": item, "检测参数": "",
+                "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
+                "资质标准": "", "匹配方式": "none", "结果": "超出资质范围",
+                "原因": f"检测项目「{item}」未在机构资质范围(qualif_param)中检索到",
+            })
+            issues.append(f"检测项目「{item}」超出机构认定资质范围")
+            suggestions.append(f"确认项目「{item}」是否具备资质，不具备则不得出具报告或需分包")
+            continue
 
-    passed = len(issues) == 0
-    return QualificationAuditOutput(qualificationResult=build_result(passed, issues, suggestions, checks=checks))
+        check: Dict[str, Any] = {
+            "领域名称": domain, "检测项目": item, "检测参数": "",
+            "资质级别": "/".join(declared_grades) or "未声明",
+            "报告标准": _join_std(standards),
+            "资质标准": _join_std_from_rows(item_rows),
+            "匹配方式": "exact" if any(norm(r.get("检测项目")) == norm(item) for r in item_rows) else "contains",
+            "结果": "通过", "原因": "检测项目在机构资质范围内",
+        }
+
+        # ---- 检测参数比对：资质记录检测参数为空则跳过该条，继续比对下一条 ----
+        param_rows: List[Dict[str, Any]] = [r for r in item_rows if str(r.get("检测参数") or "").strip()]
+        unmatched_params: List[str] = []
+        if params and param_rows:
+            for param in params:
+                if not _match_any(param_rows, "检测参数", param):
+                    unmatched_params.append(param)
+        elif params and not param_rows:
+            check["结果"] = "待确认"
+            check["原因"] = "资质记录未登记检测参数（已跳过空参数记录），参数范围需人工确认"
+            checks.append(check)
+            suggestions.append(f"项目「{item}」资质记录未登记检测参数，建议人工确认参数范围")
+            continue
+
+        if unmatched_params:
+            check["检测参数"] = "、".join(unmatched_params)
+            check["结果"] = "检测参数超范围"
+            check["原因"] = f"检测参数 {'、'.join(unmatched_params)} 未在项目「{item}」资质范围内"
+            issues.append(f"检测参数 {'、'.join(unmatched_params)} 超出机构认定资质范围（项目：{item}）")
+            suggestions.append(f"确认参数 {'、'.join(unmatched_params)} 是否具备资质，不具备则不得出具该参数数据")
+            checks.append(check)
+            continue
+        if params:
+            check["检测参数"] = "、".join(params)
+
+        # ---- 级别比对：报告正文声明的 CMA/CNAS 必须都有对应资质 ----
+        row_grades: List[str] = _collect_row_grades(item_rows)
+        missing_grades: List[str] = [g for g in declared_grades if g not in row_grades]
+        if missing_grades:
+            check["结果"] = "无对应级别资质"
+            check["原因"] = f"报告正文标注 {'、'.join(declared_grades)}，但资质记录中未检索到 {'、'.join(missing_grades)} 级别"
+            issues.append(f"机构不具备 {'、'.join(missing_grades)} 级别资质（项目：{item}），不得使用该级别标识")
+            suggestions.append(f"核实 {'、'.join(missing_grades)} 资质证书范围，或移除报告中对应级别标识")
+            checks.append(check)
+            continue
+
+        # ---- CMA/CNAS 参数级：标准名称与标准编号需一致 ----
+        grade_rows: List[Dict[str, Any]] = _rows_with_grades(item_rows, declared_grades)
+        std_level_rows: List[Dict[str, Any]] = [r for r in grade_rows if str(r.get("标准编号") or "").strip()]
+        if standards and std_level_rows:
+            mismatched: List[str] = []
+            for std in standards:
+                if not _match_standard(std_level_rows, std):
+                    mismatched.append(std.get("raw") or std.get("编号") or "")
+            if mismatched:
+                result_text: str = "标准不在资质范围" if declared_grades else "待确认"
+                check["结果"] = result_text
+                check["原因"] = f"报告检测依据 {'、'.join([m for m in mismatched if m])} 与资质记录登记标准不一致"
+                if declared_grades:
+                    issues.append(f"检测依据标准不在机构 {'、'.join(declared_grades)} 资质范围内（项目：{item}）")
+                    suggestions.append("核实该标准是否在资质证书附表内，或改用已取得资质的标准")
+                else:
+                    suggestions.append(f"报告未标注 CMA/CNAS 级别，标准差异建议人工复核（项目：{item}）")
+                checks.append(check)
+                continue
+
+        if not declared_grades:
+            check["原因"] = "检测项目/参数在资质范围内（报告正文未标注 CMA/CNAS 级别，按任一级别判定）"
+        checks.append(check)
+
+    # ---- 仅有检测参数、无检测项目时的兜底比对 ----
+    if not items and params:
+        for param in params:
+            if not _match_any(candidates, "检测参数", param):
+                checks.append({"领域名称": domain, "检测项目": "", "检测参数": param,
+                               "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
+                               "资质标准": "", "匹配方式": "none", "结果": "检测参数超范围",
+                               "原因": f"检测参数「{param}」未在机构资质范围(qualif_param)中检索到"})
+                issues.append(f"检测参数「{param}」超出机构认定资质范围")
+                suggestions.append(f"确认参数「{param}」是否具备资质")
+            else:
+                checks.append({"领域名称": domain, "检测项目": "", "检测参数": param,
+                               "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
+                               "资质标准": "", "匹配方式": "contains", "结果": "通过", "原因": "检测参数在资质范围内"})
+
+    passed: bool = len(issues) == 0
+    return QualificationAuditOutput(qualificationResult=build_result(
+        passed, issues, suggestions, checks=checks, status="passed" if passed else "failed",
+        skipped=False,
+        criteria={"领域名称": domain, "资质记录数": len(rows),
+                  "报告声明级别": declared_grades or ["未声明"],
+                  "检测项目数": len(items), "检测参数数": len(params),
+                  "检测依据数": len(standards)}))
 
 
-def _merge_items(a: List[Any], b: List[Any]) -> List[str]:
+def _detect_declared_grades(report_text: str) -> List[str]:
+    """从报告正文标识中识别报告声称的资质级别（CMA / CNAS）"""
+    text: str = report_text if isinstance(report_text, str) else ""
+    if not text.strip():
+        return []
+    grades: List[str] = []
+    if _CMA_PATTERN.search(text):
+        grades.append("CMA")
+    if _CNAS_PATTERN.search(text):
+        grades.append("CNAS")
+    return grades
+
+
+def _to_text_list(value: Any) -> List[str]:
+    """把 str / list 统一成去空字符串列表（支持逗号、顿号、分号分隔）"""
     out: List[str] = []
-    for x in list(a) + list(b):
-        sx = str(x).strip()
-        if sx and sx not in out:
-            out.append(sx)
+    for item in safe_list(value):
+        if item is None:
+            continue
+        text: str = str(item).strip()
+        if not text:
+            continue
+        parts: List[str] = re.split(r"[、,，;；\n]+", text)
+        for part in parts:
+            sub: str = part.strip()
+            if sub and sub not in out:
+                out.append(sub)
     return out
 
 
-def _build_allowed(scope: List[Any]) -> List[str]:
-    allowed: List[str] = []
-    for sp in scope:
-        if not isinstance(sp, dict):
-            continue
-        for k in ("检测项目", "项目名称", "项目", "参数", "检测能力"):
-            v = sp.get(k)
-            if isinstance(v, list):
-                for x in v:
-                    sx = norm(str(x))
-                    if sx:
-                        allowed.append(sx)
-            elif v:
-                sx = norm(str(v))
-                if sx and not _contains_norm(allowed, sx):
-                    allowed.append(sx)
-        # 若整个条目是一段描述
-        name = first_str(sp.get("名称"), sp.get("检测项目"))
-        if name and not _contains_norm(allowed, norm(name)):
-            allowed.append(norm(name))
-    return allowed
+def _collect_items(report_data: Dict[str, Any], entrust_data: Dict[str, Any]) -> List[str]:
+    """收集检测项目：报告 + 委托单"""
+    items: List[str] = []
+    cover: Any = report_data.get("coverData")
+    cover_dict: Dict[str, Any] = cover if isinstance(cover, dict) else {}
+    sources: List[Any] = [
+        report_data.get("archivesName"),
+        cover_dict.get("archivesName"),
+        report_data.get("testItems"),
+        entrust_data.get("archivesName"),
+        entrust_data.get("testItems"),
+        entrust_data.get("projectName"),
+    ]
+    for src in sources:
+        for text in _to_text_list(src):
+            if text not in items:
+                items.append(text)
+    return items
 
 
-def _contains_norm(lst: List[str], s: str) -> bool:
-    for x in lst:
-        if s in x or x in s:
+def _collect_params(report_data: Dict[str, Any], entrust_data: Dict[str, Any]) -> List[str]:
+    """收集检测参数：报告 + 委托单（LIMS 为主来源）"""
+    params: List[str] = []
+    sources: List[Any] = [
+        entrust_data.get("testParams"),
+        report_data.get("testParams"),
+        entrust_data.get("params"),
+        report_data.get("params"),
+        entrust_data.get("checkItems"),
+    ]
+    for src in sources:
+        for text in _to_text_list(src):
+            if text not in params:
+                params.append(text)
+    return params
+
+
+def _parse_standard(raw: str) -> Dict[str, str]:
+    """解析检测依据字符串，拆出标准编号与标准名称"""
+    text: str = str(raw).strip()
+    result: Dict[str, str] = {"raw": text, "编号": "", "名称": ""}
+    if not text:
+        return result
+    match: Optional[re.Match] = re.search(
+        r"[A-Za-z]{1,6}\s*/?\s*[A-Za-z]{0,4}\s*\d+(?:[.\-]\d+)*\s*[-—－]\s*\d{2,4}",
+        text,
+    )
+    if match:
+        result["编号"] = match.group(0).strip()
+        remain: str = (text[: match.start()] + " " + text[match.end():]).strip()
+        result["名称"] = re.sub(r"^[《（(：:\s、,，]+|[》）；;)\s]+$", "", remain)
+    else:
+        result["名称"] = text
+    return result
+
+
+def _collect_standards(report_data: Dict[str, Any], entrust_data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """收集检测依据标准（报告 + 委托单）"""
+    raws: List[str] = []
+    for src in (report_data.get("detectionStandards"), entrust_data.get("detectionStandards")):
+        for text in _to_text_list(src):
+            if text not in raws:
+                raws.append(text)
+    return [_parse_standard(raw) for raw in raws]
+
+
+def _contains(a: Any, b: Any) -> bool:
+    """归一化后双向包含判断"""
+    na: str = norm(a)
+    nb: str = norm(b)
+    if not na or not nb:
+        return False
+    return na == nb or na in nb or nb in na
+
+
+def _filter_by_domain(rows: List[Dict[str, Any]], domain: str) -> List[Dict[str, Any]]:
+    """按领域名称过滤资质记录；领域字段缺失或过滤后为空时回退为全部记录"""
+    if not domain:
+        return rows
+    with_domain: List[Dict[str, Any]] = [r for r in rows if str(r.get("领域名称") or "").strip()]
+    if not with_domain:
+        return rows
+    matched: List[Dict[str, Any]] = [r for r in with_domain if _contains(r.get("领域名称"), domain)]
+    return matched if matched else rows
+
+
+def _match_item(rows: List[Dict[str, Any]], item: str) -> List[Dict[str, Any]]:
+    """检测项目匹配：精确 → 双向包含 → 关键词全覆盖"""
+    target: str = norm(item)
+    if not target:
+        return []
+    exact: List[Dict[str, Any]] = [r for r in rows if norm(r.get("检测项目")) == target]
+    if exact:
+        return exact
+    partial: List[Dict[str, Any]] = [r for r in rows if _contains(r.get("检测项目"), item)]
+    if partial:
+        return partial
+    tokens: List[str] = [t for t in re.split(r"[\s、,，/（）()\-]+", str(item)) if len(t) >= 2]
+    if len(tokens) >= 2:
+        covered: List[Dict[str, Any]] = []
+        for row in rows:
+            row_text: str = norm(row.get("检测项目"))
+            if row_text and all(norm(t) in row_text for t in tokens):
+                covered.append(row)
+        if covered:
+            return covered
+    return []
+
+
+def _match_any(rows: List[Dict[str, Any]], field: str, value: str) -> bool:
+    """在指定字段上做包含匹配"""
+    for row in rows:
+        if _contains(row.get(field), value):
             return True
     return False
 
 
-def _build_allowed_params(scope: List[Any]) -> List[str]:
-    """收集资质能力附表中的检测参数范围"""
-    out: List[str] = []
-    for sp in scope:
-        if not isinstance(sp, dict):
-            continue
-        for k in ("检测参数", "参数", "参数范围"):
-            v = sp.get(k)
-            if isinstance(v, list):
-                for x in v:
-                    sx = norm(str(x))
-                    if sx:
-                        out.append(sx)
-            elif v:
-                sx = norm(str(v))
-                if sx and not _contains_norm(out, sx):
-                    out.append(sx)
-        # 附表中"参数"可能挂在"检测项目"下
-        item = sp.get("检测项目")
-        if isinstance(item, dict):
-            params = item.get("参数") or item.get("检测参数")
-            if isinstance(params, list):
-                for x in params:
-                    sx = norm(str(x))
-                    if sx:
-                        out.append(sx)
-    return out
+def _split_grades(value: Any) -> List[str]:
+    """拆解资质级别字段，返回 CMA / CNAS 列表"""
+    text: str = str(value or "").upper()
+    grades: List[str] = []
+    if "CMA" in text:
+        grades.append("CMA")
+    if "CNAS" in text:
+        grades.append("CNAS")
+    return grades
 
 
-def _in_scope(item: str, allowed: List[str]) -> bool:
-    if not allowed:
+def _collect_row_grades(rows: List[Dict[str, Any]]) -> List[str]:
+    """收集资质记录中出现的级别"""
+    grades: List[str] = []
+    for row in rows:
+        for grade in _split_grades(row.get("资质级别")):
+            if grade not in grades:
+                grades.append(grade)
+        for grade in _split_grades(row.get("限制范围")):
+            if grade not in grades:
+                grades.append(grade)
+    return grades
+
+
+def _rows_with_grades(rows: List[Dict[str, Any]], declared: List[str]) -> List[Dict[str, Any]]:
+    """筛选包含报告声明级别的资质记录；声明级别为空或记录未标注级别时回退全部记录"""
+    if not declared:
+        return rows
+    matched: List[Dict[str, Any]] = [r for r in rows if set(_split_grades(r.get("资质级别"))) & set(declared)]
+    if matched:
+        return matched
+    unlabeled: List[Dict[str, Any]] = [r for r in rows if not _split_grades(r.get("资质级别"))]
+    return unlabeled if unlabeled else rows
+
+
+def _strip_year(code: str) -> str:
+    """去标准编号中的年代号，便于跨版本比对"""
+    return _YEAR_PATTERN.sub("", code)
+
+
+def _std_no_equal(a: Any, b: Any) -> bool:
+    """标准编号比对：归一化后相等或前缀包含（兼容年代号差异）"""
+    na: str = norm(a)
+    nb: str = norm(b)
+    if not na or not nb:
+        return False
+    if na == nb:
         return True
-    return _contains_norm(allowed, item)
+    if na in nb or nb in na:
+        return True
+    sa: str = _strip_year(na)
+    sb: str = _strip_year(nb)
+    if sa and sb and (sa == sb or sa in sb or sb in sa):
+        return True
+    return False
+
+
+def _match_standard(rows: List[Dict[str, Any]], std: Dict[str, str]) -> bool:
+    """标准一致性：优先按编号比对，其次按名称比对"""
+    std_no: str = str(std.get("编号") or "").strip()
+    std_name: str = str(std.get("名称") or "").strip()
+    if std_no:
+        for row in rows:
+            if _std_no_equal(row.get("标准编号"), std_no):
+                return True
+    if std_name:
+        for row in rows:
+            if _contains(row.get("标准名称"), std_name):
+                return True
+    return False
+
+
+def _join_std(standards: List[Dict[str, str]]) -> str:
+    """拼接报告检测依据展示文本"""
+    parts: List[str] = []
+    for std in standards:
+        text: str = str(std.get("raw") or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    return "；".join(parts)
+
+
+def _join_std_from_rows(rows: List[Dict[str, Any]]) -> str:
+    """拼接资质记录中的标准展示文本"""
+    parts: List[str] = []
+    for row in rows:
+        no: str = str(row.get("标准编号") or "").strip()
+        name: str = str(row.get("标准名称") or "").strip()
+        text: str = " ".join([x for x in (no, name) if x]).strip()
+        if text and text not in parts:
+            parts.append(text)
+        if len(parts) >= 5:
+            break
+    return "；".join(parts)
