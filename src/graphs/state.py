@@ -157,6 +157,9 @@ class SourceDataExtractOutput(BaseModel):
 
 class ExtractInputsInput(BaseModel):
     """报告数据提取节点输入"""
+    lyName: str = Field(default="", description="领域名称")
+    hasCover: str = Field(default="", description="是否有封面页（是/否）")
+    testName: str = Field(default="", description="检测项目名称")
     reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
 
 
@@ -169,6 +172,9 @@ class ExtractInputsOutput(BaseModel):
 
 class OriginInputExtractInput(BaseModel):
     """原始记录数据提取节点输入"""
+    lyName: str = Field(default="", description="领域名称")
+    hasCover: str = Field(default="", description="是否有封面页（是/否）")
+    testName: str = Field(default="", description="检测项目名称")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
 
