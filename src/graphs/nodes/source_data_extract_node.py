@@ -10,7 +10,7 @@ def source_data_extract_node(
 ) -> SourceDataExtractOutput:
     """
     title: 源数据提取
-    desc: 统一入口透传节点，将报告数据提取与原始记录数据提取作为两条并列分支并行启动
+    desc: 统一入口透传节点，将报告数据提取与原始记录数据提取作为两条并列分支并行启动；入参声明仅用于画布展示业务字段，节点内部不做加工
     """
     return SourceDataExtractOutput(
         sourceDataExtractDone="done",

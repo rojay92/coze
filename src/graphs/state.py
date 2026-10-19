@@ -142,8 +142,12 @@ class InputValidateOutput(BaseModel):
 
 
 class SourceDataExtractInput(BaseModel):
-    """源数据提取节点输入：透传，不消费具体字段"""
-    pass
+    """源数据提取节点输入：作为统一入口，仅显示业务输入字段"""
+    lyName: str = Field(..., description="领域名称")
+    hasCover: str = Field(..., description="是否有封面：是/否")
+    testName: str = Field(default="", description="检测项目名称")
+    reportfiles: Optional[File] = Field(default=None, description="检测报告文件")
+    orginfiles: Optional[List[File]] = Field(default=None, description="原始记录文件列表")
 
 
 class SourceDataExtractOutput(BaseModel):
