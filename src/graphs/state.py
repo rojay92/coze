@@ -10,6 +10,11 @@ class GlobalState(BaseModel):
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
+    # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
+    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（工作流输入参数）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
+    inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
@@ -85,10 +90,10 @@ class GlobalState(BaseModel):
 
 class GraphInput(BaseModel):
     """工作流输入"""
-    reportfiles: File = Field(..., description="待审核的检测报告文件")
+    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（必填，缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
-    lyName: Optional[str] = Field(default=None, description="领域名称")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（必填，缺失由入参校验节点拦截并终止）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
 
 
@@ -113,13 +118,27 @@ class GraphOutput(BaseModel):
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
+    inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
 
 
 # ---------------- 节点独立出入参定义 ----------------
 
+class InputValidateInput(BaseModel):
+    """入参校验节点输入"""
+    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（必填）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（必填）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（必填）")
+
+
+class InputValidateOutput(BaseModel):
+    """入参校验节点输出"""
+    inputValid: bool = Field(..., description="校验是否通过：三项必填均非空为 True")
+    inputError: str = Field(default="", description="校验失败原因（缺失项说明），通过时为空")
+
+
 class ExtractInputsInput(BaseModel):
     """输入文本提取节点输入"""
-    reportfiles: File = Field(..., description="检测报告文件")
+    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
 

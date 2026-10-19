@@ -8,6 +8,7 @@ from graphs.state import (
     GraphInput,
     GraphOutput,
 )
+from graphs.nodes.input_validate_node import input_validate_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
@@ -44,10 +45,22 @@ from graphs.nodes.multi_collector_node import multi_collector_node
 from graphs.nodes.compliance_collector_node import compliance_collector_node
 from graphs.nodes.qualification_collector_node import qualification_collector_node
 
+
+def route_after_input_validate(state: GlobalState) -> str:
+    """
+    title: 入参校验结果分流
+    desc: 校验通过进入文本提取；校验失败直接结束工作流，不再执行后续审核节点。
+    """
+    if state.inputValid:
+        return "校验通过"
+    return "校验失败"
+
+
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
 # ---- 阶段一：输入文本提取 + 统一知识库存入 ----
+builder.add_node("input_validate", input_validate_node)  # 阶段零：必填项校验（缺失则终止）
 builder.add_node("extract_inputs", extract_inputs_node)
 
 # ---- 阶段二：编号抽取（统一报告编号 reportNo 的源头） ----
@@ -96,7 +109,15 @@ builder.add_node("summary", summary_audit_node)
 builder.add_node("report_webview", report_webview_node, metadata={"type": "task"})
 
 # ---- 边编排 ----
-builder.set_entry_point("extract_inputs")
+builder.set_entry_point("input_validate")
+builder.add_conditional_edges(
+    source="input_validate",
+    path=route_after_input_validate,
+    path_map={
+        "校验通过": "extract_inputs",
+        "校验失败": END,
+    },
+)
 
 # 文本提取+知识库存入 → 编号抽取（先抽出报告编号，作为 LIMS 查询条件与统一变量 reportNo）
 builder.add_edge("extract_inputs", "number_extract")
