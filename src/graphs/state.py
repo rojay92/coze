@@ -40,6 +40,7 @@ class GlobalState(BaseModel):
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
+    standardCodes: list = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点从 detectionStandards 映射产出），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
     recordTestData: dict = Field(default={}, description="从原始记录中专门抽取的实验数据（检测项目、设计等级、检测依据、逐行实测数据、判定结论）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
@@ -196,12 +197,13 @@ class LimsFetchInstrumentOutput(BaseModel):
 
 
 class LimsFetchStandardInput(BaseModel):
-    """LIMS 标准数据获取节点输入"""
-    reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联标准数据")
+    """标准数据获取(LIMS)节点输入"""
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD 格式，由原始记录侧抽取汇聚节点映射产出）")
+    standardCodes: List[str] = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点将 detectionStandards 映射产出）")
 
 
 class LimsFetchStandardOutput(BaseModel):
-    """LIMS 标准数据获取节点输出"""
+    """标准数据获取(LIMS)节点输出"""
     limsStandardData: dict = Field(default={}, description="从 LIMS 获取的标准数据（标准规范列表）")
 
 
@@ -551,7 +553,8 @@ class RecordExtractGroupInput(BaseModel):
 
 class RecordExtractGroupOutput(BaseModel):
     """原始记录侧抽取汇聚节点输出"""
-    checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)使用")
+    checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)/标准数据获取(LIMS)使用")
+    standardCodes: List[str] = Field(default=[], description="检测依据标准编号列表（由 originBaseData.detectionStandards 映射产出），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="原始记录审核所需结构化数据（汇聚后统一产出，供下游一致性/日期/仪器审核使用）")
 
 

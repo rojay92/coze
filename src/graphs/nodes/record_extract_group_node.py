@@ -11,6 +11,24 @@ from graphs.state import RecordExtractGroupInput, RecordExtractGroupOutput
 logger = logging.getLogger(__name__)
 
 
+def _map_standard_codes(raw_list: Any) -> List[str]:
+    """从 detectionStandards 列表中提取标准编号，去重去空。"""
+    if not isinstance(raw_list, list):
+        return []
+    codes: List[str] = []
+    seen: set = set()
+    for item in raw_list:
+        text = str(item).strip()
+        if not text:
+            continue
+        m = re.search(r"^([A-Z]{2,4}(?:/[A-Z])?\s*[\d.]+(?:-\d{4})?)", text)
+        code = m.group(1).strip() if m else text
+        if code and code not in seen:
+            seen.add(code)
+            codes.append(code)
+    return codes
+
+
 def _normalize_date(raw: Any) -> str:
     """将检测日期规范化为 YYYY-MM-DD；无法解析时原样返回。"""
     if raw is None:
@@ -34,7 +52,7 @@ def record_extract_group_node(
 ) -> RecordExtractGroupOutput:
     """
     title: 原始记录侧抽取汇聚
-    desc: 汇聚原始记录侧各细项抽取（基础数据/仪器清单/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
+    desc: 汇聚原始记录侧各细项抽取（基础数据/仪器清单/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用、映射 standardCodes 供标准数据获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
     integrations:
     """
     # 从原始记录基础数据中映射规范化检测日期，并统一转出 originRecordData 供下游使用
@@ -68,7 +86,11 @@ def record_extract_group_node(
         base_data = dict(base_data)
         base_data["equipment"] = merged_equipment
 
+    # 从原始记录基础数据中映射检测依据标准编号列表，供标准数据获取(LIMS)使用
+    std_codes = _map_standard_codes(base_data.get("detectionStandards"))
+
     return RecordExtractGroupOutput(
         checkDate=check_date,
+        standardCodes=std_codes,
         originRecordData=base_data,
     )

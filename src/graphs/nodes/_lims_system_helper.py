@@ -136,6 +136,15 @@ def _build_instrument_input(check_date: str, equipment_codes: List[str]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _build_standard_input(check_date: str, standard_codes: List[str]) -> str:
+    """构造标准获取的 LIMS input 参数：{checkDate, standardCodes}（不含 dataType）"""
+    payload: Dict[str, Any] = {
+        "checkDate": check_date,
+        "standardCodes": standard_codes,
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
     """按检测日期与仪器编号列表获取仪器列表（type=1，出参取 dev 字段内的 data 列表）"""
     input_data = _build_instrument_input(check_date, equipment_codes)
@@ -146,9 +155,9 @@ def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
     return instruments
 
 
-def fetch_standards(report_no: Optional[str] = None) -> List[Any]:
-    """获取标准规范列表（type=2，出参取 std 字段内的 data 列表）"""
-    input_data = _build_lims_input("standard", report_no)
+def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
+    """按检测日期与标准编号列表获取标准规范列表（type=2，出参取 std 字段内的 data 列表）"""
+    input_data = _build_standard_input(check_date, standard_codes)
     logger.info(f"LIMS 标准获取请求参数: {input_data}")
     data = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data)
     standards = _parse_lims_field_list(data, LIMS_FIELD_STANDARD)
