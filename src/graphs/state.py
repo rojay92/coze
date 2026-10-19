@@ -151,8 +151,8 @@ class ExtractInputsOutput(BaseModel):
 
 
 class LimsFetchInstrumentInput(BaseModel):
-    """LIMS 仪器数据获取节点输入"""
-    reportNo: str = Field(default="", description="报告编号（统一变量），LIMS 按报告编号查询关联仪器数据")
+    """仪器获取(LIMS)节点输入"""
+    originalRecordStructuredData: dict = Field(default={}, description="原始记录结构化数据（含 testDate 检测日期、equipment[].equipmentNo 仪器编号）")
 
 
 class LimsFetchInstrumentOutput(BaseModel):

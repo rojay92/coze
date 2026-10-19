@@ -117,9 +117,20 @@ def _build_lims_input(data_type: str, report_no: Optional[str] = None) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def fetch_instruments(report_no: Optional[str] = None) -> List[Any]:
-    """获取仪器列表"""
-    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, _build_lims_input("instrument", report_no))
+def _build_instrument_input(check_date: str, equipment_codes: List[str]) -> str:
+    """构造仪器获取的 LIMS input 参数：{checkDate, equipmentCodes}（不含 dataType）"""
+    payload: Dict[str, Any] = {
+        "checkDate": check_date,
+        "equipmentCodes": equipment_codes,
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
+    """按检测日期与仪器编号列表获取仪器列表"""
+    input_data = _build_instrument_input(check_date, equipment_codes)
+    logger.info(f"LIMS 仪器获取请求参数: {input_data}")
+    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data)
     return _parse_list_field(data, "instruments")
 
 

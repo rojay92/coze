@@ -41,7 +41,7 @@ def aux_structured_extract_node(
         ctx, config,
         up_params={
             "reportId": state.reportId,
-            "original_record_text": original_record_text,
+            "originTexts": original_record_text,
         },
     )
 
@@ -49,7 +49,7 @@ def aux_structured_extract_node(
         logger.warning(f"原始记录结构化抽取未返回有效JSON: {str(result)[:200]}")
         result = {}
 
-    record_data = result.get("original_record") or {}
+    record_data = result.get("originRecordData") or {}
     if not isinstance(record_data, dict):
         record_data = {}
 
