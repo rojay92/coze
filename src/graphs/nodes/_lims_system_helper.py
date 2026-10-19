@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 
 _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 
-# LIMS 工作流 dzm_lims_http_request_verify 的 type 映射（官方仅支持 1~4）：
-#   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核
+# LIMS 工作流 dzm_lims_http_request_verify 的 type 映射：
+#   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  10=委托单获取
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
 LIMS_TYPE_INSTRUMENT: str = "1"
 LIMS_TYPE_STANDARD: str = "2"

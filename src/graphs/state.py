@@ -536,6 +536,7 @@ class ReportExtractGroupOutput(BaseModel):
 class RecordExtractGroupInput(BaseModel):
     """原始记录侧抽取汇聚节点输入"""
     originBaseData: Optional[dict] = Field(default=None, description="原始记录基础结构化数据（由原始记录基础数据抽取节点产出）")
+    equipmentList: List[Dict[str, str]] = Field(default=[], description="原始记录仪器清单明细（由仪器清单抽取节点产出，在汇聚时合并到 originRecordData）")
 
 
 class RecordExtractGroupOutput(BaseModel):

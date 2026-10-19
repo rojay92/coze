@@ -25,7 +25,6 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     sd = state.reportData if isinstance(state.reportData, dict) else {}
     esd = state.entrustData if isinstance(state.entrustData, dict) else {}
 
-    # 当前流程不再对委托单做结构化抽取，esd 恒为空；无结构化数据时无法比对，直接跳过避免误报
     if not esd:
         return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="委托单结构化数据未抽取，已跳过委托单一致性审核"))
 

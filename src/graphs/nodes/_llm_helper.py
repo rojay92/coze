@@ -1,7 +1,7 @@
 """审核工作流 - LLM 调用与 JSON 解析公共辅助"""
 import json
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List
 from jinja2 import Template
 from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import SystemMessage, HumanMessage
@@ -24,6 +24,32 @@ def get_text_content(content: Any) -> str:
     return str(content)
 
 
+def _fix_bare_quotes(text: str) -> str:
+    """将 JSON 字符串值内部的裸双引号替换为单引号（降级修复），保留 JSON 结构"""
+    result: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == '\\' and j + 1 < n:
+                    j += 2
+                elif text[j] == '"':
+                    break
+                else:
+                    j += 1
+            if j < n:
+                content = text[i + 1:j]
+                content = content.replace('"', "'")
+                result.append('"' + content + '"')
+                i = j + 1
+                continue
+        result.append(text[i])
+        i += 1
+    return ''.join(result)
+
+
 def extract_json(text: str) -> Dict[str, Any]:
     """从 LLM 输出文本中提取 JSON 对象并解析"""
     text = text.strip()
@@ -41,13 +67,22 @@ def extract_json(text: str) -> Dict[str, Any]:
         start = text.find("{")
         end = text.rfind("}")
         if start != -1 and end != -1 and end > start:
+            sub = text[start:end + 1]
             try:
-                data = json.loads(text[start:end + 1])
+                data = json.loads(sub)
                 if isinstance(data, dict):
                     return data
                 return {"result": data}
             except json.JSONDecodeError:
-                return {"raw": text}
+                # 尝试修复字符串值中的裸引号后再解析
+                try:
+                    fixed = _fix_bare_quotes(sub)
+                    data = json.loads(fixed)
+                    if isinstance(data, dict):
+                        return data
+                    return {"result": data}
+                except json.JSONDecodeError:
+                    return {"raw": text}
         return {"raw": text}
 
 

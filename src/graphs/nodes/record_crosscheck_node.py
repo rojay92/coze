@@ -63,7 +63,7 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
 
     # 2) 检测标准一致性（报告 vs 原记录）
     report_basis = norm_items(sd.get("detectionStandards"))
-    record_basis = norm_items(osd.get("detectionStandards")) or norm_items(osd.get("detectionStandards"))
+    record_basis = norm_items(osd.get("detectionStandards")) or norm_items(osd.get("testStandard"))
     if report_basis and record_basis:
         missing = [b for b in report_basis if not any(b in r or r in b for r in record_basis)]
         if missing:

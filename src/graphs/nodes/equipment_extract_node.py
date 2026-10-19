@@ -151,11 +151,8 @@ def equipment_extract_node(
         else:
             logger.warning(f"仪器大模型兜底未返回有效JSON: {str(result)[:200]}")
 
-    # 3) 合并上游已抽取结果（补齐正则/兜底未覆盖的）
-    upstream = _existing_equipment(record_data)
-    if upstream:
-        merged_pairs.extend(upstream)
-
+    # 3) 最终去重（合并上游已抽取结果下沉到汇聚节点 record_extract_group，
+    #    避免本节点与 aux_structured_extract 并行时读取同一全局键的时序问题）
     final_items = _dedup([(it["name"], it["no"]) for it in merged_pairs])
     codes = [it["no"] for it in final_items if it["no"]]
     logger.info(f"原始记录仪器清单最终 {len(codes)} 台: {codes}")

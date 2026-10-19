@@ -1,6 +1,6 @@
 """审核节点：仪器设备审核（代码实现，基于 LIMS 检定有效期与检测日期比对）"""
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, List, Dict
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -143,6 +143,6 @@ def _find_instrument(ref_list: List[Any], name: str, no: str) -> Dict[str, Any]:
 
 def expiring(expire_dt, ref_dt):
     """判断参考日期是否晚于报废日期(超期)"""
-    if not isinstance(expire_dt, datetime) or not isinstance(ref_dt, datetime):
+    if not isinstance(expire_dt, (date, datetime)) or not isinstance(ref_dt, (date, datetime)):
         return False
     return ref_dt > expire_dt

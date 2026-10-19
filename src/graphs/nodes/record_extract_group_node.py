@@ -1,7 +1,7 @@
 """原始记录侧抽取汇聚节点：汇聚原始记录侧各细项抽取结果，映射 checkDate 供下游使用"""
 import logging
 import re
-from typing import Any
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -42,6 +42,31 @@ def record_extract_group_node(
     if not isinstance(base_data, dict):
         base_data = {}
     check_date = _normalize_date(base_data.get("testDate")) if base_data else ""
+
+    # 将仪器清单抽取节点的 equipmentList 合并到 originRecordData.equipment，去重
+    existing_eq = base_data.get("equipment")
+    merged_equipment: List[Dict[str, str]] = []
+    seen_codes: set = set()
+    if isinstance(existing_eq, list):
+        for it in existing_eq:
+            if isinstance(it, dict):
+                code = str(it.get("equipmentNo") or it.get("no") or "").strip()
+                name = str(it.get("equipmentName") or it.get("name") or "").strip()
+                if code:
+                    seen_codes.add(code)
+                merged_equipment.append({"equipmentName": name, "equipmentNo": code})
+    eq_list = state.equipmentList or []
+    if isinstance(eq_list, list):
+        for it in eq_list:
+            if isinstance(it, dict):
+                code = str(it.get("equipmentNo") or it.get("no") or "").strip()
+                name = str(it.get("equipmentName") or it.get("name") or "").strip()
+                if code and code not in seen_codes:
+                    seen_codes.add(code)
+                    merged_equipment.append({"equipmentName": name, "equipmentNo": code})
+    if merged_equipment:
+        base_data = dict(base_data)
+        base_data["equipment"] = merged_equipment
 
     return RecordExtractGroupOutput(
         recordExtractDone="done",
