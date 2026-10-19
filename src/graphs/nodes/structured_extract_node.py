@@ -252,9 +252,10 @@ def structured_extract_node(
     # 6) 报告日期别名
     structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
 
-    # 7) 报告业务ID / 关联键
+    # 7) 报告业务ID / 关联键（优先复用 number_extract 统一产出的 reportId，
+    #    保证并行的原始记录抽取分支与本节点使用同一关联键）
     report_no = _first_str(state.reportNo, structured_data.get("reportNo"))
-    report_id = _first_str(report_no)
+    report_id = _first_str(state.reportId, report_no)
     if not report_id:
         report_id = f"RP{abs(hash(report_text[:64]))}"
     structured_data["reportNo"] = report_no

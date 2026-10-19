@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo) → 报告结构化抽取及入库(基础信息+检测依据标准+封面，一次大模型调用，并写入report_records) → 原始记录抽取 → 委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
+流程：输入文件(报告/原始记录) → 统一文本提取+知识库存入 → 编号抽取(产出统一变量reportNo与关联键reportId) → 【并行】报告结构化抽取及入库 与 原始记录结构化抽取→仪器清单抽取 → 汇合于委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -12,6 +12,7 @@ from graphs.nodes.input_validate_node import input_validate_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
+from graphs.nodes.report_extract_pass_node import report_extract_pass_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.equipment_extract_node import equipment_extract_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
@@ -67,8 +68,9 @@ builder.add_node("extract_inputs", extract_inputs_node)
 # ---- 阶段二：编号抽取（统一报告编号 reportNo 的源头） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
 
-# ---- 阶段三：报告结构化抽取及入库 + 原始记录结构化抽取 ----
+# ---- 阶段三：报告结构化抽取及入库 与 原始记录结构化抽取 并行 ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总（并写入 report_records）
+builder.add_node("report_extract_pass", report_extract_pass_node)  # 报告分支透传节点（保证并行分支等长，与仪器清单抽取一起汇合到委托单获取）
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→结构化抽取
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
 
@@ -121,14 +123,18 @@ builder.add_conditional_edges(
     },
 )
 
-# 文本提取+知识库存入 → 编号抽取（先抽出报告编号，作为 LIMS 查询条件与统一变量 reportNo）
+# 文本提取+知识库存入 → 编号抽取（先抽出报告编号 reportNo 与关联键 reportId，供两条并行分支共用）
 builder.add_edge("extract_inputs", "number_extract")
-builder.add_edge("number_extract", "structured_extract")
 
-# 结构化汇总 → 原始记录抽取（依赖 report_id）→ 仪器清单抽取（正则优先+LLM兜底）→ 委托单获取(LIMS)
-builder.add_edge("structured_extract", "aux_structured_extract")
+# ---- 并行分支：报告结构化抽取及入库  ||  原始记录结构化抽取 → 仪器清单抽取 ----
+# 报告分支：结构化抽取（含入库）→ 透传节点（保证与另一条分支节点数一致）
+builder.add_edge("number_extract", "structured_extract")
+builder.add_edge("structured_extract", "report_extract_pass")
+# 原始记录分支：结构化抽取 → 仪器清单抽取（正则优先+LLM兜底，紧贴其下方串行）
+builder.add_edge("number_extract", "aux_structured_extract")
 builder.add_edge("aux_structured_extract", "equipment_extract")
-builder.add_edge("equipment_extract", "entrust_fetch")
+# 两条分支在委托单获取(LIMS)节点上方汇合
+builder.add_edge(["report_extract_pass", "equipment_extract"], "entrust_fetch")
 
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点
