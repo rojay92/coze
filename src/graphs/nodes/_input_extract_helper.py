@@ -11,6 +11,7 @@ import json
 import base64
 import hashlib
 import logging
+import uuid
 from typing import Any, Dict, List, Optional
 from PIL import Image
 import pypdf
@@ -31,8 +32,16 @@ def build_report_id(report_text: str) -> str:
     """按报告文本生成确定性关联键 reportId（跨进程稳定，同内容同 ID）
 
     仅作报告/原始记录两侧的关联键使用；正式业务主键仍以「报告编号 reportNo」为准。
+
+    空文本（OCR/文本层均失败）时必须生成随机 ID 兜底：
+    若对空串取 MD5 会得到固定值 RPd41d8cd98f00b204，
+    将导致所有解析失败的报告在 report_records 中互相覆盖。
     """
     raw = (report_text or "").strip()[:200]
+    if not raw:
+        random_suffix = uuid.uuid4().hex[:16]
+        logger.warning(f"报告文本为空，reportId 使用随机兜底: RP{random_suffix}")
+        return f"RP{random_suffix}"
     digest = hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
     return f"RP{digest}"
 
