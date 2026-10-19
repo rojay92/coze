@@ -71,11 +71,11 @@ builder.add_node("source_data_extract", source_data_extract_node)  # 源数据�
 builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（仅报告文件）
 builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（与报告数据提取并列）
 
-# ---- 阶段二：编号抽取（统一报告编号 reportNo 的源头） ----
-builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
-
-# ---- 阶段三：报告结构化抽取及入库 与 原始记录结构化抽取 并行 ----
+# ---- 阶段二：报告基础数据抽取（与编号抽取并行） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总（并写入 report_records）
+
+# ---- 阶段三：报告编号抽取（统一报告编号 reportNo 的源头） ----
+builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据抽取（与仪器清单/实验数据并列，位于最左）
 # 原始记录抽取并行三兄弟：基础数据 / 仪器清单 / 实验数据
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
