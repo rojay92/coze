@@ -254,7 +254,6 @@ class AuxStructuredExtractOutput(BaseModel):
 class EquipmentExtractInput(BaseModel):
     """原始记录仪器清单抽取节点输入"""
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（含表格/OCR 文本）")
-    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（与基础数据抽取节点并行，可能尚未产出）")
 
 
 class EquipmentExtractOutput(BaseModel):

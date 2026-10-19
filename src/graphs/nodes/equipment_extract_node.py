@@ -118,13 +118,12 @@ def equipment_extract_node(
 ) -> EquipmentExtractOutput:
     """
     title: 原始记录仪器清单抽取
-    desc: 从原始记录全文（含扫描件 OCR 文本）中稳定抽取仪器名称与编号。先用正则按"主要仪器设备名称及编号"锚点及"仪器编号"单元格抓取（零大模型开销），命中不足 3 台时再用大模型兜底识别非常规格式，最终与上游已抽取的 equipment 合并去重，保证仪器清单完整。
+    desc: 从原始记录全文（含扫描件 OCR 文本）中稳定抽取仪器名称与编号。先用正则按"主要仪器设备名称及编号"锚点及"仪器编号"单元格抓取（零大模型开销），命中不足 3 台时再用大模型兜底识别非常规格式；仪器清单合并去重由下游汇聚节点 record_extract_group 统一完成。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
     full_text = "\n\n".join([t for t in (state.originTexts or []) if t and t.strip()])
-    record_data: Dict[str, Any] = state.originBaseData if isinstance(state.originBaseData, dict) else {}
 
     # 1) 正则抽取（零 token 开销）
     regex_pairs = _dedup(_regex_extract(full_text))
