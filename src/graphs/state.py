@@ -127,26 +127,18 @@ class GraphOutput(BaseModel):
 
 # ---------------- 节点独立出入参定义 ----------------
 
-class InputValidateInput(BaseModel):
-    """入参校验节点输入"""
-    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（必填）")
-    lyName: Optional[str] = Field(default=None, description="领域名称（必填）")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（必填）")
-
-
-class InputValidateOutput(BaseModel):
-    """入参校验节点输出"""
-    inputValid: bool = Field(..., description="校验是否通过：三项必填均非空为 True")
-    inputError: str = Field(default="", description="校验失败原因（缺失项说明），通过时为空")
-
-
 class SourceDataExtractInput(BaseModel):
-    """源数据提取节点输入（透传，不消费字段）"""
+    """源数据提取节点输入：包含入参校验所需字段"""
+    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（用于入参校验）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（用于入参校验）")
 
 
 class SourceDataExtractOutput(BaseModel):
-    """源数据提取节点输出"""
+    """源数据提取节点输出：包含入参校验结果与完成标记"""
     sourceDataExtractDone: str = Field(default="done", description="源数据提取（入参校验通过后统一入口）完成标记")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
+    inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
 
 class ExtractInputsInput(BaseModel):
