@@ -1,7 +1,8 @@
 """原始记录结构化数据抽取节点：从原始记录文本中抽取审核所需结构化数据"""
 import json
 import logging
-from typing import Any, Dict
+import re
+from typing import Any, Dict, List
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -10,6 +11,47 @@ from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_date(raw: Any) -> str:
+    """将检测日期规范化为 YYYY-MM-DD；无法解析时原样返回。"""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    if not text:
+        return ""
+    m = re.search(r"(\d{4})\D{0,3}(\d{1,2})\D{0,3}(\d{1,2})", text)
+    if m:
+        y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y}-{mo:02d}-{d:02d}"
+    m2 = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", text)
+    if m2:
+        return f"{m2.group(1)}-{m2.group(2)}-{m2.group(3)}"
+    return text
+
+
+def _extract_equipment_codes(record_data: Dict[str, Any]) -> List[str]:
+    """从原始记录 equipment 列表提取非空仪器编号（equipmentNo，兼容 no）。"""
+    items = record_data.get("equipment")
+    codes: List[str] = []
+    if not isinstance(items, list):
+        return codes
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("equipmentNo")
+        if code is None:
+            code = item.get("no")
+        if isinstance(code, str):
+            code = code.strip()
+        elif code is not None:
+            code = str(code).strip()
+        else:
+            code = ""
+        if code:
+            codes.append(code)
+    return codes
 
 
 def aux_structured_extract_node(
@@ -35,6 +77,8 @@ def aux_structured_extract_node(
     if record_empty:
         return AuxStructuredExtractOutput(
             originRecordData={},
+            checkDate="",
+            equipmentCodes=[],
         )
 
     result = call_review_llm(
@@ -60,6 +104,11 @@ def aux_structured_extract_node(
     else:
         record_data = {}
 
+    check_date = _normalize_date(record_data.get("testDate")) if record_data else ""
+    equipment_codes = _extract_equipment_codes(record_data) if record_data else []
+
     return AuxStructuredExtractOutput(
         originRecordData=record_data,
+        checkDate=check_date,
+        equipmentCodes=equipment_codes,
     )

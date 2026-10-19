@@ -15,6 +15,8 @@ class GlobalState(BaseModel):
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
+    checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
+    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
@@ -152,7 +154,8 @@ class ExtractInputsOutput(BaseModel):
 
 class LimsFetchInstrumentInput(BaseModel):
     """仪器获取(LIMS)节点输入"""
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（含 testDate 检测日期、equipment[].equipmentNo 仪器编号）")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自原始记录 testDate")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表，来自原始记录 equipment[].equipmentNo")
 
 
 class LimsFetchInstrumentOutput(BaseModel):
@@ -213,6 +216,8 @@ class AuxStructuredExtractInput(BaseModel):
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录结构化数据抽取节点输出"""
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），供仪器获取(LIMS)使用")
+    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（equipment[].equipmentNo），供仪器获取(LIMS)使用")
 
 
 class CoverAuditInput(BaseModel):
