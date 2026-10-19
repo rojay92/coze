@@ -3,7 +3,7 @@ import requests
 import uuid
 import chardet
 from io import BytesIO
-from typing import Literal,Callable, Any, Optional,Union
+from typing import Literal,Callable, Any, Optional,Union,List
 from pydantic import BaseModel, Field, field_validator,PrivateAttr,ConfigDict
 from urllib.parse import urlparse
 from pptx import Presentation
@@ -243,35 +243,70 @@ class FileOps:
 
 def read_docx(cont_stream) -> str:
     """
-    使用docx2python按顺序读取内容
+    读取 docx 文本。
+    优先使用 python-docx 按文档顺序解析段落与表格：表格同一行的多个单元格用 " | " 连接，
+    保留"仪器名称 | 型号 | 仪器编号"这类行内列关联（避免逐单元格拆散，导致名称与编号无法对应）。
+    解析失败时回退 docx2python（其嵌套结构对表格支持不稳定）。
     """
+    if isinstance(cont_stream, (bytes, bytearray)):
+        cont_stream = BytesIO(cont_stream)
+
+    # 1) python-docx 主路径（结构化、可保持行/列关联）
+    try:
+        from docx import Document as _Document
+        from docx.table import Table as _Table
+        from docx.text.paragraph import Paragraph as _Paragraph
+
+        doc = _Document(cont_stream)
+        parts: List[str] = []
+        for child in doc.element.body.iterchildren():
+            tag = str(child.tag).split("}")[-1]
+            if tag == "p":
+                text = _Paragraph(child, doc).text.strip()
+                if text:
+                    parts.append(text)
+            elif tag == "tbl":
+                table = _Table(child, doc)
+                for row in table.rows:
+                    cells: List[str] = []
+                    for cell in row.cells:
+                        ctext = cell.text.strip()
+                        # 合并单元格会重复同一文本，做相邻去重
+                        if ctext and (not cells or cells[-1] != ctext):
+                            cells.append(ctext)
+                    if cells:
+                        parts.append(" | ".join(cells))
+        if parts:
+            return "\n\n".join(parts)
+    except Exception:
+        pass
+
+    # 2) 兜底 docx2python
+    try:
+        if hasattr(cont_stream, "seek"):
+            cont_stream.seek(0)
+    except Exception:
+        pass
     from docx2python import docx2python
     doc_result = docx2python(cont_stream)
 
-    # 获取文档结构
-    all_parts = []
-
-    # docx2python以嵌套列表形式返回内容
-    # 遍历文档主体
+    all_parts: List[str] = []
     for section in doc_result.body:
         if isinstance(section, list):
             for item in section:
                 if isinstance(item, list):
-                    # 可能是表格或多级内容
                     for sub_item in item:
                         if isinstance(sub_item, str) and sub_item.strip():
                             all_parts.append(sub_item.strip())
                         elif isinstance(sub_item, list):
-                            # 表格行
-                            row_text = "\n".join([str(cell).strip() for cell in sub_item if str(cell).strip()])
+                            cell_texts = [str(cell).strip() for cell in sub_item if str(cell).strip()]
+                            row_text = " | ".join(cell_texts)
                             if row_text:
                                 all_parts.append(row_text)
                 elif isinstance(item, str) and item.strip():
                     all_parts.append(item.strip())
 
-    # 关闭文档
     doc_result.close()
-
     return "\n\n".join(all_parts)
 
 def read_ppt(file_input: Union[str, bytes, BytesIO]) -> str:
