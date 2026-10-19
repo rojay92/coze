@@ -37,18 +37,18 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     detect_dt = parse_date(detect_date_str)
     key_date = detect_dt or today
 
-    # 报告/原记录中使用的仪器
+    # 报告/原记录中使用的仪器（兼容 name/no 与 equipmentName/equipmentNo 两种键；空项跳过）
     used_instruments: List[Dict[str, Any]] = []
     for src, label in ((sd.get("equipment"), "报告"), (osd.get("equipment"), "原记录")):
         items = src if isinstance(src, list) else []
         for it in items:
             if not isinstance(it, dict):
                 continue
-            used_instruments.append({
-                "name": first_str(it.get("name")),
-                "no": first_str(it.get("no")),
-                "source": label,
-            })
+            iname = first_str(it.get("name"), it.get("equipmentName"))
+            ino = first_str(it.get("no"), it.get("equipmentNo"))
+            if not iname and not ino:
+                continue  # 跳过空仪器项，避免误报「()未备案」
+            used_instruments.append({"name": iname, "no": ino, "source": label})
 
     if not used_instruments:
         issues.append("未能从报告/原始记录中解析出检测使用的仪器设备")
@@ -75,8 +75,8 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
             suggestions.append(f"补充 {iname}({ino}) 的检定备案及有效期信息")
             continue
 
-        expire_str = first_str(ref_i.get("检定有效期至"), ref_i.get("有效期至"))
-        status = first_str(ref_i.get("状态"))
+        expire_str = first_str(ref_i.get("measureValidityDate"), ref_i.get("检定有效期至"), ref_i.get("有效期至"))
+        status = first_str(ref_i.get("measureStatus"), ref_i.get("状态"))
         scope = str(ref_i.get("适用范围") or "")
         expire_dt = parse_date(expire_str)
         over = False
@@ -123,14 +123,20 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
 
 
 def _find_instrument(ref_list: List[Any], name: str, no: str) -> Dict[str, Any]:
-    """按编号(优先)或名称在参考仪器表中查找"""
+    """按编号(优先)或名称在参考仪器表中查找（兼容 LIMS 英文键 equipmentCode/equipmentName 与中文键 编号/名称）"""
     if no:
         for it in ref_list:
-            if isinstance(it, dict) and it.get("编号") and norm(it.get("编号")) == norm(no):
+            if not isinstance(it, dict):
+                continue
+            code = first_str(it.get("equipmentCode"), it.get("编号"))
+            if code and norm(code) == norm(no):
                 return it
     if name:
         for it in ref_list:
-            if isinstance(it, dict) and it.get("名称") and norm(it.get("名称")) == norm(name):
+            if not isinstance(it, dict):
+                continue
+            nm = first_str(it.get("equipmentName"), it.get("名称"))
+            if nm and norm(nm) == norm(name):
                 return it
     return {}
 

@@ -14,11 +14,12 @@ _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 #   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
 LIMS_TYPE_INSTRUMENT: str = "1"
-LIMS_TYPE_STANDARD: str = "7"
+LIMS_TYPE_STANDARD: str = "2"
 LIMS_TYPE_ENTRUST: str = "10"
 
 # LIMS 工作流出参字段（均为 JSON 字符串）：仪器数据在 dev、标准在 std、封面在 cover
 LIMS_FIELD_INSTRUMENT: str = "dev"
+LIMS_FIELD_STANDARD: str = "std"
 
 
 def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]:
@@ -73,26 +74,6 @@ def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]
     if not isinstance(data, dict):
         return None
     return data
-
-
-def _parse_list_field(data: Optional[Dict[str, Any]], key: str) -> List[Any]:
-    """从 LIMS 返回的 data 中解析列表字段，兼容字符串 JSON 与嵌套结构"""
-    if not data:
-        return []
-    raw = data.get(key)
-    if raw is None:
-        # 兼容 data 内嵌套一层 data 的情况
-        inner = data.get("data")
-        if isinstance(inner, dict):
-            raw = inner.get(key)
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except Exception:
-            return []
-    if isinstance(raw, list):
-        return raw
-    return []
 
 
 def _parse_dict_field(data: Optional[Dict[str, Any]], key: str) -> Dict[str, Any]:
@@ -166,9 +147,13 @@ def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
 
 
 def fetch_standards(report_no: Optional[str] = None) -> List[Any]:
-    """获取标准规范列表"""
-    data = _call_lims_workflow(LIMS_TYPE_STANDARD, _build_lims_input("standard", report_no))
-    return _parse_list_field(data, "standards")
+    """获取标准规范列表（type=2，出参取 std 字段内的 data 列表）"""
+    input_data = _build_lims_input("standard", report_no)
+    logger.info(f"LIMS 标准获取请求参数: {input_data}")
+    data = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data)
+    standards = _parse_lims_field_list(data, LIMS_FIELD_STANDARD)
+    logger.info(f"LIMS 标准获取返回 {len(standards)} 条")
+    return standards
 
 
 def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
