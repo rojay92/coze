@@ -15,6 +15,9 @@ from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.report_extract_pass_node import report_extract_pass_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.equipment_extract_node import equipment_extract_node
+from graphs.nodes.record_testdata_extract_node import record_testdata_extract_node
+from graphs.nodes.record_basic_extract_node import record_basic_extract_node
+from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
@@ -72,7 +75,11 @@ builder.add_node("number_extract", number_extract_node, metadata={"type": "agent
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总（并写入 report_records）
 builder.add_node("report_extract_pass", report_extract_pass_node)  # 报告分支透传节点（保证并行分支等长，与仪器清单抽取一起汇合到委托单获取）
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→结构化抽取
+# 原始记录抽取并行三兄弟：仪器清单 / 实验数据 / 基础数据
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
+builder.add_node("record_testdata_extract", record_testdata_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_testdata_extract_llm_cfg.json"})  # 原始记录→实验数据
+builder.add_node("record_basic_extract", record_basic_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_basic_extract_llm_cfg.json"})  # 原始记录→基础数据
+builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录三分支汇聚（透传，不做聚合）
 
 # ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据
@@ -132,9 +139,14 @@ builder.add_edge("number_extract", "structured_extract")
 builder.add_edge("structured_extract", "report_extract_pass")
 # 原始记录分支：结构化抽取 → 仪器清单抽取（正则优先+LLM兜底，紧贴其下方串行）
 builder.add_edge("number_extract", "aux_structured_extract")
+# 原始记录抽取后并行三分支：仪器清单、实验数据、基础数据
 builder.add_edge("aux_structured_extract", "equipment_extract")
+builder.add_edge("aux_structured_extract", "record_testdata_extract")
+builder.add_edge("aux_structured_extract", "record_basic_extract")
 # 两条分支在委托单获取(LIMS)节点上方汇合
-builder.add_edge(["report_extract_pass", "equipment_extract"], "entrust_fetch")
+builder.add_edge(["equipment_extract", "record_testdata_extract", "record_basic_extract"], "record_extract_group")
+# 各分支在委托单获取(LIMS)节点上方汇合
+builder.add_edge(["report_extract_pass", "record_extract_group"], "entrust_fetch")
 
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点

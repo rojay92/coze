@@ -39,6 +39,8 @@ class GlobalState(BaseModel):
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    recordTestData: dict = Field(default={}, description="从原始记录中专门抽取的实验数据（检测项目、设计等级、检测依据、逐行实测数据、判定结论）")
+    recordBasicData: dict = Field(default={}, description="从原始记录中专门抽取的基础数据（工程与参建单位、检测类别、工程部位、设计等级、检测依据等）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
     coverResult: dict = Field(default={}, description="封面内容审核结果")
@@ -514,6 +516,39 @@ class ReportExtractPassInput(BaseModel):
 class ReportExtractPassOutput(BaseModel):
     """报告结构化抽取分支透传节点输出"""
     reportExtractDone: str = Field(default="done", description="报告结构化抽取分支完成标记")
+
+
+class RecordExtractGroupInput(BaseModel):
+    """原始记录细项抽取汇聚节点输入（透传，不消费字段）"""
+
+
+class RecordExtractGroupOutput(BaseModel):
+    """原始记录细项抽取汇聚节点输出"""
+    recordExtractDone: str = Field(default="done", description="原始记录细项抽取（仪器清单/实验数据/基础数据）汇聚完成标记")
+
+
+class RecordTestDataExtractInput(BaseModel):
+    """原始记录实验数据抽取节点的输入"""
+    originTexts: List[str] = Field(default=[], description="原始记录抽取的文本列表（为空时走知识库兜底）")
+    originLibrary: List[str] = Field(default=[], description="原始记录知识库文档ID列表")
+    reportNo: str = Field(default="", description="检测报告编号")
+
+
+class RecordTestDataExtractOutput(BaseModel):
+    """原始记录实验数据抽取节点的输出"""
+    recordTestData: dict = Field(default={}, description="原始记录实验数据（检测项目、设计等级、检测依据、dataRows 逐行实测数据、判定结论）")
+
+
+class RecordBasicExtractInput(BaseModel):
+    """原始记录基础数据抽取节点的输入"""
+    originTexts: List[str] = Field(default=[], description="原始记录抽取的文本列表（为空时走知识库兜底）")
+    originLibrary: List[str] = Field(default=[], description="原始记录知识库文档ID列表")
+    reportNo: str = Field(default="", description="检测报告编号")
+
+
+class RecordBasicExtractOutput(BaseModel):
+    """原始记录基础数据抽取节点的输出"""
+    recordBasicData: dict = Field(default={}, description="原始记录基础数据（工程名称、参建单位、检测类别、工程部位、设计等级、检测依据、检测日期等）")
 
 
 class BasicCollectorOutput(BaseModel):
