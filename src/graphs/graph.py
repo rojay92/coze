@@ -94,11 +94,11 @@ builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata
 # 原始记录抽取并行三兄弟：基础数据 / 仪器清单 / 实验数据
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
 builder.add_node("record_testdata_extract", record_testdata_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_testdata_extract_llm_cfg.json"})  # 原始记录→实验数据
-builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录三分支汇聚（透传，不做聚合）
-builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧两分支汇聚（透传，不做聚合）
+builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧两分支汇聚（透传）——紧邻委托单获取上方，作为其主前置
+builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录三分支汇聚（透传）——与报告侧汇聚同层并列
 
 # ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
-builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据
+builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录细项汇聚）
 
 # ---- 阶段五：四类审核分组（12 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
