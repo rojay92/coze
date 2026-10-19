@@ -11,6 +11,7 @@
 | structured_extract | `nodes/structured_extract_node.py` | agent | 报告结构化数据抽取及入库（三合一）：按"已解析文本 > 知识库"获取报告原文，按提示词输入 `reportText`/`isCover` **一次大模型调用**完成①基础信息抽取②检测依据标准抽取（`detectionStandards`）③封面判断与字段抽取（`coverData` 内嵌 `isCover`）；将提示词英文输出字段归一化为英文驼峰字段（engName/testUnit/testDate/archivesName/equipment/testUsers/detectionStandards 等），汇总编号抽取节点产出的四类编号统一变量（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`），生成 reportId；**并将报告结构化数据写入 report_records 表**（失败时记录警告并继续，不阻断后续审核）；报告编号优先使用统一变量 `reportNo` | - | `config/structured_extract_llm_cfg.json` |
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 按"已解析文本 > 知识库"获取原始记录原文，抽取结构化数据（提示词输出键 `originRecordData`，节点读取后写入 `originRecordData`，并以 reportId 关联）；同时输出 `checkDate`（检测日期规范化为 YYYY-MM-DD）与 `equipmentCodes`（仪器编号列表）供仪器获取(LIMS)使用；原始记录文本为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
 | entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=10）：用统一变量 `reportNo` 调用 LIMS 接口获取委托单**结构化数据**，将 LIMS 中文 key 映射为英文驼峰（projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams），输出 `entrustData`，并由结构化数据拼装 `entrustTexts`（委托单文本，供完整性/一致性审核判断是否存在）；LIMS 未返回时优雅降级为空。位于 aux_structured_extract 之后、四类分组之前 | - | - |
+| equipment_extract | `nodes/equipment_extract_node.py` | agent | 原始记录仪器清单抽取：**正则优先（零 token）**，按"主要仪器设备名称及编号"锚点与"仪器编号"单元格抓取名称/编号对；正则命中不足 3 台时才启用大模型兜底（仅传入"仪器/设备"关键词附近片段，≤12000 字符）识别非常规格式；最终与上游 `originRecordData.equipment` 合并去重，输出 `equipmentCodes` 并回写 `originRecordData.equipment`（以本次合并结果为准） | - | `config/equipment_extract_llm_cfg.json` |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；使用统一变量 `reportNo` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面数据，与报告封面比对一致性；LIMS 不可用时标记 skipped | - | `config/cover_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核文档格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核错别字与语言逻辑 | - | `config/typo_logic_audit_llm_cfg.json` |
@@ -43,7 +44,7 @@
 
 ### 主图 DAG 结构（graph.py）
 extract_inputs(文本提取+知识库存入) → number_extract(编号抽取，产出统一变量reportNo) →
-structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 + **报告入库 report_records**) → aux_structured_extract(原始记录结构化抽取) → entrust_fetch(委托单获取, LIMS type=10 结构化) →
+structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 + **报告入库 report_records**) → aux_structured_extract(原始记录结构化抽取) → equipment_extract(仪器清单抽取：正则优先+LLM兜底) → entrust_fetch(委托单获取, LIMS type=10 结构化) →
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
 - basic_group → [cover_audit, format_audit, typo_logic_audit, keyinfo_audit]
@@ -55,7 +56,7 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - 编号抽取在 structured_extract 之前：number_extract 完成后直接进入 structured_extract（其内合并基础信息+标准+封面三合一抽取+报告入库）
-- 全局前置取数：structured_extract → aux_structured_extract → entrust_fetch 串行；`aux_structured_extract` 保持**全局前置**（因合规分组 `instrument_audit` 也依赖 `originRecordData`，未下放到多源分组）
+- 全局前置取数：structured_extract → aux_structured_extract → equipment_extract → entrust_fetch 串行；`aux_structured_extract` 保持**全局前置**（因合规分组 `instrument_audit` 也依赖 `originRecordData`，未下放到多源分组）
 - 四类审核分组为**透传节点**：4 个分组节点（basic_group/multi_group/compliance_group/qualification_group）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；12 个子维度审核节点全部在主图注册，画布上可见
 - 合规性审核分组内为**三条等长（各 2 节点）并行分支**：① coding_rule_fetch → coding_audit；② lims_fetch_instrument → instrument_audit；③ lims_fetch_standard → standard_audit；三者汇聚到 summary。**平台 DAG 校验器要求同一汇聚点的并行分支长度一致**，故三条分支必须等长
 - LIMS 仪器/标准数据分别由 `lims_fetch_instrument` / `lims_fetch_standard` 在对应审核前获取，输出**独立状态键** `limsInstrumentData` / `limsStandardData`（避免两个并行取数节点写同一状态键触发 LangGraph InvalidUpdateError）
@@ -85,7 +86,7 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 reportLibrary/entrustLibrary/originLibrary
-- number_extract / structured_extract（含原标准抽取与封面抽取职责，三合一）/ aux_structured_extract / cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- number_extract / structured_extract（含原标准抽取与封面抽取职责，三合一）/ aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - `lims_fetch_instrument` / `lims_fetch_standard` 分别调用资源库工作流 `dzm_lims_http_request_verify`（type=1 仪器 / type=2 标准）获取 LIMS 仪器/标准数据，输出独立状态键 `limsInstrumentData` / `limsStandardData`，分别供 instrument_audit / standard_audit 消费。仪器出参取 `dev` 字段、标准出参取 `std` 字段（均为 JSON 字符串）内的 `data` 列表
@@ -111,6 +112,9 @@ structured_extract(基础信息+检测依据标准+封面 三合一抽取汇总 
 - **[已修复] 仪器获取(LIMS)恒返回空（type 值与出参字段均错）**：实测 `dzm_lims_http_request_verify` 仅支持 type 1~4（1=仪器审核/2=标准判定/3=标准封面审核/4=编号一致性审核），非此范围直接结束返回空。原 `LIMS_TYPE_INSTRUMENT="6"` 导致工作流直接结束；且出参为 `cover/dev/std` 三字段（JSON 字符串），仪器数据在 `dev` 内 `{"code","data":[...],"msg"}`，原代码却读不存在的 `instruments` 键。已改：`LIMS_TYPE_INSTRUMENT="1"`；新增 `_parse_lims_field_list` 从 `dev` 反序列化并提取 `data` 列表。实测 `fetch_instruments` 返回 1 条真实仪器记录。**输入 `{checkDate, equipmentCodes}` 本身一直是合法 JSON，非格式问题**。遗留：`LIMS_TYPE_STANDARD="7"`/`LIMS_TYPE_ENTRUST="10"` 同样不在 1~4 范围，标准/委托单获取疑似也返回空，待确认正确 type。
 - **[已修复] 仪器审核误报"未备案"（LIMS 键与抽取键双不匹配）**：① `instrument_audit._find_instrument` 原按中文键 `编号/名称`、有效期读 `检定有效期至`、状态读 `状态`，但 LIMS 返回英文键 `equipmentCode/equipmentName/measureValidityDate/measureStatus` → 永远匹配不上，报告仪器被判"未在参考仪器设备列表中备案"；已改为优先读 LIMS 英文键（兼容中文键）。② 原始记录 `equipment` 由 aux 输出为 `equipmentName/equipmentNo`，而审核侧只读 `name/no` → 原始记录仪器恒为 `()`；已兼容两种键并跳过空仪器项。修复后 `rptDevAudit` 由"不通过"转为"通过"。
 - **[已修复] 标准获取 type 错误**：`LIMS_TYPE_STANDARD` 由 `"7"` 改为 `"2"`（标准判定），出参由无效的 `standards` 键改为从 `std` 字段内的 `data` 列表解析（实测 type=2 返回 `std` 内 `{"code":"00000","data":[...]}`）。`fetch_standards` 改用 `_parse_lims_field_list(data, "std")`，并清理死代码 `_parse_list_field`。
+- **[已修复] 原始记录提示词输出 schema 重复 key**：`config/aux_structured_extract_llm_cfg.json` 输出格式中 `"testStartDate"` 出现两次（"检测开始日期"/"检测结束日期"），后者被覆盖导致**检测结束日期恒抽取不到**；已将第二处改为 `"testEndDate"`（当前无下游消费，属数据完整性修复）。
+- **[已修复] date_logic 记录日期回退分支重复读同一字段**：`record_date = first_str(osd.get("recordDate")) or first_str(osd.get("recordDate"))` 两个分支完全相同，第二分支失效；已改为回退读报告侧 `sd.get("recordDate")`。
+- **[设计说明] 原始记录仪器抽取为何拆为 aux + equipment 两个节点（token 成本结论）**：`aux_structured_extract` 必调 LLM（输入含原始记录全文 L）；`equipment_extract` **正则优先，命中 ≥3 台时零 LLM 调用**，仅命中不足时以"仪器/设备"关键词片段（≤12000 字符）兜底。因此拆分在规范电子版场景下几乎不增加 token（不重复发送全文 L），仅在扫描件/OCR 噪声场景多一次兜底调用（约 +3k~10k tokens）；合并虽可省该次调用，但单次输出需同时承载十余个字段+仪器清单，在 `max_completion_tokens=3000` 下截断重试风险更高，故**保持拆分**。
 - **[待确认] 委托单获取 type 不受支持**：`entrust_fetch` 仍以 `type=10` 调用同一工作流，而该工作流仅支持 1~4，实测 type=10 返回空 → 委托单数据恒为空（表现为 `InvalidRpt:"委托单缺失"`）。委托单需改用支持它的工作流/类型，待提供后修复。
 - **[已修复] 原始记录表格中仪器未被识别（识别层拆散表格行 + 提示词过严）**：① `utils/file/file.py` 的 `read_docx` 原用 docx2python 且把同一行单元格用换行拆成多行，表格"仪器名称 / 型号 / 仪器编号"被打散，名称与编号无法对应；已改为 **python-docx 主路径**（按文档顺序解析段落与表格，表格同一行单元格用 ` | ` 连接、保留行内列关联，合并单元格相邻去重），docx2python 作为兜底。② `config/aux_structured_extract_llm_cfg.json` 仪器提示词原要求"编号必须紧跟名称之后"，表格列场景被丢弃；已扩展规则 b 支持"同一行不同列（`|` 分隔 / 表头含仪器编号列）"关联提取，并说明编号可含多段连字符（如 `IV`/`FJ` 纯字母段）。③ 验证：构造表格版原始记录（行"混凝土回弹仪 | HT-225 | ZDJC-IV-FJ0368"）跑全流程，LIMS 取数日志显示 `仪器编号: ['ZDJC-IV-FJ0368','ZDJC-YJ-F066']`、`LIMS 仪器获取返回 2 条`，表格仪器已被正确抽取。
 - **[已修复] 网页子维度状态显示不准**：`summary` 的 `sub_dimensions` 原为布尔（跳过/待确认显示为"通过"）；现改为三态字符串（通过/不通过/跳过/待确认，`_dim_status`），`report_webview` 按状态分别渲染并新增 sub-skip/sub-warn 样式。

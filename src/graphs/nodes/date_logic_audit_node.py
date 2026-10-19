@@ -24,7 +24,7 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
 
     report_date = first_str(sd.get("reportDate"))
     detect_date = first_str(osd.get("testDate")) or first_str(sd.get("testDate"))
-    record_date = first_str(osd.get("recordDate")) or first_str(osd.get("recordDate"))
+    record_date = first_str(osd.get("recordDate")) or first_str(sd.get("recordDate"))
     entrust_date = first_str(esd.get("entrustDate")) or first_str(esd.get("commission_date"))
 
     issues: list = []
