@@ -160,7 +160,7 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
 def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runtime: Runtime[Context]) -> ExtractInputsOutput:
     """
     title: 输入文本提取
-    desc: 按类型化的输入变量(报告文件 reportfiles / 委托单文件数组 entrustfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），分别产出报告全文(reportText)、委托单文本数组(entrustTexts)、原始记录文本数组(originTexts)，并统一存入知识库
+    desc: 按类型化的输入变量(报告文件 reportfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），分别产出报告全文(reportText)、原始记录文本数组(originTexts)，并统一存入知识库（委托单文本由 entrust_fetch 从 LIMS 获取后拼装）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -171,28 +171,16 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
     if state.reportfiles is not None:
         reportText = _extract_file_text(ctx, state.reportfiles)
 
-    # 委托单（数组，可空）：逐份提取，保留每份文本
-    entrustTexts: List[str] = []
-    if state.entrustfiles:
-        for ef in state.entrustfiles:
-            entrustTexts.append(_extract_file_text(ctx, ef))
-
     # 原始记录（数组，可空）：逐份提取，保留每份文本
     originTexts: List[str] = []
     if state.orginfiles:
         for rf in state.orginfiles:
             originTexts.append(_extract_file_text(ctx, rf))
 
-    # 统一存入知识库（报告/委托单/原始记录分别存入）
+    # 统一存入知识库（报告/原始记录分别存入）
     reportLibrary: List[str] = []
     if reportText.strip():
         reportLibrary = _store_knowledge_doc(ctx, reportText, "报告")
-
-    entrustLibrary: List[str] = []
-    for idx, et in enumerate(entrustTexts, start=1):
-        if et.strip():
-            entrustLibrary.extend(_store_knowledge_doc(ctx, et, f"委托单{idx}"))
-    entrustLibrary = list(dict.fromkeys(entrustLibrary))
 
     originLibrary: List[str] = []
     for idx, rt in enumerate(originTexts, start=1):
@@ -202,9 +190,7 @@ def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runti
 
     return ExtractInputsOutput(
         reportText=reportText,
-        entrustTexts=entrustTexts,
         originTexts=originTexts,
         reportLibrary=reportLibrary,
-        entrustLibrary=entrustLibrary,
         originLibrary=originLibrary,
     )

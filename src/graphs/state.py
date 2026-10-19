@@ -32,7 +32,6 @@ class GlobalState(BaseModel):
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustStructuredData: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
     originalRecordStructuredData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
-    entrustLibrary: list = Field(default=[], description="委托单存入知识库后返回的文档ID列表")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
     coverResult: dict = Field(default={}, description="封面内容审核结果")
@@ -87,7 +86,6 @@ class GlobalState(BaseModel):
 class GraphInput(BaseModel):
     """工作流输入"""
     reportfiles: File = Field(..., description="待审核的检测报告文件")
-    entrustfiles: List[File] = Field(default=[], description="委托单文件数组（可为空数组，未传表示无委托单）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
     lyName: Optional[str] = Field(default=None, description="领域名称")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
@@ -122,17 +120,14 @@ class GraphOutput(BaseModel):
 class ExtractInputsInput(BaseModel):
     """输入文本提取节点输入"""
     reportfiles: File = Field(..., description="检测报告文件")
-    entrustfiles: List[File] = Field(default=[], description="委托单文件数组（可空数组）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
 
 class ExtractInputsOutput(BaseModel):
     """输入文本提取节点输出"""
     reportText: str = Field(default="", description="报告全文文本")
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
-    entrustLibrary: list = Field(default=[], description="委托单存入知识库的文档ID列表")
     originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
 
 
