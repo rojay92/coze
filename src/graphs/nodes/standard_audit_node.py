@@ -21,7 +21,7 @@ def standard_audit_node(state: StandardAuditInput, config: RunnableConfig, runti
     _ = ctx
 
     ref = state.limsStandardData if isinstance(state.limsStandardData, dict) else {}
-    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
+    sd = state.reportData if isinstance(state.reportData, dict) else {}
     standards_ref = ref.get("standards") if isinstance(ref.get("standards"), list) else []
     scope_ref = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
 

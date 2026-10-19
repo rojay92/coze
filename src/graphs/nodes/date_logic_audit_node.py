@@ -18,9 +18,9 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     _ = config
     _ = ctx
 
-    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
-    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
-    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
+    sd = state.reportData if isinstance(state.reportData, dict) else {}
+    esd = state.entrustData if isinstance(state.entrustData, dict) else {}
+    osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
     report_date = first_str(sd.get("reportDate"))
     detect_date = first_str(osd.get("testDate")) or first_str(sd.get("testDate"))

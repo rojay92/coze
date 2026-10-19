@@ -66,7 +66,7 @@ def lims_fetch_instrument_node(
     _ = ctx
     _ = config
 
-    osd: Dict[str, Any] = state.originalRecordStructuredData or {}
+    osd: Dict[str, Any] = state.originRecordData or {}
     check_date: str = _normalize_date(osd.get("testDate"))
     equipment_codes: List[str] = _extract_equipment_codes(osd)
 

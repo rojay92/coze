@@ -34,9 +34,9 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     _ = config
     _ = ctx
 
-    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
-    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
-    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
+    sd = state.reportData if isinstance(state.reportData, dict) else {}
+    esd = state.entrustData if isinstance(state.entrustData, dict) else {}
+    osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
     # 未携带原始记录时直接跳过（交由文件完整性审核反馈缺失）
     osd_empty = not osd or len(osd) == 0

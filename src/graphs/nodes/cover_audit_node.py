@@ -144,6 +144,6 @@ def cover_audit_node(state: CoverAuditInput, config: RunnableConfig, runtime: Ru
     result = call_review_llm(ctx, config, {
         "reportText": report_text,
         "lims_cover": lims_cover,
-        "structured_data": state.structuredData,
+        "structured_data": state.reportData,
     })
     return CoverAuditOutput(coverResult=result)

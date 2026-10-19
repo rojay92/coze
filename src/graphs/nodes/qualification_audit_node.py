@@ -20,8 +20,8 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     _ = ctx
 
     ref = state.limsSystemData if isinstance(state.limsSystemData, dict) else {}
-    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
-    esd = state.entrustStructuredData if isinstance(state.entrustStructuredData, dict) else {}
+    sd = state.reportData if isinstance(state.reportData, dict) else {}
+    esd = state.entrustData if isinstance(state.entrustData, dict) else {}
 
     scope = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
     if not scope:

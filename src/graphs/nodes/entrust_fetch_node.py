@@ -105,4 +105,4 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
 
     structured: Dict[str, Any] = _to_english_keys(raw)
     entrust_texts: List[str] = _render_entrust_text(structured)
-    return EntrustFetchOutput(entrustStructuredData=structured, entrustTexts=entrust_texts)
+    return EntrustFetchOutput(entrustData=structured, entrustTexts=entrust_texts)

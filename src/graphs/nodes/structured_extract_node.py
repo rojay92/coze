@@ -288,6 +288,6 @@ def structured_extract_node(
     return StructuredExtractOutput(
         reportId=report_id,
         reportNo=report_no,
-        structuredData=structured_data,
+        reportData=structured_data,
         dbStoreResult=db_store_result,
     )

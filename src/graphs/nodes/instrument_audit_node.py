@@ -21,8 +21,8 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     _ = ctx
 
     ref = state.limsInstrumentData if isinstance(state.limsInstrumentData, dict) else {}
-    sd = state.structuredData if isinstance(state.structuredData, dict) else {}
-    osd = state.originalRecordStructuredData if isinstance(state.originalRecordStructuredData, dict) else {}
+    sd = state.reportData if isinstance(state.reportData, dict) else {}
+    osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
     instruments_ref = ref.get("equipment") if isinstance(ref.get("equipment"), list) else []
 
