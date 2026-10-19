@@ -1,8 +1,12 @@
 """输入文本提取节点：按类型化输入(报告/委托单/原始记录数组)对每份文件做健壮文本提取，并统一存入知识库"""
 import os
+import io
 import json
+import base64
 import logging
 from typing import Any, Dict, List, Optional
+from PIL import Image
+import pypdf
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -120,6 +124,78 @@ def _ocr_images(ctx: Context, image_urls: List[str]) -> str:
     return "\n".join(parts).strip()
 
 
+def _extract_scanned_pdf_text(ctx: Context, file_obj: File) -> str:
+    """扫描版 PDF 本地拆页 + 逐页 OCR。
+
+    用 pypdf 提取每页内嵌的页面大图（过滤页眉/logo 等小图），压缩到约 1000px 宽后逐页多模态 OCR，
+    解决 FetchClient 对多页扫描件只返回部分内容、导致后续页面（如其余仪器数据）丢失的问题。
+    非扫描件（有文字层）或无可用页面大图时返回空串，交由上层兜底逻辑处理。
+    """
+    try:
+        content, ext = FileOps._get_bytes_stream(file_obj)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"扫描PDF本地拆页: 读取文件字节失败: {e}")
+        return ""
+    if not content or ext != ".pdf":
+        return ""
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(content))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"扫描PDF本地拆页: pypdf 解析失败: {e}")
+        return ""
+
+    total_pages = len(reader.pages)
+    min_area = 200000   # 过滤页眉/页脚/logo 等小图（页面大图通常为百万级像素）
+    max_width = 1000    # 压缩目标宽度：兼顾 OCR 清晰度与图片 token 开销
+
+    page_uris: List[str] = []
+    for page in reader.pages:
+        best_img: Optional[Any] = None
+        best_area = 0
+        try:
+            images = list(page.images)
+        except Exception:  # noqa: BLE001
+            images = []
+        for im in images:
+            try:
+                pil = Image.open(io.BytesIO(im.data))
+                pil.load()
+            except Exception:  # noqa: BLE001
+                continue
+            area = pil.size[0] * pil.size[1]
+            if area > best_area:
+                best_area = area
+                best_img = pil
+        if best_img is None or best_area < min_area:
+            continue
+        w, h = best_img.size
+        if w > max_width:
+            nh = int(h * max_width / w)
+            resized = best_img.convert("RGB").resize((max_width, nh), Image.Resampling.LANCZOS)
+        else:
+            resized = best_img.convert("RGB")
+        buf = io.BytesIO()
+        resized.save(buf, format="JPEG", quality=80)
+        b64 = base64.b64encode(buf.getvalue()).decode()
+        page_uris.append(f"data:image/jpeg;base64,{b64}")
+
+    if not page_uris:
+        logger.info(f"扫描PDF本地拆页: 共{total_pages}页，未提取到可用页面大图")
+        return ""
+
+    logger.info(f"扫描PDF本地拆页: 共{total_pages}页，提取到{len(page_uris)}页大图，开始逐页OCR")
+    parts: List[str] = []
+    for idx, uri in enumerate(page_uris, start=1):
+        t = _ocr_image(ctx, uri)
+        if t:
+            parts.append(f"【第{idx}页】\n{t}")
+            logger.info(f"扫描PDF逐页OCR 第{idx}/{len(page_uris)}页 完成，提取{len(t)}字符")
+        else:
+            logger.warning(f"扫描PDF逐页OCR 第{idx}/{len(page_uris)}页 未提取到文本")
+    logger.info(f"扫描PDF逐页OCR完成: 成功{len(parts)}/{len(page_uris)}页")
+    return "\n\n".join(parts).strip()
+
+
 def _store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
     """将单份文本存入知识库（向量化存储），返回文档ID列表；空文本跳过"""
     doc_ids: List[str] = []
@@ -147,6 +223,8 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
     text = _extract_text(file_obj)
     if text:
         return text
+    category = "default"
+    _ext = ""
     try:
         category, _ext = infer_file_category(file_obj.url)
     except Exception:  # noqa: BLE001
@@ -155,6 +233,12 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
         logger.info("文件无文字层且为图片，启用多模态OCR提取全文")
         return _ocr_image(ctx, file_obj.url)
     if category in ("document", "default") and file_obj.url:
+        # 1) 扫描版 PDF：本地拆页 + 逐页 OCR（FetchClient 不支持多页扫描件逐页返回，会丢页）
+        if _ext == ".pdf" or ".pdf" in (file_obj.url or "").lower():
+            local_text = _extract_scanned_pdf_text(ctx, file_obj)
+            if local_text:
+                return local_text
+        # 2) 兜底：URL 内容解析 + 多模态识别
         logger.info(f"文件无文字层且为{category}类型，启用URL内容解析及多模态识别提取全文")
         fetched = _fetch_doc(ctx, file_obj.url)
         text = fetched.get("text", "")
