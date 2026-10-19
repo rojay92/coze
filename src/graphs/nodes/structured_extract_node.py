@@ -1,4 +1,4 @@
-"""报告结构化数据抽取及入库节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表。"""
+"""报告基础数据抽取节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表。"""
 import logging
 from typing import Any, Dict, List
 
@@ -174,7 +174,7 @@ def structured_extract_node(
     state: StructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> StructuredExtractOutput:
     """
-    title: 报告结构化数据抽取及入库
+    title: 报告基础数据抽取
     desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息、检测依据标准与封面数据（依据提示词的输入 reportText / isCover 与输出字段），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID，并将报告结构化数据写入 report_records 表（失败时记录警告并继续，不阻断后续审核）。
     integrations: 大语言模型, 数据库
     """

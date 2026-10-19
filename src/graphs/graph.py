@@ -64,7 +64,7 @@ def route_after_input_validate(state: GlobalState) -> str:
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：输入文本提取 + 统一知识库存入 ----
+# ---- 阶段一：报告数据提取 + 统一知识库存入 ----
 builder.add_node("input_validate", input_validate_node)  # 阶段零：必填项校验（缺失则终止）
 builder.add_node("extract_inputs", extract_inputs_node)
 

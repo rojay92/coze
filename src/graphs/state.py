@@ -142,13 +142,13 @@ class InputValidateOutput(BaseModel):
 
 
 class ExtractInputsInput(BaseModel):
-    """输入文本提取节点输入"""
+    """报告数据提取节点输入"""
     reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
 
 class ExtractInputsOutput(BaseModel):
-    """输入文本提取节点输出"""
+    """报告数据提取节点输出"""
     reportText: str = Field(default="", description="报告全文文本")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
@@ -204,7 +204,7 @@ class StructuredExtractInput(BaseModel):
 
 
 class StructuredExtractOutput(BaseModel):
-    """报告结构化数据抽取及入库节点输出"""
+    """报告基础数据抽取节点输出"""
     reportId: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
     reportNo: str = Field(default="", description="报告编号（统一变量，透传编号抽取节点的报告编号）")
     reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据")

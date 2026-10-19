@@ -1,4 +1,4 @@
-"""输入文本提取节点：按类型化输入(报告/委托单/原始记录数组)对每份文件做健壮文本提取，并统一存入知识库"""
+"""报告数据提取节点：按类型化输入(报告/委托单/原始记录数组)对每份文件做健壮文本提取，并统一存入知识库"""
 import os
 import io
 import json
@@ -252,7 +252,7 @@ def _extract_file_text(ctx: Context, file_obj: File) -> str:
 
 def extract_inputs_node(state: ExtractInputsInput, config: RunnableConfig, runtime: Runtime[Context]) -> ExtractInputsOutput:
     """
-    title: 输入文本提取
+    title: 报告数据提取
     desc: 按类型化的输入变量(报告文件 reportfiles / 原始记录文件数组 orginfiles)对各份文件进行健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），分别产出报告全文(reportText)、原始记录文本数组(originTexts)，并统一存入知识库（委托单文本由 entrust_fetch 从 LIMS 获取后拼装）
     integrations: 大语言模型
     """
