@@ -39,7 +39,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
 
     # 报告/原记录中使用的仪器（兼容 name/no 与 equipmentName/equipmentNo 两种键；空项跳过）
     used_instruments: List[Dict[str, Any]] = []
-    for src, label in ((sd.get("equipment"), "报告"), (osd.get("equipment"), "原记录")):
+    for src, label in ((sd.get("equipment"), "报告"), (osd.get("equipment"), "原记录"), (state.equipmentList, "原记录仪器清单")):
         items = src if isinstance(src, list) else []
         for it in items:
             if not isinstance(it, dict):

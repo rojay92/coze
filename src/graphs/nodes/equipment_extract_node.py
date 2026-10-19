@@ -160,11 +160,10 @@ def equipment_extract_node(
     codes = [it["no"] for it in final_items if it["no"]]
     logger.info(f"原始记录仪器清单最终 {len(codes)} 台: {codes}")
 
-    # 4) 回写 originRecordData（equipment 以本次合并结果为准，其余字段保留上游结果）
-    merged_record: Dict[str, Any] = dict(record_data)
-    if final_items:
-        merged_record["equipment"] = [
-            {"equipmentName": it["name"], "equipmentNo": it["no"]} for it in final_items
-        ]
+    # 4) 输出仪器清单明细（不再回写 originRecordData：本节点与「原始记录基础数据抽取」并行，
+    #    同一 superstep 写同一个全局键会触发 InvalidUpdateError，合并比对下沉到仪器适配审核节点）
+    equipment_list = [
+        {"equipmentName": it["name"], "equipmentNo": it["no"]} for it in final_items
+    ]
 
-    return EquipmentExtractOutput(equipmentCodes=codes, originRecordData=merged_record)
+    return EquipmentExtractOutput(equipmentCodes=codes, equipmentList=equipment_list)

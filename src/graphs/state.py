@@ -17,6 +17,7 @@ class GlobalState(BaseModel):
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
+    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
@@ -216,17 +217,16 @@ class StructuredExtractOutput(BaseModel):
 
 
 class AuxStructuredExtractInput(BaseModel):
-    """原始记录结构化数据抽取节点输入"""
+    """原始记录基础数据抽取节点输入"""
     reportId: str = Field(default="", description="报告业务ID（关联键，由编号抽取节点产出，并行分支共用）")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，优先复用已解析内容；为空表示未上传")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class AuxStructuredExtractOutput(BaseModel):
-    """原始记录结构化数据抽取节点输出"""
-    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    """原始记录基础数据抽取节点输出"""
+    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（基础信息/检测标准/仪器等合并视图）")
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），供仪器获取(LIMS)使用")
-    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（equipment[].equipmentNo），供仪器获取(LIMS)使用")
 
 
 class EquipmentExtractInput(BaseModel):
@@ -238,7 +238,7 @@ class EquipmentExtractInput(BaseModel):
 class EquipmentExtractOutput(BaseModel):
     """原始记录仪器清单抽取节点输出"""
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（正则优先、LLM 兜底抽取）")
-    originRecordData: dict = Field(default={}, description="合并仪器清单后的原始记录结构化数据（equipment 以本次抽取结果为准）")
+    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo 归一），供仪器适配审核合并比对")
 
 
 class CoverAuditInput(BaseModel):
@@ -347,6 +347,7 @@ class InstrumentAuditInput(BaseModel):
     limsInstrumentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器数据(仪器设备及检定有效期)")
     reportData: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
+    equipmentList: List[dict] = Field(default=[], description="仪器清单抽取节点产出的仪器明细（与原始记录基础数据抽取并行产出，二者合并比对）")
 
 
 class InstrumentAuditOutput(BaseModel):

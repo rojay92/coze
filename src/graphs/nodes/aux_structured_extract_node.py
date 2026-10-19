@@ -1,4 +1,4 @@
-"""原始记录结构化数据抽取节点：从原始记录文本中抽取审核所需结构化数据"""
+"""原始记录基础数据抽取节点：从原始记录文本中抽取审核所需结构化数据"""
 import json
 import logging
 import re
@@ -31,34 +31,11 @@ def _normalize_date(raw: Any) -> str:
     return text
 
 
-def _extract_equipment_codes(record_data: Dict[str, Any]) -> List[str]:
-    """从原始记录 equipment 列表提取非空仪器编号（equipmentNo，兼容 no）。"""
-    items = record_data.get("equipment")
-    codes: List[str] = []
-    if not isinstance(items, list):
-        return codes
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        code = item.get("equipmentNo")
-        if code is None:
-            code = item.get("no")
-        if isinstance(code, str):
-            code = code.strip()
-        elif code is not None:
-            code = str(code).strip()
-        else:
-            code = ""
-        if code:
-            codes.append(code)
-    return codes
-
-
 def aux_structured_extract_node(
     state: AuxStructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> AuxStructuredExtractOutput:
     """
-    title: 原始记录结构化数据抽取
+    title: 原始记录基础数据抽取
     desc: 按"已解析文本 > 知识库"的顺序获取原始记录内容，调用大模型抽取需要审核的结构化数据，与报告通过 report_id 关联。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
@@ -105,10 +82,8 @@ def aux_structured_extract_node(
         record_data = {}
 
     check_date = _normalize_date(record_data.get("testDate")) if record_data else ""
-    equipment_codes = _extract_equipment_codes(record_data) if record_data else []
 
     return AuxStructuredExtractOutput(
         originRecordData=record_data,
         checkDate=check_date,
-        equipmentCodes=equipment_codes,
     )
