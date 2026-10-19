@@ -167,8 +167,7 @@ builder.add_edge(["aux_structured_extract", "equipment_extract", "record_testdat
 # 报告侧两分支（编号抽取/基础数据抽取）先经透传节点收拢为一条分支
 builder.add_edge(["number_extract", "structured_extract"], "report_extract_group")
 # 两侧在委托单获取(LIMS)节点上方汇合
-builder.add_edge("report_extract_group", "entrust_fetch")
-builder.add_edge("record_extract_group", "entrust_fetch")
+builder.add_edge(["report_extract_group", "record_extract_group"], "entrust_fetch")
 
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点
