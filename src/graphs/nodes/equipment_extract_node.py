@@ -124,7 +124,7 @@ def equipment_extract_node(
     ctx = runtime.context
 
     full_text = "\n\n".join([t for t in (state.originTexts or []) if t and t.strip()])
-    record_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    record_data: Dict[str, Any] = state.originBaseData if isinstance(state.originBaseData, dict) else {}
 
     # 1) 正则抽取（零 token 开销）
     regex_pairs = _dedup(_regex_extract(full_text))

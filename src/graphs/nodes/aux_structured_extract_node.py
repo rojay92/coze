@@ -34,7 +34,7 @@ def aux_structured_extract_node(
     record_empty = not original_record_text or not original_record_text.strip()
     if record_empty:
         return AuxStructuredExtractOutput(
-            originRecordData={},
+            originBaseData={},
         )
 
     result = call_review_llm(
@@ -61,5 +61,5 @@ def aux_structured_extract_node(
         record_data = {}
 
     return AuxStructuredExtractOutput(
-        originRecordData=record_data,
+        originBaseData=record_data,
     )

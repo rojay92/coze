@@ -34,14 +34,17 @@ def record_extract_group_node(
 ) -> RecordExtractGroupOutput:
     """
     title: 原始记录侧抽取汇聚
-    desc: 汇聚原始记录侧各细项抽取（基础数据/仪器清单/实验数据）分支完成标记；负责从原始记录结构化数据中映射 checkDate 供仪器获取(LIMS)使用。
+    desc: 汇聚原始记录侧各细项抽取（基础数据/仪器清单/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
     integrations:
     """
-    # 从原始记录基础数据中映射规范化检测日期
-    record_data = state.originRecordData or {}
-    check_date = _normalize_date(record_data.get("testDate")) if record_data else ""
+    # 从原始记录基础数据中映射规范化检测日期，并统一转出 originRecordData 供下游使用
+    base_data = state.originBaseData or {}
+    if not isinstance(base_data, dict):
+        base_data = {}
+    check_date = _normalize_date(base_data.get("testDate")) if base_data else ""
 
     return RecordExtractGroupOutput(
         recordExtractDone="done",
         checkDate=check_date,
+        originRecordData=base_data,
     )

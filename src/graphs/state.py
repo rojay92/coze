@@ -39,7 +39,8 @@ class GlobalState(BaseModel):
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
-    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据")
+    originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
+    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
     recordTestData: dict = Field(default={}, description="从原始记录中专门抽取的实验数据（检测项目、设计等级、检测依据、逐行实测数据、判定结论）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
@@ -235,13 +236,13 @@ class AuxStructuredExtractInput(BaseModel):
 
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录基础数据抽取节点输出"""
-    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（基础信息/检测标准/仪器等合并视图）")
+    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图），由汇聚节点统一转出 originRecordData")
 
 
 class EquipmentExtractInput(BaseModel):
     """原始记录仪器清单抽取节点输入"""
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（含表格/OCR 文本）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（来自上游抽取节点，可能因输出截断而不完整）")
+    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（与基础数据抽取节点并行，可能尚未产出）")
 
 
 class EquipmentExtractOutput(BaseModel):
@@ -534,7 +535,7 @@ class ReportExtractGroupOutput(BaseModel):
 
 class RecordExtractGroupInput(BaseModel):
     """原始记录侧抽取汇聚节点输入"""
-    originRecordData: Optional[dict] = Field(default=None, description="从原始记录中抽取的审核所需结构化数据（由 aux_structured_extract 产出）")
+    originBaseData: Optional[dict] = Field(default=None, description="原始记录基础结构化数据（由原始记录基础数据抽取节点产出）")
 
 
 class RecordExtractGroupOutput(BaseModel):
@@ -542,6 +543,7 @@ class RecordExtractGroupOutput(BaseModel):
     recordExtractDone: str = Field(default="done", description="原始记录侧抽取（基础数据/仪器清单/实验数据）汇聚完成标记")
     reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
     checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)使用")
+    originRecordData: dict = Field(default={}, description="原始记录审核所需结构化数据（汇聚后统一产出，供下游一致性/日期/仪器审核使用）")
 
 
 class RecordTestDataExtractInput(BaseModel):
