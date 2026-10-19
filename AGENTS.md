@@ -13,9 +13,8 @@
 | origin_input_extract | `nodes/origin_input_extract_node.py` | task | **原始记录数据提取**：仅处理原始记录文件数组（orginfiles），逐份健壮全文提取并存入知识库，产出 `originTexts`/`originLibrary`；与 `extract_inputs` 从 `source_data_extract` 并行分出 | - | - |
 | report_extract_group | `nodes/report_extract_group_node.py` | task | 报告侧（编号抽取/基础数据抽取）透传汇聚节点：不聚合不加工，仅写 `reportExtractGroupDone="done"`，把同一父节点的两条并行分支用一条汇聚边收拢 | - | - |
 | record_extract_group | `nodes/record_extract_group_node.py` | task | **原始记录侧抽取汇聚**：原始记录侧三个并列细项抽取（基础数据/仪器清单/实验数据）之后的透传汇聚节点，不做聚合，仅写 `recordExtractDone="done"`。作用是把**同一父节点**的并行子节点用一条汇聚边收拢（平台校验器硬性要求） | - | - |
-| pre_entrust_group | `nodes/pre_entrust_group_node.py` | task | **抽取侧总汇聚**：报告侧抽取汇聚与原始记录侧抽取汇聚之后的总汇聚透传节点，不做聚合，仅写 `preEntrustGroupDone="done"`。作用是让两侧抽取结果在画布上呈现为单线指向委托单获取节点 | - | - |
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取】与仪器清单/实验数据并列（位于最左）| 按"已解析文本 > 知识库"获取原始记录原文，抽取结构化数据（提示词输出键 `originRecordData`，节点读取后写入 `originRecordData`，并以 reportId 关联）；同时输出 `checkDate`（检测日期规范化为 YYYY-MM-DD）与 `equipmentCodes`（仪器编号列表）供仪器获取(LIMS)使用；原始记录文本为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
-| entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=10）：用统一变量 `reportNo` 调用 LIMS 接口获取委托单**结构化数据**，将 LIMS 中文 key 映射为英文驼峰（projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams），输出 `entrustData`，并由结构化数据拼装 `entrustTexts`（委托单文本，供完整性/一致性审核判断是否存在）；LIMS 未返回时优雅降级为空。位于 pre_entrust_group 之后、四类分组之前 | - | - |
+| entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=10）：用统一变量 `reportNo` 调用 LIMS 接口获取委托单**结构化数据**，将 LIMS 中文 key 映射为英文驼峰（projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams），输出 `entrustData`，并由结构化数据拼装 `entrustTexts`（委托单文本，供完整性/一致性审核判断是否存在）；LIMS 未返回时优雅降级为空。位于两侧抽取汇聚之后、四类分组之前 | - | - |
 | equipment_extract | `nodes/equipment_extract_node.py` | agent | 原始记录仪器清单抽取：**正则优先（零 token）**，按"主要仪器设备名称及编号"锚点与"仪器编号"单元格抓取名称/编号对；正则命中不足 3 台时才启用大模型兜底（仅传入"仪器/设备"关键词附近片段，≤12000 字符）识别非常规格式；最终与上游 `originRecordData.equipment` 合并去重，输出 `equipmentCodes` 并回写 `originRecordData.equipment`（以本次合并结果为准） | - | `config/equipment_extract_llm_cfg.json` |
 | record_testdata_extract | `nodes/record_testdata_extract_node.py` | agent | 原始记录**实验数据**抽取（与 equipment_extract 并行）：从原始记录文本专门抽取检测项目、设计等级、检测依据、逐行实测数据 `dataRows`、判定结论，输出 `recordTestData`；原文为空时不调 LLM | - | `config/record_testdata_extract_llm_cfg.json` |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；使用统一变量 `reportNo` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面数据，与报告封面比对一致性；LIMS 不可用时标记 skipped | - | `config/cover_audit_llm_cfg.json` |
@@ -58,7 +57,7 @@
   - 原始记录侧：origin_input_extract(**原始记录数据提取**，产出 originTexts/originLibrary)
     → **并行三兄弟（同层，基础数据在最左）**：aux_structured_extract(原始记录基础数据抽取) ∥ equipment_extract(仪器清单：正则优先+LLM兜底) ∥ record_testdata_extract(实验数据)
     → record_extract_group(透传汇聚，单条 list 边收拢)
-→ report_extract_group 与 record_extract_group **同层并列**，分别连边到 pre_entrust_group(抽取侧总汇聚，透传)，再由 pre_entrust_group **单线**指向 entrust_fetch(委托单获取, LIMS type=10 结构化) →
+→ report_extract_group 与 record_extract_group **同层并列**，分别连边到 entrust_fetch(委托单获取, LIMS type=10 结构化) →
 
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：

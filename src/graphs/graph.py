@@ -19,7 +19,6 @@ from graphs.nodes.equipment_extract_node import equipment_extract_node
 from graphs.nodes.record_testdata_extract_node import record_testdata_extract_node
 from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.report_extract_group_node import report_extract_group_node
-from graphs.nodes.pre_entrust_group_node import pre_entrust_group_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
@@ -83,7 +82,6 @@ builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": 
 builder.add_node("record_testdata_extract", record_testdata_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_testdata_extract_llm_cfg.json"})  # 原始记录→实验数据
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧两分支汇聚（透传）
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧三并列分支汇聚（透传）
-builder.add_node("pre_entrust_group", pre_entrust_group_node)  # 两侧抽取汇聚后的总汇聚节点（单线指向委托单获取）
 
 # ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
@@ -148,10 +146,9 @@ builder.add_edge("origin_input_extract", "record_testdata_extract")
 builder.add_edge(["aux_structured_extract", "equipment_extract", "record_testdata_extract"], "record_extract_group")
 # 报告侧两分支（编号抽取/基础数据抽取）先经透传节点收拢为一条分支
 builder.add_edge(["number_extract", "structured_extract"], "report_extract_group")
-# 两侧分别连边到总汇聚节点，再由总汇聚节点单线指向委托单获取（画布上呈现清晰汇聚层次）
-builder.add_edge("report_extract_group", "pre_entrust_group")
-builder.add_edge("record_extract_group", "pre_entrust_group")
-builder.add_edge("pre_entrust_group", "entrust_fetch")
+# 两侧抽取汇聚后分别连边到委托单获取（不同父节点可各自独立连边到同一目标）
+builder.add_edge("report_extract_group", "entrust_fetch")
+builder.add_edge("record_extract_group", "entrust_fetch")
 
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点

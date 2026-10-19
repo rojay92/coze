@@ -542,15 +542,6 @@ class RecordExtractGroupOutput(BaseModel):
     reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
 
 
-class PreEntrustGroupInput(BaseModel):
-    """抽取侧总汇聚节点输入（透传，不消费字段）"""
-
-
-class PreEntrustGroupOutput(BaseModel):
-    """抽取侧总汇聚节点输出"""
-    preEntrustGroupDone: str = Field(default="done", description="报告侧与原始记录侧抽取汇聚完成标记")
-
-
 class RecordTestDataExtractInput(BaseModel):
     """原始记录实验数据抽取节点的输入"""
     originTexts: List[str] = Field(default=[], description="原始记录抽取的文本列表（为空时走知识库兜底）")
