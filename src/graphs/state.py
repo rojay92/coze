@@ -524,12 +524,12 @@ class ReportExtractGroupOutput(BaseModel):
 
 
 class RecordExtractGroupInput(BaseModel):
-    """原始记录细项抽取汇聚节点输入（透传，不消费字段）"""
+    """原始记录侧抽取汇聚节点输入（透传，不消费字段）"""
 
 
 class RecordExtractGroupOutput(BaseModel):
-    """原始记录细项抽取汇聚节点输出"""
-    recordExtractDone: str = Field(default="done", description="原始记录细项抽取（仪器清单/实验数据/基础数据）汇聚完成标记")
+    """原始记录侧抽取汇聚节点输出"""
+    recordExtractDone: str = Field(default="done", description="原始记录侧抽取（基础数据/仪器清单/实验数据）汇聚完成标记")
     reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
 
 
