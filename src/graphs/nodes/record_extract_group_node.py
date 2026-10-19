@@ -69,7 +69,6 @@ def record_extract_group_node(
         base_data["equipment"] = merged_equipment
 
     return RecordExtractGroupOutput(
-        recordExtractDone="done",
         checkDate=check_date,
         originRecordData=base_data,
     )

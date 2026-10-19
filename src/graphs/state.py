@@ -529,8 +529,8 @@ class ReportExtractGroupInput(BaseModel):
 
 
 class ReportExtractGroupOutput(BaseModel):
-    """报告侧抽取汇聚节点输出"""
-    reportExtractGroupDone: str = Field(default="done", description="报告侧（编号抽取/基础数据抽取）汇聚完成标记")
+    """报告侧抽取汇聚节点输出（透传，LangGraph 要求 Output 至少包含一个字段）"""
+    ok: bool = Field(default=True, description="透传汇聚通过")
 
 
 class RecordExtractGroupInput(BaseModel):
@@ -541,8 +541,6 @@ class RecordExtractGroupInput(BaseModel):
 
 class RecordExtractGroupOutput(BaseModel):
     """原始记录侧抽取汇聚节点输出"""
-    recordExtractDone: str = Field(default="done", description="原始记录侧抽取（基础数据/仪器清单/实验数据）汇聚完成标记")
-    reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
     checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="原始记录审核所需结构化数据（汇聚后统一产出，供下游一致性/日期/仪器审核使用）")
 
