@@ -64,6 +64,7 @@ def _fetch_doc(ctx: Context, url: str) -> Dict[str, Any]:
                 img_url = getattr(item, "url", None) or getattr(item, "image", None)
                 if img_url:
                     images.append(img_url)
+        logger.info(f"FetchClient 返回: {len(parts)} 段文本, {len(images)} 张图片")
         return {"text": "\n".join(parts).strip(), "images": images}
     except Exception as e:  # noqa: BLE001
         logger.warning(f"URL文档内容解析异常: {e}")
@@ -97,6 +98,7 @@ def _ocr_images(ctx: Context, image_urls: List[str]) -> str:
     """对多张页面图片（扫描版PDF拆出的页面）批量OCR，合并为全文（仅处理合法的 http(s) 图片地址）"""
     parts: List[str] = []
     seen: set = set()
+    valid_urls: List[str] = []
     for img in image_urls or []:
         if not isinstance(img, str) or not img.strip():
             continue
@@ -105,9 +107,16 @@ def _ocr_images(ctx: Context, image_urls: List[str]) -> str:
         if img in seen:
             continue
         seen.add(img)
+        valid_urls.append(img)
+    logger.info(f"开始 OCR 处理 {len(valid_urls)} 张图片")
+    for idx, img in enumerate(valid_urls, start=1):
         t = _ocr_image(ctx, img)
         if t:
             parts.append(t)
+            logger.info(f"OCR 第 {idx}/{len(valid_urls)} 张图片完成，提取 {len(t)} 字符")
+        else:
+            logger.warning(f"OCR 第 {idx}/{len(valid_urls)} 张图片未提取到文本")
+    logger.info(f"OCR 完成: 共处理 {len(valid_urls)} 张图片，成功提取 {len(parts)} 页文本")
     return "\n".join(parts).strip()
 
 
