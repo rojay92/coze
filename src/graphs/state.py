@@ -236,7 +236,6 @@ class AuxStructuredExtractInput(BaseModel):
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录基础数据抽取节点输出"""
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（基础信息/检测标准/仪器等合并视图）")
-    checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），供仪器获取(LIMS)使用")
 
 
 class EquipmentExtractInput(BaseModel):
@@ -534,13 +533,15 @@ class ReportExtractGroupOutput(BaseModel):
 
 
 class RecordExtractGroupInput(BaseModel):
-    """原始记录侧抽取汇聚节点输入（透传，不消费字段）"""
+    """原始记录侧抽取汇聚节点输入"""
+    originRecordData: Optional[dict] = Field(default=None, description="从原始记录中抽取的审核所需结构化数据（由 aux_structured_extract 产出）")
 
 
 class RecordExtractGroupOutput(BaseModel):
     """原始记录侧抽取汇聚节点输出"""
     recordExtractDone: str = Field(default="done", description="原始记录侧抽取（基础数据/仪器清单/实验数据）汇聚完成标记")
     reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
+    checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)使用")
 
 
 class RecordTestDataExtractInput(BaseModel):
