@@ -62,18 +62,6 @@ def _normalize_number_data(result: Any) -> dict:
     return data
 
 
-def _build_report_id(report_no: str, report_text: str) -> str:
-    """生成报告业务ID：优先使用报告编号；无编号时按报告文本前 64 字符生成稳定ID。
-
-    该 ID 在编号抽取阶段统一产出，使并行的「报告抽取」与「原始记录抽取」两条分支
-    共用同一个关联键，避免原始记录侧拿到空 reportId。
-    """
-    no = (report_no or "").strip()
-    if no:
-        return no
-    return f"RP{abs(hash((report_text or '')[:64]))}"
-
-
 def number_extract_node(
     state: NumberExtractInput,
     config: RunnableConfig,
@@ -95,7 +83,6 @@ def number_extract_node(
     if not report_text or not report_text.strip():
         logger.warning("报告文本为空，编号抽取返回空结果")
         return NumberExtractOutput(
-            reportId=_build_report_id("", report_text),
             reportNo="", entrustNo="", taskNo="", sampleNo="",
         )
 
@@ -112,6 +99,5 @@ def number_extract_node(
         f"，委托编号={entrust_no or '空'}，任务编号={task_no or '空'}，样品编号={sample_no or '空'}"
     )
     return NumberExtractOutput(
-        reportId=_build_report_id(rpt_no, report_text),
         reportNo=rpt_no, entrustNo=entrust_no, taskNo=task_no, sampleNo=sample_no,
     )

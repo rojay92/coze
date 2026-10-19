@@ -64,7 +64,6 @@ class GlobalState(BaseModel):
     complianceGroupResult: dict = Field(default={}, description="合规性审核分组汇总结果")
     qualificationGroupResult: dict = Field(default={}, description="资质审核分组汇总结果")
     # ---- 分组汇聚完成标记（透传收集器用，避免空返回） ----
-    reportExtractDone: str = Field(default="", description="报告结构化抽取分支完成标记（透传节点写入，保证并行分支等长）")
     basicGroupDone: str = Field(default="", description="基础信息审核分组汇聚完成标记")
     multiGroupDone: str = Field(default="", description="多源数据审核分组汇聚完成标记")
     complianceGroupDone: str = Field(default="", description="合规性审核分组汇聚完成标记")
@@ -144,14 +143,23 @@ class InputValidateOutput(BaseModel):
 class ExtractInputsInput(BaseModel):
     """报告数据提取节点输入"""
     reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
 
 class ExtractInputsOutput(BaseModel):
     """报告数据提取节点输出"""
     reportText: str = Field(default="", description="报告全文文本")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
+    reportId: str = Field(default="", description="报告侧关联键（按报告文本生成的确定性ID），供并行的原始记录抽取分支共用")
+
+
+class OriginInputExtractInput(BaseModel):
+    """原始记录数据提取节点输入"""
+    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
+
+
+class OriginInputExtractOutput(BaseModel):
+    """原始记录数据提取节点输出"""
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
 
 
@@ -184,7 +192,6 @@ class NumberExtractInput(BaseModel):
 
 class NumberExtractOutput(BaseModel):
     """编号抽取节点输出"""
-    reportId: str = Field(default="", description="报告业务ID（优先取报告编号，无编号时按报告文本生成稳定ID），并行分支（报告抽取/原始记录抽取）共用，保证关联键一致")
     reportNo: str = Field(default="", description="报告编号（从编号抽取结果中取首个报告编号值），供后续节点统一作为报告编号使用")
     entrustNo: str = Field(default="", description="委托编号（取首个非空值）")
     taskNo: str = Field(default="", description="任务编号（取首个非空值）")
@@ -205,8 +212,6 @@ class StructuredExtractInput(BaseModel):
 
 class StructuredExtractOutput(BaseModel):
     """报告基础数据抽取节点输出"""
-    reportId: str = Field(..., description="报告业务ID（优先用报告编号，缺省生成唯一ID）")
-    reportNo: str = Field(default="", description="报告编号（统一变量，透传编号抽取节点的报告编号）")
     reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
 
@@ -509,13 +514,13 @@ class BasicCollectorInput(BaseModel):
     """基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
 
-class ReportExtractPassInput(BaseModel):
-    """报告结构化抽取分支透传节点输入（透传，不消费字段）"""
+class ReportExtractGroupInput(BaseModel):
+    """报告侧抽取汇聚节点输入（透传，不消费字段）"""
 
 
-class ReportExtractPassOutput(BaseModel):
-    """报告结构化抽取分支透传节点输出"""
-    reportExtractDone: str = Field(default="done", description="报告结构化抽取分支完成标记")
+class ReportExtractGroupOutput(BaseModel):
+    """报告侧抽取汇聚节点输出"""
+    reportExtractGroupDone: str = Field(default="done", description="报告侧（编号抽取/基础数据抽取）汇聚完成标记")
 
 
 class RecordExtractGroupInput(BaseModel):
@@ -525,6 +530,7 @@ class RecordExtractGroupInput(BaseModel):
 class RecordExtractGroupOutput(BaseModel):
     """原始记录细项抽取汇聚节点输出"""
     recordExtractDone: str = Field(default="done", description="原始记录细项抽取（仪器清单/实验数据/基础数据）汇聚完成标记")
+    reportExtractGroupDone: str = Field(default="", description="报告侧（编号抽取/基础数据抽取）并行分支汇聚完成标记")
 
 
 class RecordTestDataExtractInput(BaseModel):

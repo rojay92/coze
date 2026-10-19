@@ -9,6 +9,7 @@ from postgrest.exceptions import APIError
 from storage.database.supabase_client import get_supabase_client
 
 from graphs.state import StructuredExtractInput, StructuredExtractOutput
+from graphs.nodes._input_extract_helper import build_report_id
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
@@ -252,12 +253,9 @@ def structured_extract_node(
     # 6) 报告日期别名
     structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
 
-    # 7) 报告业务ID / 关联键（优先复用 number_extract 统一产出的 reportId，
-    #    保证并行的原始记录抽取分支与本节点使用同一关联键）
-    report_no = _first_str(state.reportNo, structured_data.get("reportNo"))
-    report_id = _first_str(state.reportId, report_no)
-    if not report_id:
-        report_id = f"RP{abs(hash(report_text[:64]))}"
+    # 7) 报告编号 / 关联键：reportId 由公共上游「报告数据提取」统一产出（并行分支共用，本节点只读不写）
+    report_no = _first_str(structured_data.get("reportNo"), state.reportNo)
+    report_id = _first_str(state.reportId) or build_report_id(report_text)
     structured_data["reportNo"] = report_no
     structured_data["reportId"] = report_id
 
@@ -287,8 +285,6 @@ def structured_extract_node(
         db_store_result = {"stored": False, "error": str(e)}
 
     return StructuredExtractOutput(
-        reportId=report_id,
-        reportNo=report_no,
         reportData=structured_data,
         dbStoreResult=db_store_result,
     )
