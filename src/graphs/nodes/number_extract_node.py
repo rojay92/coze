@@ -84,7 +84,7 @@ def number_extract_node(
         logger.warning("报告文本为空，编号抽取返回空结果")
         return NumberExtractOutput(reportNo="", entrustNo="", taskNo="", sampleNo="")
 
-    result = call_review_llm(ctx, config, {"report_text": report_text})
+    result = call_review_llm(ctx, config, {"reportText": report_text})
     number_data = _normalize_number_data(result)
 
     rpt_no = _first_number_value(number_data, "reportNo")

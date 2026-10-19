@@ -63,8 +63,10 @@ def call_review_llm(ctx: Context, config: RunnableConfig, up_params: Dict[str, A
     up = _cfg.get("up", "")
 
     up_rendered = Template(up).render(up_params)
+    # sp 同样支持 Jinja2 模板变量（如 coding_audit 的 {{rule}}），统一渲染，避免变量未注入
+    sp_rendered = Template(sp).render(up_params)
     messages = [
-        SystemMessage(content=sp),
+        SystemMessage(content=sp_rendered),
         HumanMessage(content=up_rendered),
     ]
     client = LLMClient(ctx=ctx)
