@@ -1,7 +1,7 @@
 """审核节点：仪器设备审核（代码实现，基于 LIMS 检定有效期与检测日期比对）"""
 import logging
 from datetime import date, datetime
-from typing import Any, List, Dict
+from typing import Any, List, Dict, Optional
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -33,7 +33,7 @@ def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, r
     # 检测日期：优先原记录，其次报告
     detect_date_str = first_str(osd.get("testDate"), sd.get("testDate"))
     report_date_str = first_str(sd.get("reportDate"))
-    today = datetime.now()
+    today = datetime.now().date()
     detect_dt = parse_date(detect_date_str)
     key_date = detect_dt or today
 
@@ -141,8 +141,19 @@ def _find_instrument(ref_list: List[Any], name: str, no: str) -> Dict[str, Any]:
     return {}
 
 
-def expiring(expire_dt, ref_dt):
+def _as_date(value: Any) -> Optional[date]:
+    """统一为 datetime.date，避免 date 与 datetime 比较触发 TypeError"""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return None
+
+
+def expiring(expire_dt: Any, ref_dt: Any) -> bool:
     """判断参考日期是否晚于报废日期(超期)"""
-    if not isinstance(expire_dt, (date, datetime)) or not isinstance(ref_dt, (date, datetime)):
+    expire_day = _as_date(expire_dt)
+    ref_day = _as_date(ref_dt)
+    if expire_day is None or ref_day is None:
         return False
-    return ref_dt > expire_dt
+    return ref_day > expire_day
