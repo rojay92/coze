@@ -431,11 +431,8 @@ class CodingRuleFetchOutput(BaseModel):
 class CodingAuditInput(BaseModel):
     """编码合规审核节点输入"""
     codingRulesText: str = Field(default="", description="编码规则原文（注入 {{rule}}）")
-    reportNo: str = Field(default="", description="报告编号（统一变量，注入 {{reportNo}}）")
-    entrustNo: str = Field(default="", description="委托编号（注入 {{reportNo}}）")
-    taskNo: str = Field(default="", description="任务编号（注入 {{reportNo}}）")
-    sampleNo: str = Field(default="", description="样品编号（注入 {{reportNo}}）")
-    originNo: str = Field(default="", description="原始记录编号（注入 {{reportNo}}）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo），注入 {{reportNo}}")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo），注入 {{reportNo}}")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态，用于规则缺失时输出具体原因")
 
 

@@ -1,7 +1,7 @@
 """审核节点：编码合规审核（LLM Agent，基于知识库编码规则判断编号合规性）"""
 import json
 import logging
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -13,32 +13,41 @@ from graphs.nodes._llm_helper import call_review_llm
 logger = logging.getLogger(__name__)
 
 # 模型可能输出的编号类型近义词 → 标准类型
-CANONICAL_TYPES: Tuple[str, ...] = ("报告编号", "委托编号", "任务编号", "样品编号", "原始记录编号")
-# 归属原始记录侧的编号类型
-ORIGIN_TYPE_KEYWORDS: Tuple[str, ...] = ("原始记录编号", "原始记录号", "记录编号", "记录号", "检测记录编号")
-_MATCH_PASS_VALUES: Tuple[str, ...] = ("通过", "符合", "合格", "一致", "是")
-_MATCH_FAIL_KEYWORDS: Tuple[str, ...] = ("不通过", "不符合", "不合格", "不一致")
+CANONICAL_TYPES = ("报告编号", "委托编号", "任务编号", "样品编号", "原始记录编号")
+_MATCH_PASS_VALUES = ("通过", "符合", "合格", "一致", "是")
+_MATCH_FAIL_KEYWORDS = ("不通过", "不符合", "不合格", "不一致")
+
+_NUMBER_KEY_MAP = (
+    ("报告编号", "reportNo"),
+    ("委托编号", "entrustNo"),
+    ("任务编号", "taskNo"),
+    ("样品编号", "sampleNo"),
+    ("原始记录编号", "originNo"),
+)
 
 
-def _format_number_text(
-    rpt_no: str, entrust_no: str, task_no: str, sample_no: str, origin_no: str
-) -> str:
-    """将五类编号格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
-    pairs = (
-        ("报告编号", rpt_no),
-        ("委托编号", entrust_no),
-        ("任务编号", task_no),
-        ("样品编号", sample_no),
-        ("原始记录编号", origin_no),
-    )
+def _format_data_numbers(data: Any) -> str:
+    """将编号数据对象格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
+    if not isinstance(data, dict):
+        return ""
     lines: List[str] = []
     seen: set = set()
-    for key, value in pairs:
-        v = str(value or "").strip()
-        if v and v not in seen:
-            seen.add(v)
-            lines.append(f"{key}: {v}")
+    for label, key in _NUMBER_KEY_MAP:
+        value = str(data.get(key, "") or "").strip()
+        if value and value not in seen:
+            seen.add(value)
+            lines.append(f"{label}: {value}")
     return "\n".join(lines)
+
+
+def _has_any_number(data: Any) -> bool:
+    """判断编号对象中是否至少有一个非空编号"""
+    if not isinstance(data, dict):
+        return False
+    for _, key in _NUMBER_KEY_MAP:
+        if str(data.get(key, "") or "").strip():
+            return True
+    return False
 
 
 def _normalize_type(raw_type: Any) -> str:
@@ -54,14 +63,6 @@ def _normalize_type(raw_type: Any) -> str:
     return text
 
 
-def _is_origin_type(code_type: str) -> bool:
-    """是否属于原始记录侧编号"""
-    text = str(code_type or "").strip()
-    if "原始记录" in text:
-        return True
-    return text in ORIGIN_TYPE_KEYWORDS
-
-
 def _normalize_match(value: Any) -> str:
     """match 归一：通过 / 不通过（未知值按不通过处理，避免漏报）"""
     text = str(value or "").strip()
@@ -74,12 +75,11 @@ def _normalize_match(value: Any) -> str:
     return "通过"
 
 
-def _split_details(details: Any) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
-    """按编号类型拆分 details：报告侧编号 / 原始记录编号，仅保留不通过项"""
-    report_items: List[Dict[str, str]] = []
-    origin_items: List[Dict[str, str]] = []
+def _filter_failures(details: Any) -> List[Dict[str, str]]:
+    """仅保留 details 中不通过项"""
+    items: List[Dict[str, str]] = []
     if not isinstance(details, list):
-        return report_items, origin_items
+        return items
     for item in details:
         if not isinstance(item, dict):
             continue
@@ -89,17 +89,13 @@ def _split_details(details: Any) -> Tuple[List[Dict[str, str]], List[Dict[str, s
         summary = str(item.get("Summary", "") or item.get("summary", "") or "").strip()
         if match == "通过" or not value:
             continue
-        record: Dict[str, str] = {
+        items.append({
             "Summary": summary or "不符合编码规则",
             "match": "不通过",
             "type": code_type,
             "value": value,
-        }
-        if _is_origin_type(code_type):
-            origin_items.append(record)
-        else:
-            report_items.append(record)
-    return report_items, origin_items
+        })
+    return items
 
 
 def _side_payload(items: List[Dict[str, str]], pending: bool = False) -> Dict[str, Any]:
@@ -114,6 +110,33 @@ def _to_json(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _audit_side(
+    ctx: Context,
+    config: RunnableConfig,
+    rule_text: str,
+    number_data: Any,
+    side_name: str,
+) -> Dict[str, Any]:
+    """审核单侧编号：返回 {details, status} 字典"""
+    text = _format_data_numbers(number_data)
+    if not text:
+        logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
+        return _side_payload([])
+
+    result: Dict[str, Any] = call_review_llm(
+        ctx, config, {"rule": rule_text, "reportNo": text}
+    )
+
+    if not isinstance(result, dict) or result.get("raw"):
+        logger.warning(
+            f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"
+        )
+        return _side_payload([], pending=True)
+
+    items = _filter_failures(result.get("details"))
+    return _side_payload(items)
+
+
 def coding_audit_node(
     state: CodingAuditInput,
     config: RunnableConfig,
@@ -121,17 +144,14 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则({{rule}})与编号抽取得到的报告编号/委托编号/任务编号/样品编号/原始记录编号({{reportNo}})交给大模型，按"先比总长度、再逐段比对固定字符与可变字符位数"的规则判断编号合规性，重复编号只审一次，未提供的编号不审；输出 rptNoAudit（报告侧四类编号）与 NoAudit（原始记录编号）两个 JSON 字符串（details[Summary,match,type,value] + status）
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 NoAudit；每侧独立调用 LLM，无规则时两侧均待确认，无编号时该侧通过
     integrations: 大语言模型
     """
     ctx = runtime.context
 
     rule_text = str(state.codingRulesText or "").strip()
-    rpt_no = _format_number_text(
-        state.reportNo, state.entrustNo, state.taskNo, state.sampleNo, state.originNo
-    )
 
-    # 编码规则获取失败 → 两侧均输出待确认（原因仅写日志，保持两键契约）
+    # 编码规则获取失败 → 两侧均输出待确认
     if not rule_text:
         rule_status: Dict[str, Any] = state.codingRuleStatus if isinstance(state.codingRuleStatus, dict) else {}
         failed_reasons: Any = rule_status.get("failed_reasons")
@@ -149,33 +169,13 @@ def coding_audit_node(
             NoAudit=_to_json(pending),
         )
 
-    # 未解析到任何编号 → 无编号可审，两侧均通过（不阻断）
-    if not rpt_no:
-        logger.warning("编码规则审核跳过: 报告与原始记录中均未解析到编号")
-        empty: Dict[str, Any] = _side_payload([])
-        return CodingAuditOutput(
-            rptNoAudit=_to_json(empty),
-            NoAudit=_to_json(empty),
-        )
-
-    result: Dict[str, Any] = call_review_llm(ctx, config, {"rule": rule_text, "reportNo": rpt_no})
-
-    # 模型输出非法 JSON → 两侧待确认
-    if not isinstance(result, dict) or result.get("raw"):
-        logger.warning(f"编码规则审核未返回有效JSON: {str(result)[:200]}")
-        pending_payload: Dict[str, Any] = _side_payload([], pending=True)
-        return CodingAuditOutput(
-            rptNoAudit=_to_json(pending_payload),
-            NoAudit=_to_json(pending_payload),
-        )
-
-    report_items, origin_items = _split_details(result.get("details"))
-    report_payload: Dict[str, Any] = _side_payload(report_items)
-    origin_payload: Dict[str, Any] = _side_payload(origin_items)
+    # 分别审核两侧
+    report_payload = _audit_side(ctx, config, rule_text, state.reportNoData, "报告侧")
+    origin_payload = _audit_side(ctx, config, rule_text, state.originNoData, "原始记录侧")
 
     logger.info(
-        f"编码规则审核完成: 报告侧 {len(report_items)} 项不通过（{report_payload['status']}），"
-        f"原始记录侧 {len(origin_items)} 项不通过（{origin_payload['status']}）"
+        f"编码规则审核完成: 报告侧 {len(report_payload['details'])} 项不通过（{report_payload['status']}），"
+        f"原始记录侧 {len(origin_payload['details'])} 项不通过（{origin_payload['status']}）"
     )
     return CodingAuditOutput(
         rptNoAudit=_to_json(report_payload),
