@@ -27,6 +27,8 @@ class GlobalState(BaseModel):
     # ---- 报告入库（知识库 + 数据库） ----
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
@@ -35,6 +37,8 @@ class GlobalState(BaseModel):
     taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出）")
     sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出）")
     originNo: str = Field(default="", description="原始记录编号（由原始记录编号抽取节点统一产出）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     # ---- 编码规则 ----
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
@@ -82,6 +86,8 @@ class GlobalState(BaseModel):
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
@@ -129,6 +135,8 @@ class GraphOutput(BaseModel):
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
 
 
 # ---------------- 节点独立出入参定义 ----------------
@@ -223,6 +231,7 @@ class NumberExtractOutput(BaseModel):
     entrustNo: str = Field(default="", description="委托编号（取首个非空值）")
     taskNo: str = Field(default="", description="任务编号（取首个非空值）")
     sampleNo: str = Field(default="", description="样品编号（取首个非空值）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo）")
 
 
 class StructuredExtractInput(BaseModel):
@@ -617,6 +626,7 @@ class RecordOriginNoExtractInput(BaseModel):
 class RecordOriginNoExtractOutput(BaseModel):
     """原始记录编号抽取节点的输出"""
     originNo: str = Field(default="", description="原始记录编号（取首个非空值，找不到为空字符串）")
+    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo）")
 
 
 
