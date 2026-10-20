@@ -32,8 +32,8 @@ _COVER_FIELDS: tuple = (
     "testCategory",
 )
 
-# 入参标记为“无封面”的取值
-_NO_COVER_VALUES: tuple = ("否", "无", "no", "false", "0", "n")
+# 入参 hasCover 视为“需要抽封面”的取值（仅 true 系取值才执行抽取）
+_COVER_ON_VALUES: tuple = ("true", "是", "是的", "1", "yes", "y")
 
 
 def _safe_str(v: Any) -> str:
@@ -48,10 +48,9 @@ def _to_bool(v: Any) -> bool:
     return s in ("true", "是", "1", "yes", "y")
 
 
-def _no_cover_flag(has_cover: Any) -> bool:
-    """判断工作流入参是否明确标记为“无封面”"""
-    s = _safe_str(has_cover).strip().lower()
-    return s in _NO_COVER_VALUES
+def _cover_enabled(has_cover: Any) -> bool:
+    """判断入参 hasCover 是否为 true（等于 true 才执行封面抽取）"""
+    return _safe_str(has_cover).strip().lower() in _COVER_ON_VALUES
 
 
 def _pick_cover_source(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -98,16 +97,22 @@ def cover_extract_node(
 ) -> CoverExtractOutput:
     """
     title: 报告封面抽取
-    desc: 与报告编号抽取并列的封面抽取节点。入参 hasCover 明确为“否”时直接返回无封面；否则取报告首页开头片段（约3000字）调用大模型判断是否为检测报告封面，并抽取封面上的报告编号/工程名称/委托单位/样品信息/检测类别/签发日期/检测单位等字段。抽取失败或无封面时不阻断主流程，仅返回状态标记。
+    desc: 与报告编号抽取并列的封面抽取节点。**仅当入参 hasCover 等于 true 时执行封面抽取**；hasCover=false（或其他非 true 取值）直接跳过、不调用大模型。执行时取报告首页开头片段（约3000字）调用大模型判断是否为检测报告封面，并抽取封面上的报告编号/工程名称/委托单位/样品信息/检测类别/签发日期/检测单位等字段。抽取失败或无封面时不阻断主流程，仅返回状态标记。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 入参明确无封面：直接短路，不调模型
-    if _no_cover_flag(state.hasCover):
+    # 仅当入参 hasCover 等于 true 时才执行封面抽取；false 或其他非 true 取值一律跳过
+    if not _cover_enabled(state.hasCover):
+        raw_flag: str = _safe_str(state.hasCover).strip()
+        reason: str = (
+            "工作流入参 hasCover=false，跳过封面抽取"
+            if raw_flag.lower() in ("false", "否", "无", "no", "0", "n")
+            else f"工作流入参 hasCover={raw_flag or '空'}，非 true，跳过封面抽取"
+        )
         return CoverExtractOutput(
-            coverData={"isCover": False, "coverMessage": "工作流入参标记为无封面"},
-            coverStatus={"status": "no_cover", "message": "工作流入参标记为无封面", "fieldCount": 0},
+            coverData={"isCover": False, "coverMessage": reason},
+            coverStatus={"status": "no_cover", "message": reason, "fieldCount": 0},
         )
 
     # 统一文档内容获取策略：优先复用已解析文本，其次知识库
