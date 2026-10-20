@@ -34,6 +34,7 @@ class GlobalState(BaseModel):
     entrustNo: str = Field(default="", description="委托编号（由编号抽取节点统一产出）")
     taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出）")
     sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出）")
+    originNo: str = Field(default="", description="原始记录编号（由原始记录编号抽取节点统一产出）")
     # ---- 编码规则 ----
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
@@ -42,7 +43,6 @@ class GlobalState(BaseModel):
     originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
     standardCodes: list = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点从 detectionStandards 映射产出），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
-    recordTestData: dict = Field(default={}, description="从原始记录中专门抽取的实验数据（检测项目、设计等级、检测依据、逐行实测数据、判定结论）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
@@ -427,6 +427,7 @@ class CodingAuditInput(BaseModel):
     entrustNo: str = Field(default="", description="委托编号（注入 {{reportNo}}）")
     taskNo: str = Field(default="", description="任务编号（注入 {{reportNo}}）")
     sampleNo: str = Field(default="", description="样品编号（注入 {{reportNo}}）")
+    originNo: str = Field(default="", description="原始记录编号（注入 {{reportNo}}）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态，用于规则缺失时输出具体原因")
 
 
@@ -605,16 +606,15 @@ class RecordExtractGroupOutput(BaseModel):
     originRecordData: dict = Field(default={}, description="原始记录审核所需结构化数据（汇聚后统一产出，供下游一致性/日期/仪器审核使用）")
 
 
-class RecordTestDataExtractInput(BaseModel):
-    """原始记录实验数据抽取节点的输入"""
+class RecordOriginNoExtractInput(BaseModel):
+    """原始记录编号抽取节点的输入"""
     originTexts: List[str] = Field(default=[], description="原始记录抽取的文本列表（为空时走知识库兜底）")
     originLibrary: List[str] = Field(default=[], description="原始记录知识库文档ID列表")
-    reportNo: str = Field(default="", description="检测报告编号")
 
 
-class RecordTestDataExtractOutput(BaseModel):
-    """原始记录实验数据抽取节点的输出"""
-    recordTestData: dict = Field(default={}, description="原始记录实验数据（检测项目、设计等级、检测依据、dataRows 逐行实测数据、判定结论）")
+class RecordOriginNoExtractOutput(BaseModel):
+    """原始记录编号抽取节点的输出"""
+    originNo: str = Field(default="", description="原始记录编号（取首个非空值，找不到为空字符串）")
 
 
 

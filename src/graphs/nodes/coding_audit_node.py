@@ -12,13 +12,16 @@ from graphs.nodes._audit_utils import build_result
 
 logger = logging.getLogger(__name__)
 
-def _format_number_text(rpt_no: str, entrust_no: str, task_no: str, sample_no: str) -> str:
-    """将四类编号格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
+def _format_number_text(
+    rpt_no: str, entrust_no: str, task_no: str, sample_no: str, origin_no: str
+) -> str:
+    """将五类编号格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
     pairs = (
         ("报告编号", rpt_no),
         ("委托编号", entrust_no),
         ("任务编号", task_no),
         ("样品编号", sample_no),
+        ("原始记录编号", origin_no),
     )
     lines: List[str] = []
     seen: set = set()
@@ -37,13 +40,15 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则({{rule}})与编号抽取得到的报告编号/委托编号/任务编号/样品编号({{reportNo}})交给大模型，按"先比总长度、再逐段比对固定字符与可变字符位数"的规则判断编号合规性，重复编号只审一次，未提供的编号不审
+    desc: 将知识库检索到的编码规则({{rule}})与编号抽取得到的报告编号/委托编号/任务编号/样品编号/原始记录编号({{reportNo}})交给大模型，按"先比总长度、再逐段比对固定字符与可变字符位数"的规则判断编号合规性，重复编号只审一次，未提供的编号不审
     integrations: 大语言模型
     """
     ctx = runtime.context
 
     rule_text = str(state.codingRulesText or "").strip()
-    rpt_no = _format_number_text(state.reportNo, state.entrustNo, state.taskNo, state.sampleNo)
+    rpt_no = _format_number_text(
+        state.reportNo, state.entrustNo, state.taskNo, state.sampleNo, state.originNo
+    )
 
     # 编码规则获取失败 → 跳过审核（输出具体失败原因）
     if not rule_text:
@@ -70,7 +75,7 @@ def coding_audit_node(
         return CodingAuditOutput(codingResult={
             "passed": True,
             "issues": [],
-            "suggestions": ["报告中未解析到任何编号，请补充报告编号/委托编号/任务编号/样品编号"],
+            "suggestions": ["报告与原始记录中均未解析到编号，请补充报告编号/委托编号/任务编号/样品编号/原始记录编号"],
             "checks": [],
             "skipped": True,
             "reason": "报告未解析到任何编号",
