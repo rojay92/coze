@@ -25,7 +25,7 @@ from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.cover_lims_fetch_node import cover_lims_fetch_node
 from graphs.nodes.format_audit_node import format_audit_node
-from graphs.nodes.keyinfo_audit_node import keyinfo_audit_node
+from graphs.nodes.context_audit_node import context_audit_node
 from graphs.nodes.basic_group_node import basic_group_node
 # 多源数据审核分组
 from graphs.nodes.completeness_audit_node import completeness_audit_node
@@ -94,7 +94,7 @@ builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS
 builder.add_node("cover_lims_fetch", cover_lims_fetch_node)
 builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
-builder.add_node("keyinfo_audit", keyinfo_audit_node)
+builder.add_node("context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
 builder.add_node("basic_group", basic_group_node)
 # 多源数据审核分组
 builder.add_node("completeness_audit", completeness_audit_node)
@@ -163,10 +163,10 @@ builder.add_edge("cover_lims_fetch", "multi_group")
 builder.add_edge("cover_lims_fetch", "compliance_group")
 builder.add_edge("cover_lims_fetch", "qualification_group")
 
-# 基础信息审核分组：basic_group → 3 个子维度并行（错别字与语言逻辑审核已并入 format_audit）
+# 基础信息审核分组：basic_group → 3 个子维度并行（错别字与语言逻辑审核已并入 format_audit，上下文一致性审核替代原关键信息一致性审核）
 builder.add_edge("basic_group", "cover_audit")
 builder.add_edge("basic_group", "format_audit")
-builder.add_edge("basic_group", "keyinfo_audit")
+builder.add_edge("basic_group", "context_audit")
 
 # 多源数据审核分组：multi_group → 4 个子维度并行
 builder.add_edge("multi_group", "completeness_audit")
@@ -187,7 +187,7 @@ builder.add_edge("qualification_group", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-builder.add_edge(["cover_audit", "format_audit", "keyinfo_audit"], "basic_collector")
+builder.add_edge(["cover_audit", "format_audit", "context_audit"], "basic_collector")
 builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_collector")
 builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "compliance_collector")
 builder.add_edge(["qualification_audit"], "qualification_collector")

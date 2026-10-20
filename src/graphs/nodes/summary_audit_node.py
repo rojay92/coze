@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 # 各审核子维度在分组 sub_details 中的键名
 DIM_COVER = "封面内容审核"
 DIM_FORMAT = "文档内容格式审核"
-DIM_KEYINFO = "关键信息一致性审核"
+DIM_CONTEXT = "上下文一致性审核"
 DIM_COMPLETENESS = "文件完整性审核"
 DIM_ENTRUST = "委托单一致性审核"
 DIM_RECORD = "原始记录一致性审核"
@@ -305,7 +305,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
-        ("基础信息审核", DIM_KEYINFO, state.keyinfoResult),
+        ("基础信息审核", DIM_CONTEXT, state.contextResult),
         ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
         ("多源数据审核", DIM_RECORD, state.recordResult),
@@ -360,7 +360,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     }
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
-    keyinfo_r = _dim_result(sub_details_all, DIM_KEYINFO)
+    context_r = _dim_result(sub_details_all, DIM_CONTEXT)
     completeness_r = _dim_result(sub_details_all, DIM_COMPLETENESS)
     entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
     record_r = _dim_result(sub_details_all, DIM_RECORD)

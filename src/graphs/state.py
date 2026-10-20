@@ -49,7 +49,7 @@ class GlobalState(BaseModel):
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
-    keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
+    contextResult: dict = Field(default={}, description="上下文一致性审核结果")
     # ---- 多源数据审核 ----
     completenessResult: dict = Field(default={}, description="文件完整性审核结果(委托单/原始记录是否缺失)")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
@@ -327,16 +327,15 @@ class FormatAuditOutput(BaseModel):
     rptContexAudit: str = Field(..., description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
 
 
-class KeyinfoAuditInput(BaseModel):
-    """关键信息一致性审核节点输入"""
+class ContextAuditInput(BaseModel):
+    """上下文一致性审核节点输入"""
     reportText: str = Field(..., description="报告全文文本")
-    limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据(人员、证书、职称等)")
-    reportData: dict = Field(default={}, description="报告结构化数据(检测依据、人员、参建单位等)")
+    reportData: dict = Field(default={}, description="报告中抽取的关键结构化数据")
 
 
-class KeyinfoAuditOutput(BaseModel):
-    """关键信息一致性审核节点输出"""
-    keyinfoResult: dict = Field(..., description="关键信息一致性审核结果")
+class ContextAuditOutput(BaseModel):
+    """上下文一致性审核节点输出"""
+    contextResult: dict = Field(..., description="上下文一致性审核结果（passed/issues/suggestions/status/items）")
 
 
 class CompletenessAuditInput(BaseModel):
@@ -475,7 +474,7 @@ class BasicGroupInput(BaseModel):
     """基础信息审核分组节点输入"""
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
-    keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
+    contextResult: dict = Field(default={}, description="上下文一致性审核结果")
 
 
 class BasicGroupOutput(BaseModel):
@@ -524,7 +523,7 @@ class SummaryAuditInput(BaseModel):
     # 基础信息审核（3 个子维度）
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
+    contextResult: dict = Field(default={}, description="上下文一致性审核结果")
     # 多源数据审核（4 个子维度）
     completenessResult: dict = Field(default={}, description="文件完整性审核结果")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
