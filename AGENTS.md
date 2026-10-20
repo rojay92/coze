@@ -18,7 +18,8 @@
 | entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=10）：用统一变量 `reportNo` 调用 LIMS 接口获取委托单**结构化数据**，将 LIMS 中文 key 映射为英文驼峰（projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams），输出 `entrustData`，并由结构化数据拼装 `entrustTexts`（委托单文本，供完整性/一致性审核判断是否存在）；LIMS 未返回时优雅降级为空。位于两侧抽取汇聚之后、四类分组之前 | - | - |
 | equipment_extract | `nodes/equipment_extract_node.py` | agent | 原始记录仪器清单抽取：**正则优先（零 token）**，按"主要仪器设备名称及编号"锚点与"仪器编号"单元格抓取名称/编号对；正则命中不足 3 台时才启用大模型兜底（仅传入"仪器/设备"关键词附近片段，≤12000 字符）识别非常规格式；输出 `equipmentCodes` 与 `equipmentList`。**输入仅 `originTexts`（已删除 `originBaseData`）；不再在节点内合并上游已抽取 equipment（避免与 aux_structured_extract 并行时读取同一全局键的时序问题），合并去重下沉到 `record_extract_group` 汇聚节点执行** | - | `config/equipment_extract_llm_cfg.json` |
 | record_testdata_extract | `nodes/record_testdata_extract_node.py` | agent | 原始记录**实验数据**抽取（与 equipment_extract 并行）：从原始记录文本专门抽取检测项目、设计等级、检测依据、逐行实测数据 `dataRows`、判定结论，输出 `recordTestData`；原文为空时不调 LLM | - | `config/record_testdata_extract_llm_cfg.json` |
-| cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；使用统一变量 `reportNo` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面数据，与报告封面比对一致性；LIMS 不可用时标记 skipped | - | `config/cover_audit_llm_cfg.json` |
+| cover_lims_fetch | `nodes/cover_lims_fetch_node.py` | task | 按统一变量 `reportNo` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面并字段化，输出 `limsCoverData`/`coverLimsStatus`（ok/empty/error），失败重试 1 次且不阻断 | - | - |
+| cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；先用代码做 9 个封面字段级比对（`fieldDiff`），再交大模型出结论；LIMS 状态非 ok 时标记 skipped 不判定 | - | `config/cover_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核文档格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核错别字与语言逻辑 | - | `config/typo_logic_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（工程/参建单位/检测依据废止/人员证书职称/仪器/委托编号）；**已加空数据守卫**：LIMS 参考数据缺失时相关项降级为"待确认"，不误报"未找到/未备案/不一致" | - | - |
@@ -47,7 +48,7 @@
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
+**注意**：12 个子维度审核节点（cover_audit / format_audit / typo_logic_audit / keyinfo_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
 【入参校验（菱形）→ 源数据提取（正方形）→ 两侧并行分出】
@@ -62,14 +63,16 @@
     → record_extract_group(透传汇聚，单条 list 边收拢)
 → report_extract_group 与 record_extract_group **同层并列**，分别连边到 entrust_fetch(委托单获取, LIMS type=10 结构化) →
 
-四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
+LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch → 四类分组
+
+四类审核分组透传节点（每个分组作为 cover_lims_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
 - basic_group → [cover_audit, format_audit, typo_logic_audit, keyinfo_audit]
 - multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit, lims_fetch_standard→standard_audit]
 - qualification_group → qualif_scope_fetch → [qualification_audit]
 → 12 个子维度审核结果先按分组汇聚到 4 个透传收集器（basic_collector / multi_collector / compliance_collector / qualification_collector）→ 4 个收集器以单条 list 边单次汇聚 → summary_audit → report_webview(生成网页应用URL) → END
-- **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_audit）统一使用 `reportNo`，不再各自解析编号明细
+- **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_lims_fetch）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）节点已合并入 `structured_extract`；封面判断与字段抽取已**再次拆分为独立节点 `cover_extract`**（与 `number_extract` 并列，报告侧三路并行），`structured_extract` SP 已删除封面章节与 `coverData` 输出
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - **关联键 reportId 归属**：现已改由公共上游 `extract_inputs`（报告数据提取）唯一产出（`RP` + 报告文本 md5 前16位，跨进程稳定），下游**只读不写**——`structured_extract`（入库 `report_id`）与 `aux_structured_extract`（`originRecordData.reportId`）读到同一个值；`number_extract` 不再产出 reportId。**注意：任何与产出节点同层的并行节点都不能再写 reportId，否则触发 `InvalidUpdateError: At key 'reportId'`**
@@ -111,7 +114,7 @@
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 reportLibrary/entrustLibrary/originLibrary
 - number_extract / structured_extract / cover_extract / aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
-- cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
+- cover_lims_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据并字段化；cover_audit 不再直连工作流，改为"代码字段级比对（fieldDiff）+ 大模型出结论"
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - `lims_fetch_instrument` / `lims_fetch_standard` 分别调用资源库工作流 `dzm_lims_http_request_verify`（type=1 仪器 / type=2 标准）获取 LIMS 仪器/标准数据，输出独立状态键 `limsInstrumentData` / `limsStandardData`，分别供 instrument_audit / standard_audit 消费。仪器出参取 `dev` 字段、标准出参取 `std` 字段（均为 JSON 字符串）内的 `data` 列表
 - 其余审核维度（keyinfo/completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/qualification）为代码化节点（task），基于结构化字段做确定性比对；keyinfo/qualification 因 lims_system_fetch 删除而失去 LIMS 参考数据，已加空数据守卫降级（待确认/跳过）

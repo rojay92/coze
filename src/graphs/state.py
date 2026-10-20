@@ -61,6 +61,9 @@ class GlobalState(BaseModel):
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
+    # ---- LIMS 封面取数 ----
+    limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_verify type=3 获取并字段化）")
+    coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="机构资质范围取数状态（ok/empty/error、行数、错误信息）")
@@ -256,6 +259,17 @@ class CoverExtractOutput(BaseModel):
     coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount}")
 
 
+class CoverLimsFetchInput(BaseModel):
+    """LIMS 封面获取节点输入"""
+    reportNo: str = Field(default="", description="报告编号，用于向 LIMS 系统查询封面数据")
+
+
+class CoverLimsFetchOutput(BaseModel):
+    """LIMS 封面获取节点输出"""
+    limsCoverData: dict = Field(..., description="LIMS 封面数据（字段化：reportNo/engName/entrustUnit/sampleName/sampleNo/issueDate/testUnit/archivesName 等）")
+    coverLimsStatus: dict = Field(..., description="取数状态：{status: ok|empty|error, message, httpCode, elapsedMs, fieldCount}")
+
+
 class AuxStructuredExtractInput(BaseModel):
     """原始记录基础数据抽取节点输入"""
     reportId: str = Field(default="", description="报告业务ID（关联键，由编号抽取节点产出，并行分支共用）")
@@ -285,6 +299,9 @@ class CoverAuditInput(BaseModel):
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportNo: str = Field(default="", description="报告编号（统一变量），用于调用 LIMS 工作流获取系统封面数据")
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（代码字段级比对的报告侧数据）")
+    limsCoverData: dict = Field(default={}, description="LIMS 封面数据（代码字段级比对的系统侧数据）")
+    coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error），非 ok 时跳过比对")
 
 
 class CoverAuditOutput(BaseModel):

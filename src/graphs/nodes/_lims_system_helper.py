@@ -15,11 +15,13 @@ _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
 LIMS_TYPE_INSTRUMENT: str = "1"
 LIMS_TYPE_STANDARD: str = "2"
+LIMS_TYPE_COVER: str = "3"
 LIMS_TYPE_ENTRUST: str = "10"
 
 # LIMS 工作流出参字段（均为 JSON 字符串）：仪器数据在 dev、标准在 std、封面在 cover
 LIMS_FIELD_INSTRUMENT: str = "dev"
 LIMS_FIELD_STANDARD: str = "std"
+LIMS_FIELD_COVER: str = "cover"
 
 
 def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]:
@@ -173,3 +175,72 @@ def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
     """
     data = _call_lims_workflow(LIMS_TYPE_ENTRUST, _build_lims_input("entrust", report_no))
     return _parse_dict_field(data, "entrust")
+
+
+def fetch_cover(report_no: Optional[str]) -> Dict[str, Any]:
+    """获取 LIMS 封面数据（type=3，出参取 cover 字段）
+
+    返回 {"status": ok|empty|error, "message": str, "fields": dict, "text": str, "fieldCount": int}
+    status=empty 表示编号缺失或 LIMS 未返回有效封面字段；status=error 表示接口异常。
+    """
+    report_no_text: str = (report_no or "").strip()
+    if not report_no_text:
+        return {
+            "status": "empty",
+            "message": "缺少报告编号，无法向 LIMS 查询封面",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+        }
+
+    input_data: str = json.dumps({"reportNo": report_no_text}, ensure_ascii=False)
+    data = _call_lims_workflow(LIMS_TYPE_COVER, input_data)
+    if data is None:
+        return {
+            "status": "error",
+            "message": "LIMS 封面接口调用失败（网络异常或返回错误码）",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+        }
+
+    raw_cover: Any = data.get(LIMS_FIELD_COVER)
+    cover_obj: Any = raw_cover
+    if isinstance(raw_cover, str):
+        try:
+            cover_obj = json.loads(raw_cover)
+        except Exception:
+            cover_obj = raw_cover
+
+    # 封面对象可能包一层 {"data": {...}}
+    fields_raw: Any = cover_obj
+    if isinstance(cover_obj, dict) and isinstance(cover_obj.get("data"), dict):
+        fields_raw = cover_obj.get("data")
+
+    fields: Dict[str, Any] = {}
+    if isinstance(fields_raw, dict):
+        for key, value in fields_raw.items():
+            if value is None:
+                continue
+            if str(value).strip() == "":
+                continue
+            fields[str(key)] = value
+
+    if not fields:
+        return {
+            "status": "empty",
+            "message": f"LIMS 未返回封面数据（报告编号：{report_no_text}）",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+        }
+
+    text: str = fields_raw if isinstance(fields_raw, str) else json.dumps(fields_raw, ensure_ascii=False)
+    return {
+        "status": "ok",
+        "message": f"LIMS 封面获取成功（报告编号：{report_no_text}）",
+        "fields": fields,
+        "text": text,
+        "fieldCount": len(fields),
+    }
+
