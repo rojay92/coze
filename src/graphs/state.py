@@ -46,8 +46,6 @@ class GlobalState(BaseModel):
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
-    typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
     # ---- 多源数据审核 ----
     completenessResult: dict = Field(default={}, description="文件完整性审核结果(委托单/原始记录是否缺失)")
@@ -92,12 +90,12 @@ class GlobalState(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
-    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
 
@@ -123,12 +121,12 @@ class GraphOutput(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
-    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
@@ -318,19 +316,8 @@ class FormatAuditInput(BaseModel):
 
 
 class FormatAuditOutput(BaseModel):
-    """文档内容格式审核节点输出"""
-    formatResult: dict = Field(..., description="文档内容格式审核结果")
-
-
-class TypoLogicAuditInput(BaseModel):
-    """错别字与语言逻辑审核节点输入"""
-    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-
-
-class TypoLogicAuditOutput(BaseModel):
-    """错别字与语言逻辑审核节点输出"""
-    typoResult: dict = Field(..., description="错别字与语言逻辑审核结果")
+    """文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
+    rptContexAudit: str = Field(..., description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
 
 
 class KeyinfoAuditInput(BaseModel):
@@ -481,8 +468,7 @@ class QualificationAuditOutput(BaseModel):
 class BasicGroupInput(BaseModel):
     """基础信息审核分组节点输入"""
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
-    typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
 
 
@@ -527,11 +513,10 @@ class QualificationGroupOutput(BaseModel):
 
 
 class SummaryAuditInput(BaseModel):
-    """汇总节点输入（12 个子维度审核结果直接汇聚）"""
-    # 基础信息审核（4 个子维度）
+    """汇总节点输入（11 个子维度审核结果直接汇聚）"""
+    # 基础信息审核（3 个子维度）
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
-    typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
     # 多源数据审核（4 个子维度）
     completenessResult: dict = Field(default={}, description="文件完整性审核结果")
@@ -560,12 +545,12 @@ class SummaryAuditOutput(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
-    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
 
