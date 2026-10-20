@@ -261,8 +261,8 @@ class CoverExtractOutput(BaseModel):
 
 class CoverLimsFetchInput(BaseModel):
     """LIMS 封面获取节点输入"""
-    reportCode: str = Field(default="", description="LIMS 报告编号入参（映射到 LIMS 请求体 reportCode，为空时由 reportNo 映射生成）")
-    reportNo: str = Field(default="", description="报告编号（映射源，来自上游报告编号抽取/封面抽取）")
+    reportCode: str = Field(default="", description="提取到的报告编号（LIMS 请求体 reportCode 取值，为空时由 reportNo 映射生成）")
+    reportNo: str = Field(default="", description="报告编号（映射源，来自上游编号抽取节点 number_extract）")
 
 
 class CoverLimsFetchOutput(BaseModel):

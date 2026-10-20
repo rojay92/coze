@@ -231,7 +231,7 @@ def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
     if not fields:
         return {
             "status": "empty",
-            "message": f"LIMS 未返回封面数据（报告编号：{report_no_text}）",
+            "message": f"LIMS 未返回封面数据（报告编号：{report_code_text}）",
             "fields": {},
             "text": "",
             "fieldCount": 0,
@@ -240,7 +240,7 @@ def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
     text: str = fields_raw if isinstance(fields_raw, str) else json.dumps(fields_raw, ensure_ascii=False)
     return {
         "status": "ok",
-        "message": f"LIMS 封面获取成功（报告编号：{report_no_text}）",
+        "message": f"LIMS 封面获取成功（报告编号：{report_code_text}）",
         "fields": fields,
         "text": text,
         "fieldCount": len(fields),

@@ -22,7 +22,7 @@ _CODE_PREFIX_PATTERN: str = r"^(?:报告编号|报告书编号|编号|报告号|
 
 
 def _to_report_code(report_no: str) -> str:
-    """把上游 reportNo 映射为 LIMS 请求体中的 reportCode
+    """把上游 reportNo 映射为 LIMS 请求体中的 reportCode（提取到的报告编号）
 
     规则：全角转半角 → 去首尾空白 → 去噪前缀（报告编号：/No./编号 等）→ 去内部空白。
     保留原始字母大小写，LIMS 侧为精确匹配。
@@ -54,7 +54,7 @@ def cover_lims_fetch_node(
 ) -> CoverLimsFetchOutput:
     """
     title: 报告封面获取(LIMS)
-    desc: 节点入参 reportCode 为 LIMS 报告编号（由 reportNo 在节点内映射生成：全角转半角、去噪前缀与空白），据此调用 LIMS 工作流（type=3）获取系统侧封面数据并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不中断主流程。
+    desc: 节点入参 reportCode（提取到的报告编号）由 reportNo 在节点内映射生成（全角转半角、去噪前缀、去空白；reportCode 为空时回退 reportNo），并以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不中断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
