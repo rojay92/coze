@@ -54,7 +54,6 @@ class GlobalState(BaseModel):
     # ---- 合规性审核 ----
     instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
     standardResult: dict = Field(default={}, description="标准适配及废止审核结果")
-    codingResult: dict = Field(default={}, description="编码合规审核结果")
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
@@ -81,8 +80,8 @@ class GlobalState(BaseModel):
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
-    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
@@ -112,8 +111,8 @@ class GraphOutput(BaseModel):
     """工作流输出（结束节点变量名称与类型与资源库报告审核工作流 Report_Approval2_R 保持一致）"""
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
-    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")
@@ -433,7 +432,8 @@ class CodingAuditInput(BaseModel):
 
 class CodingAuditOutput(BaseModel):
     """编码合规审核节点输出"""
-    codingResult: dict = Field(..., description="编码合规审核结果")
+    rptNoAudit: str = Field(..., description="报告侧编号（报告/委托/任务/样品编号）编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    NoAudit: str = Field(..., description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
 
 
 class QualifScopeFetchInput(BaseModel):
@@ -494,7 +494,8 @@ class ComplianceGroupInput(BaseModel):
     """合规性审核分组节点输入"""
     instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
     standardResult: dict = Field(default={}, description="标准适配及废止审核结果")
-    codingResult: dict = Field(default={}, description="编码合规审核结果")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
 
 
 class ComplianceGroupOutput(BaseModel):
@@ -524,9 +525,10 @@ class SummaryAuditInput(BaseModel):
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果")
     # 合规性审核（3 个子维度）
-    codingResult: dict = Field(default={}, description="编码合规审核结果")
     instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
     standardResult: dict = Field(default={}, description="标准适配及废止审核结果")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
     # 资质审核（1 个子维度）
     qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
 
@@ -537,8 +539,8 @@ class SummaryAuditOutput(BaseModel):
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="编号及关键信息一致性审核结论文本")
-    NoAudit: List[str] = Field(default=[], description="编号及关键信息一致性审核问题清单")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="标准适配及废止审核结论文本")

@@ -31,7 +31,7 @@
 | lims_fetch_standard | `nodes/lims_fetch_standard_node.py` | task | LIMS 标准数据获取：标准规范审核前，用报告编号调用 LIMS 工作流（**type=2**，出参取 `std` 字段内的 data 列表）获取标准规范数据，输出独立状态键 `limsStandardData`，供 standard_audit 消费（合规性分组并行分支之一） | - | - |
 | standard_audit | `nodes/standard_audit_node.py` | task | 标准适配及是否废止审核，基于本分支前置获取的 LIMS 标准数据 `limsStandardData` | - | - |
 | coding_rule_fetch | `nodes/coding_rule_fetch_node.py` | task | 编码规则获取（双通道）：通道1 按领域名称调用资源库工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【工作流开始节点输入参数】，出参 output 规则原文），通道2 兜底检索工作区 `coding_rules` 数据集；位于合规性审核分组内、编码规则审核之前（coding_rule_fetch → coding_audit） | - | - |
-| coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则与五类编号（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`/`originNo`）交大模型判断，长度含分隔符、先比长度再逐段比对、重复编号只审一次、规则中未含该类编号规则时不审；无规则或无编号时标记 skipped | - | `config/coding_audit_llm_cfg.json` |
+| coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则与五类编号（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`/`originNo`）交大模型判断，长度含分隔符、先比长度再逐段比对、重复编号只审一次、规则中未含该类编号规则时不审；无规则/无编号时分别输出「待确认」/「通过」；输出按编号类型分桶：报告侧四类 → `rptNoAudit`，`originNo` → `NoAudit`（均为 JSON 字符串，仅含不通过项，字段 Summary/match/type/value） | - | `config/coding_audit_llm_cfg.json` |
 | qualif_scope_fetch | `nodes/qualif_scope_fetch_node.py` | task | 机构资质范围取数：按 `lyName` 调用资源库工作流 `dzm_qualification_search`（`7698428027038056498`）拉取 qualif_param 资质记录（领域级全量：其余 4 个条件传 `%` 通配），归一化出 领域/项目/参数/标准名/标准编号/级别；失败或空数据降级 `empty`/`error` 不阻断 | - | - |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围预审（纯代码比对）：领域 → 检测项目 → 检测参数（**资质记录参数为空则跳过该条**）→ CMA/CNAS 级别（按报告**正文标识**判定）→ 标准名称/编号一致性；空数据降级"跳过"，不误报"不通过" | - | - |
 | basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 个子维度（cover_audit/format_audit/keyinfo_audit） | - | - |
@@ -90,13 +90,14 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，报告数据库入库在 structured_extract 完成；原始记录入库节点已删除，aux_structured_extract 与 entrust_fetch 完成后资料即就绪，之后进入审核阶段
 
 ### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
-共 19 个变量：在 18 个对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）的变量（7 个数组 `DevAudit/tepAudit/NoAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 11 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit`）基础上，额外输出 `reportUrl`（审核结果网页访问URL）。
+共 19 个变量：在 18 个对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）的变量（6 个数组 `DevAudit/tepAudit/contexAudit/DataAudit/StdAudit/DateAudit` + 13 个字符串 `rptDevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/rptNoAudit/NoAudit/InvalidRpt/rptDateAudit/rptCoverAudit/inputError`）基础上，额外输出 `reportUrl`（审核结果网页访问URL）。
 由 `summary_audit_node.py` 从四类分组 sub_details 生成，映射关系：
 
 | 输出变量 | 来源审核维度 |
 |---------|------------|
 | rptCoverAudit | 封面内容审核：JSON 字符串 `{"status":"通过/不通过/待确认","comparisons":[{"field","cover","system","matched"}]}`；`matched` 取 一致/不一致/待确认 |
-| rptNoAudit / NoAudit | 关键信息一致性审核 + 编码合规审核 |
+| rptNoAudit | 报告侧编号（报告/委托/任务/样品编号）编码审核：JSON 字符串 `{"details":[{"Summary","match","type","value"}],"status"}`，仅含不通过项；规则缺失/无编号 → `待确认`/`通过` |
+| NoAudit | 原始记录编号 `originNo` 编码审核：结构同 `rptNoAudit`；由 coding_audit 按 `type` 分桶输出（原 `List[str]` 已改为 `str`） |
 | rptDataAudit / DataAudit | 原始记录一致性审核 + 委托单一致性审核 |
 | rptStdAudit / StdAudit | 标准适配及废止审核 |
 | rptDateAudit / DateAudit | 日期逻辑审核 |

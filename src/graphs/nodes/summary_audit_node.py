@@ -77,6 +77,56 @@ def _dim_text(result: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _parse_coding_audit(raw: Any) -> Dict[str, Any]:
+    """解析编码审核结果（JSON 字符串：details + status），解析失败返回空字典"""
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        logger.warning("编码审核结果解析失败，按空结果处理: %s", text[:200])
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _coding_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取编码审核 details"""
+    items = payload.get("details", [])
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _coding_issues(payloads: List[Dict[str, Any]]) -> List[str]:
+    """编码审核问题清单（报告侧 + 原始记录侧）"""
+    issues: List[str] = []
+    for payload in payloads:
+        for item in _coding_items(payload):
+            code_type = str(item.get("type", "") or "").strip() or "编号"
+            value = str(item.get("value", "") or "").strip()
+            summary = str(item.get("Summary", "") or item.get("summary", "") or "").strip()
+            if value:
+                issues.append(f"{code_type} {value} 不符合编码规则：{summary or '未知原因'}")
+            else:
+                issues.append(f"{code_type} 不符合编码规则：{summary or '未知原因'}")
+    return issues
+
+
+def _coding_status(payloads: List[Dict[str, Any]]) -> str:
+    """编码审核状态：任一侧不通过即不通过；任一侧待确认则待确认"""
+    statuses = [str(payload.get("status", "") or "").strip() for payload in payloads]
+    if "不通过" in statuses:
+        return "不通过"
+    if any(status == "待确认" for status in statuses):
+        return "待确认"
+    if all(status == "通过" for status in statuses):
+        return "通过"
+    return "待确认"
+
+
 _COVER_OK_MATCHED = {"一致", "匹配", "通过", "相同", "符合"}
 
 
@@ -215,6 +265,19 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
+    # 编码规则审核结果（两侧 JSON）：派生问题清单
+    coding_payloads: List[Dict[str, Any]] = [
+        _parse_coding_audit(state.rptNoAudit),
+        _parse_coding_audit(state.NoAudit),
+    ]
+    coding_issues: List[str] = _coding_issues(coding_payloads)
+    coding_status: str = _coding_status(coding_payloads)
+    coding_dim: Dict[str, Any] = (
+        {"passed": coding_status == "通过", "status": coding_status, "issues": coding_issues}
+        if (str(state.rptNoAudit or "").strip() or str(state.NoAudit or "").strip())
+        else {}
+    )
+
     # 封面内容审核结果（结构化 JSON）：派生问题清单
     cover_payload = _parse_cover_audit(state.rptCoverAudit)
     cover_issues = _cover_issues(cover_payload)
@@ -247,7 +310,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
         ("多源数据审核", DIM_RECORD, state.recordResult),
         ("多源数据审核", DIM_DATE, state.dateLogicResult),
-        ("合规性审核", DIM_CODING, state.codingResult),
+        ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, state.instrumentResult),
         ("合规性审核", DIM_STANDARD, state.standardResult),
         ("资质审核", DIM_QUALIFICATION, state.qualificationResult),
@@ -304,7 +367,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     date_r = _dim_result(sub_details_all, DIM_DATE)
     instrument_r = _dim_result(sub_details_all, DIM_INSTRUMENT)
     standard_r = _dim_result(sub_details_all, DIM_STANDARD)
-    coding_r = _dim_result(sub_details_all, DIM_CODING)
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
 
     conclusion = str(final_report.get("conclusion", "") or "")
@@ -315,8 +377,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         finalReport=final_report,
         rptResult=rpt_result,
         rptCoverAudit=str(state.rptCoverAudit or ""),
-        rptNoAudit=_join_text(_dim_text(keyinfo_r), _dim_text(coding_r)),
-        NoAudit=_extract_issues(keyinfo_r) + _extract_issues(coding_r),
+        rptNoAudit=str(state.rptNoAudit or ""),
+        NoAudit=str(state.NoAudit or ""),
         rptDataAudit=_join_text(_dim_text(record_r), _dim_text(entrust_r)),
         DataAudit=_extract_issues(record_r) + _extract_issues(entrust_r),
         rptStdAudit=_dim_text(standard_r),
