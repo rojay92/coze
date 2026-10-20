@@ -20,7 +20,7 @@
 | record_testdata_extract | `nodes/record_testdata_extract_node.py` | agent | 原始记录**实验数据**抽取（与 equipment_extract 并行）：从原始记录文本专门抽取检测项目、设计等级、检测依据、逐行实测数据 `dataRows`、判定结论，输出 `recordTestData`；原文为空时不调 LLM | - | `config/record_testdata_extract_llm_cfg.json` |
 | cover_lims_fetch | `nodes/cover_lims_fetch_node.py` | task | 节点入参 `reportCode`（提取到的报告编号，由 `reportNo` 在节点内映射：全角转半角/去噪前缀/去空白，`reportCode` 为空时回退 `reportNo`），以 `{"reportCode": 值}` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面并字段化，输出 `limsCoverData`/`coverLimsStatus`（ok/empty/error），失败重试 1 次且不阻断 | - | - |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；先用代码做 9 个封面字段级比对（`fieldDiff`），再交大模型出结论；LIMS 状态非 ok 时标记 skipped 不判定 | - | `config/cover_audit_llm_cfg.json` |
-| format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核文档格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
+| format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核文档内容格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式） | - | `config/format_audit_llm_cfg.json` |
 | typo_logic_audit | `nodes/typo_logic_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核错别字与语言逻辑 | - | `config/typo_logic_audit_llm_cfg.json` |
 | keyinfo_audit | `nodes/keyinfo_audit_node.py` | task | 关键信息一致性审核（工程/参建单位/检测依据废止/人员证书职称/仪器/委托编号）；**已加空数据守卫**：LIMS 参考数据缺失时相关项降级为"待确认"，不误报"未找到/未备案/不一致" | - | - |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
@@ -101,7 +101,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | rptDataAudit / DataAudit | 原始记录一致性审核 + 委托单一致性审核 |
 | rptStdAudit / StdAudit | 标准适配及废止审核 |
 | rptDateAudit / DateAudit | 日期逻辑审核 |
-| rptContexAudit / contexAudit | 文档格式审核（contexAudit 取"审核内容"中 match=不通过 条目） |
+| rptContexAudit / contexAudit | 文档内容格式审核（contexAudit 取"审核内容"中 match=不通过 条目） |
 | rptDevAudit / DevAudit | 仪器适配与超期审核 |
 | rptJudgAudit / tepAudit | 错别字与语言逻辑审核 |
 | InvalidOrg | 检测项目与参数资质范围审核 |

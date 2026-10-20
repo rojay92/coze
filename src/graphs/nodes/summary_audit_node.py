@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 # 各审核子维度在分组 sub_details 中的键名
 DIM_COVER = "封面内容审核"
-DIM_FORMAT = "文档格式审核"
+DIM_FORMAT = "文档内容格式审核"
 DIM_TYPO = "错别字与语言逻辑审核"
 DIM_KEYINFO = "关键信息一致性审核"
 DIM_COMPLETENESS = "文件完整性审核"
@@ -55,7 +55,7 @@ def _dim_text(result: Dict[str, Any]) -> str:
         reason = str(result.get("reason", "") or "").strip()
         return f"跳过：{reason}" if reason else "跳过该维度审核"
     issues = _extract_issues(result)
-    # 无顶层 issues 但含维度自带总述时（如文档格式审核），直接使用总述
+    # 无顶层 issues 但含维度自带总述时（如文档内容格式审核），直接使用总述
     overall = str(result.get("overall_summary", "") or "").strip()
     if not issues and overall:
         return overall
@@ -75,7 +75,7 @@ def _dim_text(result: Dict[str, Any]) -> str:
 
 
 def _format_issues(result: Dict[str, Any]) -> List[str]:
-    """文档格式审核问题清单：优先取"审核内容"中 match=不通过 的条目，回落顶层 issues"""
+    """文档内容格式审核问题清单：优先取"审核内容"中 match=不通过 的条目，回落顶层 issues"""
     items = result.get("审核内容", [])
     out: List[str] = []
     if isinstance(items, list):
@@ -108,7 +108,7 @@ def _dim_status(result: Dict[str, Any]) -> str:
     issues = _extract_issues(result)
     if issues:
         return "通过" if result.get("passed") is True else "不通过"
-    # 文档格式审核：审核内容中存在不通过项
+    # 文档内容格式审核：审核内容中存在不通过项
     if _format_issues(result):
         return "不通过"
     checks = result.get("checks", [])

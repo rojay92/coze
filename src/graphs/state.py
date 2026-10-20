@@ -46,7 +46,7 @@ class GlobalState(BaseModel):
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档格式审核结果")
+    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
     typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
     # ---- 多源数据审核 ----
@@ -92,8 +92,8 @@ class GlobalState(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
@@ -123,8 +123,8 @@ class GraphOutput(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
@@ -311,15 +311,15 @@ class CoverAuditOutput(BaseModel):
 
 
 class FormatAuditInput(BaseModel):
-    """文档格式审核节点输入"""
+    """文档内容格式审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
 
 
 class FormatAuditOutput(BaseModel):
-    """文档格式审核节点输出"""
-    formatResult: dict = Field(..., description="文档格式审核结果")
+    """文档内容格式审核节点输出"""
+    formatResult: dict = Field(..., description="文档内容格式审核结果")
 
 
 class TypoLogicAuditInput(BaseModel):
@@ -481,7 +481,7 @@ class QualificationAuditOutput(BaseModel):
 class BasicGroupInput(BaseModel):
     """基础信息审核分组节点输入"""
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档格式审核结果")
+    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
     typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
 
@@ -530,7 +530,7 @@ class SummaryAuditInput(BaseModel):
     """汇总节点输入（12 个子维度审核结果直接汇聚）"""
     # 基础信息审核（4 个子维度）
     coverResult: dict = Field(default={}, description="封面内容审核结果")
-    formatResult: dict = Field(default={}, description="文档格式审核结果")
+    formatResult: dict = Field(default={}, description="文档内容格式审核结果")
     typoResult: dict = Field(default={}, description="错别字与语言逻辑审核结果")
     keyinfoResult: dict = Field(default={}, description="关键信息一致性审核结果")
     # 多源数据审核（4 个子维度）
@@ -560,8 +560,8 @@ class SummaryAuditOutput(BaseModel):
     StdAudit: List[str] = Field(default=[], description="标准适配及废止审核问题清单")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContexAudit: str = Field(default="", description="文档格式审核结论文本")
-    contexAudit: List[str] = Field(default=[], description="文档格式审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结论文本")
+    contexAudit: List[str] = Field(default=[], description="文档内容格式审核问题清单")
     rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
     DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
