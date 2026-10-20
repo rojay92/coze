@@ -9,9 +9,10 @@
 | source_data_extract | `nodes/source_data_extract_node.py` | task | **源数据提取**：统一入口正方形 task 透传节点，将「报告数据提取」与「原始记录数据提取」作为两条并列分支并行启动 | - | - |
 | extract_inputs | `nodes/input_extract_node.py` | task | **报告数据提取**：仅处理报告文件（reportfiles），做健壮全文提取（文本层/多模态OCR/扫描版PDF逐页OCR兜底）并存入知识库，产出 `reportText`/`reportLibrary`，同时生成报告侧关联键 `reportId`（按报告文本 md5 生成，跨进程稳定）。与 `origin_input_extract` 从 `source_data_extract` 并行分出 | - | - |
 | number_extract | `nodes/number_extract_node.py` | agent | 编号抽取：从报告原文提取报告编号/委托编号/任务编号/样品编号四类编号，分别输出统一变量 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号），各取首个非空值，供后续所有节点使用 | - | `config/number_extract_llm_cfg.json` |
-| structured_extract | `nodes/structured_extract_node.py` | agent | 报告基础数据抽取（三合一）：按"已解析文本 > 知识库"获取报告原文，按提示词输入 `reportText`/`isCover` **一次大模型调用**完成①基础信息抽取②检测依据标准抽取（`detectionStandards`）③封面判断与字段抽取（`coverData` 内嵌 `isCover`）；将提示词英文输出字段归一化为英文驼峰字段（engName/testUnit/testDate/archivesName/equipment/testUsers/detectionStandards 等），汇总编号抽取节点产出的四类编号统一变量（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`），优先复用 number_extract 产出的 `reportId`（缺省时兜底生成）；**并将报告结构化数据写入 report_records 表**（失败时记录警告并继续，不阻断后续审核）；报告编号优先使用统一变量 `reportNo` | - | `config/structured_extract_llm_cfg.json` |
+| structured_extract | `nodes/structured_extract_node.py` | agent | 报告基础数据抽取：按"已解析文本 > 知识库"获取报告原文，**一次大模型调用**完成①基础信息抽取②检测依据标准抽取（`detectionStandards`）（封面抽取已拆分为独立节点 `cover_extract`，本节点不抽封面、不输出 `coverData`）；将提示词英文输出字段归一化为英文驼峰字段（engName/testUnit/testDate/archivesName/equipment/testUsers/detectionStandards 等），汇总编号抽取节点产出的四类编号统一变量（`reportNo`/`entrustNo`/`taskNo`/`sampleNo`），优先复用 number_extract 产出的 `reportId`（缺省时兜底生成）；**并将报告结构化数据写入 report_records 表**（失败时记录警告并继续，不阻断后续审核）；报告编号优先使用统一变量 `reportNo` | - | `config/structured_extract_llm_cfg.json` |
 | origin_input_extract | `nodes/origin_input_extract_node.py` | task | **原始记录数据提取**：仅处理原始记录文件数组（orginfiles），逐份健壮全文提取并存入知识库，产出 `originTexts`/`originLibrary`；与 `extract_inputs` 从 `source_data_extract` 并行分出 | - | - |
-| report_extract_group | `nodes/report_extract_group_node.py` | task | 报告侧（编号抽取/基础数据抽取）透传汇聚节点：不聚合不加工，仅返回 `ok=True`（LangGraph Output 不能为空），把同一父节点的两条并行分支用一条汇聚边收拢。**输入变量为画布展示显式声明，仅保留 9 个报告侧核心字段（lyName/hasCover/testName/reportfiles/checkDate/reportText/reportId/reportNo/reportData），其余原始记录侧/LIMS/入参校验/入库/委托单/审核结果类变量已全部剔除** | - | - |
+| cover_extract | `nodes/cover_extract_node.py` | agent | 报告封面抽取（与编号抽取并列）：入参 `hasCover` 明确为“否”时直接返回无封面；否则取报告首页开头片段（约 3000 字）**一次大模型调用**判断是否为检测报告封面并抽取封面字段（`reportNo`/`engName`/`entrustUnit`/`sampleName`/`sampleNo`/`specification`/`manufacturer`/`entrustDate`/`testDate`/`archivesName`/`issueDate`/`testUnit`/`testCategory`），输出 `coverData`（含 `isCover`）+ `coverStatus`（ok/no_cover/skipped/error）；空文本/异常均降级不阻断 | - | `config/cover_extract_llm_cfg.json` |
+| report_extract_group | `nodes/report_extract_group_node.py` | task | 报告侧（基础数据抽取/编号抽取/封面抽取）汇聚节点：把同一父节点的三条并行分支用一条汇聚边收拢，并把封面抽取结果中报告侧**为空**的基础字段回填到 `reportData`（`reportNo`/`engName`/`entrustUnit`/`sampleName`/`sampleNo`/`entrustDate`/`testDate`/`archivesName`/`issueDate`/`testUnit`/`testCategory`，不覆盖已有值），同时输出 `reportData`/`coverData`/`ok`；封面缺失或失败时原样透传。**输入变量为画布展示显式声明，仅保留 9 个报告侧核心字段（lyName/hasCover/testName/reportfiles/checkDate/reportText/reportId/reportNo/reportData），其余原始记录侧/LIMS/入参校验/入库/委托单/审核结果类变量已全部剔除** | - | - |
 | record_extract_group | `nodes/record_extract_group_node.py` | task | **原始记录侧抽取汇聚**：原始记录侧三个并列细项抽取（基础数据/仪器清单/实验数据）之后的汇聚节点。输入 `originBaseData` + `equipmentList`，负责：①从 `originBaseData.testDate` 映射 `checkDate`（YYYY-MM-DD）供仪器获取(LIMS)使用；②**将 `equipmentList` 合并到 `originBaseData.equipment` 去重后统一转出为 `originRecordData`**（下游一致性/日期/仪器审核统一读该键）。作用是把**同一父节点**的并行子节点用一条汇聚边收拢（平台校验器硬性要求），同时解决并行时序导致的合并失效问题 | - | - |
 | aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取】与仪器清单/实验数据并列（位于最左）| 按"已解析文本 > 知识库"获取原始记录原文，抽取结构化数据（提示词输出键 `originRecordData`，节点读取后**写入全局键 `originBaseData`**，并以 reportId 关联；`originRecordData` 由汇聚节点 `record_extract_group` 统一转出）；原始记录文本为空时直接返回空对象，不调用 LLM，避免幻觉数据污染 | - | `config/aux_structured_extract_llm_cfg.json` |
 | entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=10）：用统一变量 `reportNo` 调用 LIMS 接口获取委托单**结构化数据**，将 LIMS 中文 key 映射为英文驼峰（projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams），输出 `entrustData`，并由结构化数据拼装 `entrustTexts`（委托单文本，供完整性/一致性审核判断是否存在）；LIMS 未返回时优雅降级为空。位于两侧抽取汇聚之后、四类分组之前 | - | - |
@@ -54,8 +55,8 @@
 - source_data_extract(源数据提取，正方形 task 透传节点)：将报告数据提取与原始记录数据提取作为两条并列分支并行启动
 - 两侧并行分出：
   - 报告侧：extract_inputs(**报告数据提取**，产出 reportText/reportLibrary 与关联键 reportId)
-    → 【并行两兄弟】number_extract(编号抽取，产出统一变量 reportNo) ∥ structured_extract(报告基础数据抽取 + **报告入库 report_records**)
-    → report_extract_group(透传汇聚，单条 list 边收拢)
+    → 【并行三兄弟】number_extract(编号抽取，产出统一变量 reportNo) ∥ structured_extract(报告基础数据抽取 + **报告入库 report_records**) ∥ cover_extract(报告封面抽取，产出 coverData)
+    → report_extract_group(汇聚：封面缺失字段回填 reportData，单条 list 边收拢)
   - 原始记录侧：origin_input_extract(**原始记录数据提取**，产出 originTexts/originLibrary)
     → **并行三兄弟（同层，基础数据在最左）**：aux_structured_extract(原始记录基础数据抽取) ∥ equipment_extract(仪器清单：正则优先+LLM兜底) ∥ record_testdata_extract(实验数据)
     → record_extract_group(透传汇聚，单条 list 边收拢)
@@ -69,7 +70,7 @@
 - qualification_group → qualif_scope_fetch → [qualification_audit]
 → 12 个子维度审核结果先按分组汇聚到 4 个透传收集器（basic_collector / multi_collector / compliance_collector / qualification_collector）→ 4 个收集器以单条 list 边单次汇聚 → summary_audit → report_webview(生成网页应用URL) → END
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_audit）统一使用 `reportNo`，不再各自解析编号明细
-- **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）、`cover_extract`（封面判断与字段）两节点已合并入 `structured_extract`，LLM 调用由 4 次降为 2 次（number_extract + structured_extract），两个废弃节点的 I/O 定义与配置已删除
+- **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）节点已合并入 `structured_extract`；封面判断与字段抽取已**再次拆分为独立节点 `cover_extract`**（与 `number_extract` 并列，报告侧三路并行），`structured_extract` SP 已删除封面章节与 `coverData` 输出
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - **关联键 reportId 归属**：现已改由公共上游 `extract_inputs`（报告数据提取）唯一产出（`RP` + 报告文本 md5 前16位，跨进程稳定），下游**只读不写**——`structured_extract`（入库 `report_id`）与 `aux_structured_extract`（`originRecordData.reportId`）读到同一个值；`number_extract` 不再产出 reportId。**注意：任何与产出节点同层的并行节点都不能再写 reportId，否则触发 `InvalidUpdateError: At key 'reportId'`**
 - **并行结构（现状）**：`input_validate`（入参校验，菱形 condition 节点）通过后 → `source_data_extract`（正方形 task 透传节点）同时扇出「报告数据提取」与「原始记录数据提取」两条并列主分支；报告侧再并行「编号抽取 / 基础数据抽取」，原始记录侧并行「基础数据 / 仪器清单 / 实验数据 三并列」
@@ -77,6 +78,7 @@
 - **条件边约束（实测）**：同一源节点若要扇出到多个目标，不能复用同一个 path 函数（报 `Branch with name ... already exists`），需为每条条件边定义独立的 path 函数
 - 全局前置取数：`{extract_inputs → [number_extract ∥ structured_extract]} ∥ {origin_input_extract → [aux_structured_extract ∥ equipment_extract ∥ record_testdata_extract]}`，两侧各经 group 透传后汇合于 `entrust_fetch`
 
+- **并行写键归属（报告侧）**：`structured_extract` 只写 `reportData`/`dbStoreResult`；`number_extract` 只写四类编号统一变量与 `reportId`；`cover_extract` 只写 `coverData`/`coverStatus`。三者**同层并行**，严禁同时写同一个全局键（会触发 `InvalidUpdateError`）；封面字段向 `reportData` 的回填**统一在汇聚节点 `report_extract_group` 执行**
 - **并行写键归属（原始记录侧）**：`aux_structured_extract` 只写 `originBaseData`；`equipment_extract` 只写 `equipmentCodes`/`equipmentList`；`record_testdata_extract` 只写 `recordTestData`。三者**同层并行**，严禁同时写同一个全局键（会触发 `InvalidUpdateError`）。**`originRecordData` 与 `checkDate` 统一由汇聚节点 `record_extract_group` 写出**（读取 `originBaseData` 后映射/转出），从而保证并行安全且下游读取键稳定。仪器清单的合并比对下沉到 `instrument_audit`（合并报告 `reportData.equipment`、原始记录 `originRecordData.equipment`、清单节点 `equipmentList` 三方来源）
 - **原始记录细项抽取（仪器清单/实验数据）设计**：`record_testdata_extract` 与 `aux_structured_extract` 存在字段重叠，但分工不同——aux 负责"审核所需的合并视图"（`originRecordData`，供下游一致性比对），细项节点负责**专一任务的完整召回**（独立提示词与独立 token 预算，避免与大 schema 竞争输出长度导致截断）。两者均基于 `originTexts` 独立抽取，无相互依赖，可安全并行；结果写入 `recordTestData` 备用（当前未接入 summary/webview，如需展示或参与比对再接线）。原「原始记录基础数据抽取」节点已删除，基础信息以 `aux_structured_extract` 的 `originRecordData` 为准
 - 四类审核分组为**透传节点**：4 个分组节点（basic_group/multi_group/compliance_group/qualification_group）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；12 个子维度审核节点全部在主图注册，画布上可见
@@ -108,7 +110,7 @@
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 reportLibrary/entrustLibrary/originLibrary
-- number_extract / structured_extract（含原标准抽取与封面抽取职责，三合一）/ aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- number_extract / structured_extract / cover_extract / aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / format_audit / typo_logic_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_audit 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input=报告编号）获取 LIMS 系统封面数据，与报告文件封面做一致性比对
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - `lims_fetch_instrument` / `lims_fetch_standard` 分别调用资源库工作流 `dzm_lims_http_request_verify`（type=1 仪器 / type=2 标准）获取 LIMS 仪器/标准数据，输出独立状态键 `limsInstrumentData` / `limsStandardData`，分别供 instrument_audit / standard_audit 消费。仪器出参取 `dev` 字段、标准出参取 `std` 字段（均为 JSON 字符串）内的 `data` 列表

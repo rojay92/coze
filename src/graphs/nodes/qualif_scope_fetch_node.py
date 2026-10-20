@@ -183,20 +183,22 @@ def _normalize_row(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _fallback_domain(report_data: Any) -> str:
-    """领域名称兜底：从报告结构化数据中取值"""
-    if not isinstance(report_data, dict):
-        return ""
-    for key in ("testCategory", "lyName", "领域名称", "检测领域", "domain"):
-        value: Any = report_data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    cover: Any = report_data.get("coverData")
-    if isinstance(cover, dict):
-        for key in ("testCategory", "lyName", "领域名称", "检测领域"):
-            value = cover.get(key)
+def _fallback_domain(report_data: Any, cover_data: Any = None) -> str:
+    """领域名称兜底：优先封面抽取结果，其次报告结构化数据"""
+    for source in (cover_data, report_data):
+        if not isinstance(source, dict):
+            continue
+        for key in ("testCategory", "lyName", "领域名称", "检测领域", "domain"):
+            value: Any = source.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
+    if isinstance(report_data, dict):
+        cover: Any = report_data.get("coverData")
+        if isinstance(cover, dict):
+            for key in ("testCategory", "lyName", "领域名称", "检测领域"):
+                value = cover.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
     return ""
 
 
@@ -212,7 +214,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
 
     domain: str = (state.lyName or "").strip()
     if not domain:
-        domain = _fallback_domain(state.reportData)
+        domain = _fallback_domain(state.reportData, state.coverData)
 
     if not domain:
         logger.warning("缺少领域名称，跳过机构资质范围取数")

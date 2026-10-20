@@ -13,6 +13,7 @@ from graphs.nodes.source_data_extract_node import source_data_extract_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
+from graphs.nodes.cover_extract_node import cover_extract_node
 from graphs.nodes.origin_input_extract_node import origin_input_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.equipment_extract_node import equipment_extract_node
@@ -73,10 +74,11 @@ builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（
 builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（与报告数据提取并列）
 
 # ---- 阶段二：报告基础数据抽取（与编号抽取并行） ----
-builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+标准+封面抽取+汇总（并写入 report_records）
+builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+检测依据标准+汇总（并写入 report_records）
 
 # ---- 阶段三：报告编号抽取（统一报告编号 reportNo 的源头） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
+builder.add_node("cover_extract", cover_extract_node, metadata={"type": "agent", "llm_cfg": "config/cover_extract_llm_cfg.json"})  # 报告→封面抽取（与编号抽取并列）
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据抽取（与仪器清单/实验数据并列，位于最左）
 # 原始记录抽取并行三兄弟：基础数据 / 仪器清单 / 实验数据
 builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
@@ -138,16 +140,17 @@ builder.add_conditional_edges(
 # ---- 两侧并行：报告数据提取 || 原始记录数据提取（从源数据提取正方形节点并行分出） ----
 builder.add_edge("source_data_extract", "extract_inputs")
 builder.add_edge("source_data_extract", "origin_input_extract")
-# 报告侧：报告数据提取 → （编号抽取 / 基础数据抽取 并列）
+# 报告侧：报告数据提取 → （基础数据抽取 / 编号抽取 / 封面抽取 三并列）
 builder.add_edge("extract_inputs", "structured_extract")
 builder.add_edge("extract_inputs", "number_extract")
+builder.add_edge("extract_inputs", "cover_extract")
 # 原始记录侧：原始记录数据提取 → （基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列，基础数据在最左）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("origin_input_extract", "equipment_extract")
 builder.add_edge("origin_input_extract", "record_testdata_extract")
 builder.add_edge(["aux_structured_extract", "equipment_extract", "record_testdata_extract"], "record_extract_group")
-# 报告侧两分支（编号抽取/基础数据抽取）先经透传节点收拢为一条分支
-builder.add_edge(["structured_extract", "number_extract"], "report_extract_group")
+# 报告侧三条并行分支（基础数据抽取/编号抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
+builder.add_edge(["structured_extract", "number_extract", "cover_extract"], "report_extract_group")
 # 两侧抽取汇聚后分别连边到委托单获取（不同父节点可各自独立连边到同一目标）
 builder.add_edge("report_extract_group", "entrust_fetch")
 builder.add_edge("record_extract_group", "entrust_fetch")

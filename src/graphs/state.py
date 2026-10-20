@@ -58,6 +58,9 @@ class GlobalState(BaseModel):
     instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
     standardResult: dict = Field(default={}, description="标准适配及废止审核结果")
     codingResult: dict = Field(default={}, description="编码合规审核结果")
+    # ---- 封面抽取 ----
+    coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
+    coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="机构资质范围取数状态（ok/empty/error、行数、错误信息）")
@@ -227,7 +230,6 @@ class StructuredExtractInput(BaseModel):
     """报告结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    hasCover: Optional[str] = Field(default=None, description="是否有封面（提示词输入 isCover）")
     reportId: str = Field(default="", description="报告业务ID（由编号抽取节点统一产出，并行分支共用的关联键）")
     reportNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
     entrustNo: str = Field(default="", description="委托编号（编号抽取节点产出）")
@@ -237,8 +239,21 @@ class StructuredExtractInput(BaseModel):
 
 class StructuredExtractOutput(BaseModel):
     """报告基础数据抽取节点输出"""
-    reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据")
+    reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据（基础信息+检测依据标准，不含封面）")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
+
+
+class CoverExtractInput(BaseModel):
+    """报告封面抽取节点输入"""
+    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面（否 时直接跳过封面抽取）")
+
+
+class CoverExtractOutput(BaseModel):
+    """报告封面抽取节点输出"""
+    coverData: dict = Field(..., description="封面抽取结果：isCover/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount}")
 
 
 class AuxStructuredExtractInput(BaseModel):
@@ -420,6 +435,7 @@ class QualifScopeFetchInput(BaseModel):
     """机构资质范围取数节点输入"""
     lyName: str = Field(default="", description="领域名称（按领域拉取机构已拥有的资质范围）")
     reportData: dict = Field(default={}, description="报告结构化数据（领域名称缺失时兜底取值）")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（领域名称兜底取值，优先于 reportData）")
 
 
 class QualifScopeFetchOutput(BaseModel):
@@ -435,6 +451,7 @@ class QualificationAuditInput(BaseModel):
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围取数节点）")
     qualifScopeStatus: dict = Field(default={}, description="机构资质范围取数状态")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
     entrustData: dict = Field(default={}, description="委托单结构化数据(检测项目、检测参数等)")
 
 
@@ -562,12 +579,15 @@ class ReportExtractGroupInput(BaseModel):
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
-
+    coverData: dict = Field(default={}, description="报告封面抽取结果（由报告封面抽取节点产出）")
+    coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error）")
 
 
 class ReportExtractGroupOutput(BaseModel):
-    """报告侧抽取汇聚节点输出（透传，LangGraph 要求 Output 至少包含一个字段）"""
-    ok: bool = Field(default=True, description="透传汇聚通过")
+    """报告侧抽取汇聚节点输出"""
+    reportData: dict = Field(default={}, description="合并封面缺失字段后的报告结构化数据")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
+    ok: bool = Field(default=True, description="汇聚通过标记")
 
 
 class RecordExtractGroupInput(BaseModel):

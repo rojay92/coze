@@ -1,4 +1,4 @@
-"""报告基础数据抽取节点：一次性抽取报告基础信息 + 检测依据标准 + 封面数据，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表。"""
+"""报告基础数据抽取节点：一次性抽取报告基础信息 + 检测依据标准，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表（封面字段由独立的报告封面抽取节点负责）。"""
 import logging
 from typing import Any, Dict, List
 
@@ -15,8 +15,8 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
 
-# 大模型「标准 / 封面」专用字段，需从基础信息中剔除
-_SPECIAL_KEYS = ("detectionStandards", "coverData")
+# 大模型「标准」专用字段，需从基础信息中剔除
+_SPECIAL_KEYS = ("detectionStandards",)
 
 # 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
 # 仅保留「真正需要改名」的项；恒等字段（entrustUnit/testUnit/... 等）由步骤①原样保留，无需重复映射。
@@ -26,20 +26,7 @@ _FIELD_MAP = {
     "entrust_date": "entrustDate",
 }
 
-# 封面字段（coverData）→ 报告结构化字段（英文驼峰，仅用于补充报告缺失字段）
-_COVER_FIELD_MAP = {
-    "reportNo": "reportNo",
-    "engName": "engName",
-    "entrustUnit": "entrustUnit",
-    "sampleName": "sampleName",
-    "sampleNo": "sampleNo",
-    "entrustDate": "entrustDate",
-    "testDate": "testDate",
-    "archivesName": "archivesName",
-    "issueDate": "issueDate",
-    "testUnit": "testUnit",
-    "testCategory": "testCategory",
-}
+# 封面字段（coverData）→ 报告结构化字段的补充映射已迁移至「报告封面抽取」节点 + 汇聚节点处理
 
 
 def _safe_str(v: Any) -> str:
@@ -73,17 +60,6 @@ def _to_str_list(v: Any) -> List[str]:
 def _normalize_standards(result: dict) -> List[str]:
     """检测依据标准：detectionStandards"""
     return _to_str_list(result.get("detectionStandards"))
-
-
-def _normalize_cover(result: dict) -> dict:
-    """封面数据：coverData 内嵌 isCover"""
-    cover = result.get("coverData")
-    if not isinstance(cover, dict):
-        return {"isCover": False, "coverMessage": "未返回封面数据"}
-    if cover.get("isCover") is True:
-        return {"isCover": True, "coverData": cover}
-    msg = _first_str(cover.get("coverMessage"), "第一页不是检测报告封面")
-    return {"isCover": False, "coverMessage": msg}
 
 
 def _normalize_users(test_users: Any) -> List[dict]:
@@ -176,7 +152,7 @@ def structured_extract_node(
 ) -> StructuredExtractOutput:
     """
     title: 报告基础数据抽取
-    desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息、检测依据标准与封面数据（依据提示词的输入 reportText / isCover 与输出字段），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID，并将报告结构化数据写入 report_records 表（失败时记录警告并继续，不阻断后续审核）。
+    desc: 按"已解析文本 > 知识库"获取报告全文，调用大模型一次性抽取报告基础信息与检测依据标准（封面字段由独立的「报告封面抽取」节点负责，本节点不抽封面），汇总编号抽取节点产出的统一编号，生成报告结构化数据与业务ID，并将报告结构化数据写入 report_records 表（失败时记录警告并继续，不阻断后续审核）。
     integrations: 大语言模型, 数据库
     """
     ctx = runtime.context
@@ -189,12 +165,12 @@ def structured_extract_node(
         title="报告",
     )
 
-    # 按提示词输入（reportText / isCover）调用大模型
+    # 按提示词输入（reportText）调用大模型
     result: dict = {}
     if report_text and report_text.strip():
         raw = call_review_llm(
             ctx, config,
-            {"reportText": report_text, "isCover": _safe_str(state.hasCover)},
+            {"reportText": report_text},
         )
         if isinstance(raw, dict) and not raw.get("raw"):
             result = dict(raw)
@@ -204,7 +180,6 @@ def structured_extract_node(
         logger.warning("报告文本为空，跳过报告结构化抽取")
 
     detection_standards = _normalize_standards(result)
-    cover = _normalize_cover(result)
 
     structured_data: dict = {}
 
@@ -241,19 +216,10 @@ def structured_extract_node(
         if structured_data.get(k)
     }
 
-    # 5) 封面数据：isCover 及 coverData
-    structured_data["cover"] = cover
-    cover_data = cover.get("coverData")
-    if cover.get("isCover") and isinstance(cover_data, dict):
-        for ck, target_key in _COVER_FIELD_MAP.items():
-            cv = _safe_str(cover_data.get(ck)).strip()
-            if cv and not _safe_str(structured_data.get(target_key)).strip():
-                structured_data[target_key] = cv
-
-    # 6) 报告日期别名
+    # 5) 报告日期别名
     structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
 
-    # 7) 报告编号 / 关联键：reportId 由公共上游「报告数据提取」统一产出（并行分支共用，本节点只读不写）
+    # 6) 报告编号 / 关联键：reportId 由公共上游「报告数据提取」统一产出（并行分支共用，本节点只读不写）
     report_no = _first_str(structured_data.get("reportNo"), state.reportNo)
     report_id = _first_str(state.reportId) or build_report_id(report_text)
     structured_data["reportNo"] = report_no

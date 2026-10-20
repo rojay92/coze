@@ -45,7 +45,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
             criteria={"领域名称": domain, "资质记录数": 0}))
 
     declared_grades: List[str] = _detect_declared_grades(state.reportText)
-    items: List[str] = _collect_items(report_data, entrust_data)
+    items: List[str] = _collect_items(report_data, entrust_data, state.coverData)
     params: List[str] = _collect_params(report_data, entrust_data)
     standards: List[Dict[str, str]] = _collect_standards(report_data, entrust_data)
 
@@ -199,11 +199,13 @@ def _to_text_list(value: Any) -> List[str]:
     return out
 
 
-def _collect_items(report_data: Dict[str, Any], entrust_data: Dict[str, Any]) -> List[str]:
-    """收集检测项目：报告 + 委托单"""
+def _collect_items(report_data: Dict[str, Any], entrust_data: Dict[str, Any], cover_data: Any = None) -> List[str]:
+    """收集检测项目：报告 + 封面 + 委托单"""
     items: List[str] = []
-    cover: Any = report_data.get("coverData")
-    cover_dict: Dict[str, Any] = cover if isinstance(cover, dict) else {}
+    cover_dict: Dict[str, Any] = cover_data if isinstance(cover_data, dict) else {}
+    if not cover_dict:
+        nested: Any = report_data.get("coverData")
+        cover_dict = nested if isinstance(nested, dict) else {}
     sources: List[Any] = [
         report_data.get("archivesName"),
         cover_dict.get("archivesName"),
