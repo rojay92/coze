@@ -177,14 +177,16 @@ def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
     return _parse_dict_field(data, "entrust")
 
 
-def fetch_cover(report_no: Optional[str]) -> Dict[str, Any]:
+def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
     """获取 LIMS 封面数据（type=3，出参取 cover 字段）
+
+    入参 `report_code` 为 LIMS 侧的报告编号（请求体键名固定为 `reportCode`，由调用节点从 reportNo 映射而来）。
 
     返回 {"status": ok|empty|error, "message": str, "fields": dict, "text": str, "fieldCount": int}
     status=empty 表示编号缺失或 LIMS 未返回有效封面字段；status=error 表示接口异常。
     """
-    report_no_text: str = (report_no or "").strip()
-    if not report_no_text:
+    report_code_text: str = (report_code or "").strip()
+    if not report_code_text:
         return {
             "status": "empty",
             "message": "缺少报告编号，无法向 LIMS 查询封面",
@@ -193,7 +195,7 @@ def fetch_cover(report_no: Optional[str]) -> Dict[str, Any]:
             "fieldCount": 0,
         }
 
-    input_data: str = json.dumps({"reportNo": report_no_text}, ensure_ascii=False)
+    input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
     data = _call_lims_workflow(LIMS_TYPE_COVER, input_data)
     if data is None:
         return {
