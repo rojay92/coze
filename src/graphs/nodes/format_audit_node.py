@@ -58,11 +58,39 @@ def _infer_type(field: str, summary: str) -> str:
     return "其他"
 
 
+_MATCH_FAIL_VALUES: Tuple[str, ...] = ("不通过", "未通过", "不符合", "不合格", "失败", "不一致", "否")
+_MATCH_PASS_VALUES: Tuple[str, ...] = ("通过", "符合", "合格", "一致", "是")
+_MATCH_PENDING_VALUES: Tuple[str, ...] = ("待确认", "无法判定", "无法确认", "部分一致")
+
+
+def _normalize_match(value: Any) -> str:
+    """match 归一：不通过 / 通过 / 待确认（兼容模型输出近义词与带括注写法）"""
+    text = str(value or "").strip()
+    if not text:
+        return "待确认"
+    if text in _MATCH_FAIL_VALUES:
+        return "不通过"
+    if text in _MATCH_PENDING_VALUES:
+        return "待确认"
+    if text in _MATCH_PASS_VALUES:
+        return "通过"
+    if any(word in text for word in ("不通过", "未通过", "不符合", "不合格", "不一致")):
+        return "不通过"
+    if any(word in text for word in ("待确认", "无法", "部分一致")):
+        return "待确认"
+    if any(word in text for word in ("通过", "符合", "合格", "一致")):
+        return "通过"
+    return "待确认"
+
+
 def _normalize_status(raw_status: Any, item_count: int) -> str:
     """归一化审核状态：存在非合规项即为不通过，否则按模型状态回落"""
-    status = str(raw_status or "").strip()
+    raw_text = str(raw_status or "").strip()
     if item_count > 0:
         return "不通过"
+    if not raw_text:
+        return "待确认"
+    status = _normalize_match(raw_text)
     if status in ("通过", "不通过", "待确认"):
         return status
     return "待确认"
@@ -76,7 +104,7 @@ def _to_contex_payload(result: Dict[str, Any]) -> Dict[str, Any]:
         for raw in items_raw:
             if not isinstance(raw, dict):
                 continue
-            if str(raw.get("match", "") or "").strip() != "不通过":
+            if _normalize_match(raw.get("match")) != "不通过":
                 continue
             field = str(raw.get("field", "") or "").strip()
             if not field:

@@ -77,6 +77,56 @@ def _dim_text(result: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+_COVER_OK_MATCHED = {"一致", "匹配", "通过", "相同", "符合"}
+
+
+def _parse_cover_audit(raw: Any) -> Dict[str, Any]:
+    """解析 rptCoverAudit（JSON 字符串），解析失败返回空字典"""
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        logger.warning("rptCoverAudit 解析失败，按空结果处理: %s", text[:200])
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _cover_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取 rptCoverAudit 中的比对明细"""
+    items = payload.get("comparisons", [])
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _cover_issues(payload: Dict[str, Any]) -> List[str]:
+    """封面内容审核问题清单：matched 非一致且非「未执行」的比对项"""
+    issues: List[str] = []
+    for item in _cover_items(payload):
+        field_name = str(item.get("field", "") or "").strip()
+        if not field_name or field_name.startswith("未执行") or field_name == "无封面":
+            continue
+        matched = str(item.get("matched", "") or "").strip()
+        if matched in _COVER_OK_MATCHED:
+            continue
+        cover = str(item.get("cover", "") or "").strip()
+        system = str(item.get("system", "") or "").strip()
+        issues.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]不一致（{matched or '未标注'}）")
+    return issues
+
+
+def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
+    """封面内容审核状态：通过 / 不通过 / 待确认"""
+    status = str(payload.get("status", "") or "").strip()
+    if status in ("通过", "不通过", "待确认"):
+        return status
+    return "不通过" if issues else "通过"
+
+
 def _parse_contex_audit(raw: Any) -> Dict[str, Any]:
     """解析 rptContexAudit（JSON 字符串），解析失败返回空字典"""
     if isinstance(raw, dict):
@@ -165,6 +215,16 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
+    # 封面内容审核结果（结构化 JSON）：派生问题清单
+    cover_payload = _parse_cover_audit(state.rptCoverAudit)
+    cover_issues = _cover_issues(cover_payload)
+    cover_status = _cover_status(cover_payload, cover_issues)
+    cover_dim: Dict[str, Any] = (
+        {"passed": cover_status == "通过", "status": cover_status, "issues": cover_issues}
+        if str(state.rptCoverAudit or "").strip()
+        else {}
+    )
+
     # 文档内容格式审核结果（结构化 JSON）：派生问题清单与语言类问题清单
     contex_payload = _parse_contex_audit(state.rptContexAudit)
     contex_issues = _contex_issues(contex_payload)
@@ -180,7 +240,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 11 个子维度审核结果
     dim_specs = [
-        ("基础信息审核", DIM_COVER, state.coverResult),
+        ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_KEYINFO, state.keyinfoResult),
         ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
@@ -237,7 +297,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     }
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
-    cover_r = _dim_result(sub_details_all, DIM_COVER)
     keyinfo_r = _dim_result(sub_details_all, DIM_KEYINFO)
     completeness_r = _dim_result(sub_details_all, DIM_COMPLETENESS)
     entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
@@ -255,7 +314,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     return SummaryAuditOutput(
         finalReport=final_report,
         rptResult=rpt_result,
-        rptCoverAudit=_dim_text(cover_r),
+        rptCoverAudit=str(state.rptCoverAudit or ""),
         rptNoAudit=_join_text(_dim_text(keyinfo_r), _dim_text(coding_r)),
         NoAudit=_extract_issues(keyinfo_r) + _extract_issues(coding_r),
         rptDataAudit=_join_text(_dim_text(record_r), _dim_text(entrust_r)),
