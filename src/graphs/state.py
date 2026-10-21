@@ -683,6 +683,46 @@ class BasicCollectorOutput(BaseModel):
     basicGroupDone: str = Field(default="done", description="基础信息审核分组汇聚完成标记")
 
 
+class OriginBasicGroupInput(BaseModel):
+    """原始记录基础信息审核分组节点输入"""
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+
+
+class OriginBasicGroupOutput(BaseModel):
+    """原始记录基础信息审核分组节点输出"""
+    originBasicGroupResult: dict = Field(default={}, description="原始记录基础信息审核分组汇总（含子维度明细）")
+
+
+class RptBasicGroupInput(BaseModel):
+    """报告基础信息审核分组节点输入"""
+    rptCoverAudit: str = Field(default="", description="报告封面内容审核结果（JSON 字符串：status + comparisons）")
+    rptContexAudit: str = Field(default="", description="报告文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contextResult: dict = Field(default={}, description="报告上下文一致性审核结果")
+
+
+class RptBasicGroupOutput(BaseModel):
+    """报告基础信息审核分组节点输出"""
+    rptBasicGroupResult: dict = Field(default={}, description="报告基础信息审核分组汇总（含子维度明细）")
+
+
+class OriginBasicCollectorInput(BaseModel):
+    """原始记录基础信息审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class OriginBasicCollectorOutput(BaseModel):
+    """原始记录基础信息审核分组汇聚节点输出"""
+    originBasicGroupDone: str = Field(default="done", description="原始记录基础信息审核分组汇聚完成标记")
+
+
+class RptBasicCollectorInput(BaseModel):
+    """报告基础信息审核分组汇聚节点输入（透传，不消费字段）"""
+
+
+class RptBasicCollectorOutput(BaseModel):
+    """报告基础信息审核分组汇聚节点输出"""
+    rptBasicGroupDone: str = Field(default="done", description="报告基础信息审核分组汇聚完成标记")
+
+
 class MultiCollectorInput(BaseModel):
     """多源数据审核分组汇聚节点输入（透传，不消费字段）"""
 

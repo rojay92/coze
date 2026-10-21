@@ -117,7 +117,7 @@ def context_audit_node(
     runtime: Runtime[Context],
 ) -> ContextAuditOutput:
     """
-    title: 上下文一致性审核
+    title: 报告上下文一致性审核
     desc: 核查报告中抽取的关键数据（编号/单位/名称/日期/数值等）在全文重复出现时取值是否保持一致
     integrations: 大语言模型
     """

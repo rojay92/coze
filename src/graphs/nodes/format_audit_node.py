@@ -134,7 +134,7 @@ def _to_contex_payload(result: Dict[str, Any]) -> Dict[str, Any]:
 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
-    title: 文档内容格式审核
+    title: 报告文档内容格式审核
     desc: 按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核报告的文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题；输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """

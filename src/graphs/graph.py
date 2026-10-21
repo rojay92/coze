@@ -28,6 +28,10 @@ from graphs.nodes.format_audit_node import format_audit_node
 from graphs.nodes.origin_format_audit_node import origin_format_audit_node
 from graphs.nodes.context_audit_node import context_audit_node
 from graphs.nodes.basic_group_node import basic_group_node
+from graphs.nodes.origin_basic_group_node import origin_basic_group_node
+from graphs.nodes.rpt_basic_group_node import rpt_basic_group_node
+from graphs.nodes.origin_basic_collector_node import origin_basic_collector_node
+from graphs.nodes.rpt_basic_collector_node import rpt_basic_collector_node
 # 多源数据审核分组
 from graphs.nodes.completeness_audit_node import completeness_audit_node
 from graphs.nodes.entrust_consistency_node import entrust_consistency_node
@@ -95,11 +99,13 @@ builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS
 # ---- 阶段五：四类审核分组（11 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
 builder.add_node("cover_lims_fetch", cover_lims_fetch_node)
-builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
+builder.add_node("rpt_cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
 builder.add_node("origin_format_audit", origin_format_audit_node, metadata={"type": "agent", "llm_cfg": "config/origin_format_audit_llm_cfg.json"})
-builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
-builder.add_node("context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
+builder.add_node("rpt_format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
+builder.add_node("rpt_context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
 builder.add_node("basic_group", basic_group_node)
+builder.add_node("origin_basic_group", origin_basic_group_node)
+builder.add_node("rpt_basic_group", rpt_basic_group_node)
 # 多源数据审核分组
 builder.add_node("completeness_audit", completeness_audit_node)
 builder.add_node("entrust_consistency", entrust_consistency_node)
@@ -122,6 +128,8 @@ builder.add_node("qualification_audit", qualification_audit_node)
 builder.add_node("qualification_group", qualification_group_node)
 
 # ---- 阶段六：分组汇聚 + 汇总 ----
+builder.add_node("origin_basic_collector", origin_basic_collector_node)
+builder.add_node("rpt_basic_collector", rpt_basic_collector_node)
 builder.add_node("basic_collector", basic_collector_node)
 builder.add_node("multi_collector", multi_collector_node)
 builder.add_node("compliance_collector", compliance_collector_node)
@@ -164,16 +172,23 @@ builder.add_edge("record_extract_group", "entrust_fetch")
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点
 builder.add_edge("entrust_fetch", "cover_lims_fetch")
-builder.add_edge("cover_lims_fetch", "origin_format_audit")
-builder.add_edge("origin_format_audit", "basic_group")
+builder.add_edge("cover_lims_fetch", "basic_group")
 builder.add_edge("cover_lims_fetch", "multi_group")
 builder.add_edge("cover_lims_fetch", "compliance_group")
 builder.add_edge("cover_lims_fetch", "qualification_group")
 
-# 基础信息审核分组：文档内容格式审核为串行两段（origin_format_audit 原始记录侧 → basic_group → format_audit 报告侧）；basic_group 分发到 3 条扁平分支（cover_audit / format_audit / context_audit）
-builder.add_edge("basic_group", "cover_audit")
-builder.add_edge("basic_group", "format_audit")
-builder.add_edge("basic_group", "context_audit")
+# 基础信息审核分组：basic_group 分发到原始记录侧 / 报告侧两个子分组
+builder.add_edge("basic_group", "origin_basic_group")
+builder.add_edge("basic_group", "rpt_basic_group")
+# 原始记录侧：原始记录基础信息审核 → 原始记录内容格式审核 → 原始记录分组汇聚
+builder.add_edge("origin_basic_group", "origin_format_audit")
+builder.add_edge("origin_format_audit", "origin_basic_collector")
+# 报告侧：报告基础信息审核 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
+builder.add_edge("rpt_basic_group", "rpt_cover_audit")
+builder.add_edge("rpt_basic_group", "rpt_format_audit")
+builder.add_edge("rpt_basic_group", "rpt_context_audit")
+builder.add_edge(["rpt_cover_audit", "rpt_format_audit", "rpt_context_audit"], "rpt_basic_collector")
+builder.add_edge(["origin_basic_collector", "rpt_basic_collector"], "basic_collector")
 
 # 多源数据审核分组：multi_group → 4 个子维度并行
 builder.add_edge("multi_group", "completeness_audit")
@@ -196,7 +211,6 @@ builder.add_edge("qualification_group", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-builder.add_edge(["cover_audit", "format_audit", "context_audit"], "basic_collector")
 builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_collector")
 builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "compliance_collector")
 builder.add_edge(["qualification_audit"], "qualification_collector")

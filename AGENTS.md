@@ -22,7 +22,7 @@
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；先用代码做 9 个封面字段级比对（`fieldDiff`），再交大模型出结论；输出 `rptCoverAudit`（JSON 字符串：`status` + `comparisons[field,cover,system,matched]`，空值用 fieldDiff 回填、matched 归一为 一致/不一致/待确认、非法 JSON 用 fieldDiff 兜底）；LIMS 非 ok / 无报告文本输出 `待确认` + `未执行：原因`，报告无封面输出 `待确认` + `无封面` | - | `config/cover_audit_llm_cfg.json` |
 | origin_format_audit | `nodes/origin_format_audit_node.py` | agent | **原始记录内容格式审核**：审核原始记录全文的基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）**及错别字、语句通顺性、逻辑矛盾**；文件无检测数据与样品信息时判定「不合规」，文本为空 → `待确认`；输出 `contexAudit`（JSON 字符串：`file_name` + `status` + `non_compliant_items[{aNo,field,match,summary,type}]` + `overall_summary`）；**不审核与报告的一致性** | - | `config/origin_format_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | **报告内容格式审核**：按"已解析文本 > 知识库"获取报告原文，审核文档内容格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式）**及错别字、语句通顺性、前后一致性等语言文字与逻辑问题**（原 typo_logic_audit 已并入本节点）；输出 `rptContexAudit`（JSON 字符串：`non_compliant_items[{aNo,field,match,summary,type}]` + `status`），type 缺失时按关键词兜底推导；串行编排中天然位于 `origin_format_audit` 之后（origin_format_audit → basic_group → format_audit），但不使用原始记录结论做判定 | - | `config/format_audit_llm_cfg.json` |
-| context_audit | `nodes/context_audit_node.py` | agent | 上下文一致性审核（替代原关键信息一致性审核）：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `contextResult`（dict：`passed/issues/suggestions/status/items`）；报告全文为空→`待确认`，无关键数据→`通过` | - | `config/context_audit_llm_cfg.json` |
+| rpt_context_audit | `nodes/context_audit_node.py` | agent | **报告上下文一致性审核**：替代原关键信息一致性审核：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `contextResult`（dict：`passed/issues/suggestions/status/items`）；报告全文为空→`待确认`，无关键数据→`通过` | - | `config/context_audit_llm_cfg.json` |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单文本、或委托单结构化数据(`entrustData`)未抽取时跳过（避免把单侧缺失误判为不一致） | - | - |
 | record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录且结构化数据为空时跳过 | - | - |
@@ -41,7 +41,9 @@
 | multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit→rpt_standard_audit） | - | - |
 | qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（qualif_scope_fetch → qualification_audit） | - | - |
-| basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」分组汇聚透传节点：等待 cover_audit/format_audit/context_audit 完成后汇聚（origin_format_audit 在 basic_group 之前，故 format_audit 天然在其之后执行），仅写完成标记 `basicGroupDone`，不加工数据 | - | - |
+| origin_basic_collector | `nodes/origin_basic_collector_node.py` | task | 「原始记录基础信息审核」子分组汇聚：等待 `origin_format_audit` 完成后汇聚 | - | - |
+| rpt_basic_collector | `nodes/rpt_basic_collector_node.py` | task | 「报告基础信息审核」子分组汇聚：等待 `rpt_cover_audit`/`rpt_format_audit`/`rpt_context_audit` 完成后汇聚 | - | - |
+| basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」总汇聚：等待 `origin_basic_collector` 与 `rpt_basic_collector` 完成后汇聚（origin_format_audit 在 basic_group 之前，故 format_audit 天然在其之后执行），仅写完成标记 `basicGroupDone`，不加工数据 | - | - |
 | multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multiGroupDone` | - | - |
 | compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/rpt_instrument_audit/rpt_standard_audit 完成后汇聚，仅写完成标记 `complianceGroupDone` | - | - |
 | qualification_collector | `nodes/qualification_collector_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，仅写完成标记 `qualificationGroupDone` | - | - |
@@ -50,7 +52,7 @@
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：12 个审核节点（覆盖 11 个子维度）（cover_audit / origin_format_audit（原始记录侧，含错别字与语言逻辑审核） / format_audit（报告侧，含错别字与语言逻辑审核） / context_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
+**注意**：12 个审核节点（覆盖 11 个子维度）（rpt_cover_audit（报告封面） / origin_format_audit（原始记录内容格式，含错别字与语言逻辑审核） / rpt_format_audit（报告内容格式，含错别字与语言逻辑审核） / rpt_context_audit（报告上下文一致性） / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；6 个分组/子分组/收集器节点（basic_group / origin_basic_group / rpt_basic_group / origin_basic_collector / rpt_basic_collector / basic_collector）为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
 【入参校验（菱形）→ 源数据提取（正方形）→ 两侧并行分出】
@@ -69,7 +71,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 
 四类审核分组透传节点（每个分组作为 cover_lims_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
-- cover_lims_fetch → origin_format_audit → basic_group → [cover_audit, format_audit, context_audit]（格式审核串行：origin_format_audit 先于 format_audit）
+- cover_lims_fetch → basic_group → [origin_basic_group → origin_format_audit → origin_basic_collector, rpt_basic_group → rpt_cover_audit / rpt_format_audit / rpt_context_audit → rpt_basic_collector] → basic_collector（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚）
 - multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit→rpt_instrument_audit, lims_fetch_standard→standard_audit→rpt_standard_audit]
 - qualification_group → qualif_scope_fetch → [qualification_audit]
@@ -86,7 +88,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - **并行写键归属（报告侧）**：`structured_extract` 只写 `reportData`/`dbStoreResult`；`number_extract` 只写四类编号统一变量与 `reportId`；`cover_extract` 只写 `coverData`/`coverStatus`。三者**同层并行**，严禁同时写同一个全局键（会触发 `InvalidUpdateError`）；封面字段向 `reportData` 的回填**统一在汇聚节点 `report_extract_group` 执行**
 - **并行写键归属（原始记录侧）**：`aux_structured_extract` 只写 `originBaseData`；`equipment_extract` 只写 `equipmentCodes`/`equipmentList`；`record_origin_no_extract` 只写 `originNo`/`originNoData`。三者**同层并行**，严禁同时写同一个全局键（会触发 `InvalidUpdateError`）。**`originRecordData` 与 `checkDate` 统一由汇聚节点 `record_extract_group` 写出**（读取 `originBaseData` 后映射/转出），从而保证并行安全且下游读取键稳定。仪器清单的合并比对下沉到 `instrument_audit`（合并报告 `reportData.equipment`、原始记录 `originRecordData.equipment`、清单节点 `equipmentList` 三方来源）
 - **原始记录细项抽取设计**：`record_origin_no_extract` 与 `aux_structured_extract` 并行且互不依赖——aux 负责"审核所需的合并视图"（`originRecordData`），编号节点只负责**原始记录编号的专一召回**（独立提示词与 token 预算 800）。两者均基于 `originTexts` 独立抽取；编号结果 `originNo` 已接入 `coding_audit`，与报告编号同规则审核（编码规则中未含该类规则时不审）
-- 四类审核分组为**透传节点**：4 个分组节点（basic_group/multi_group/compliance_group/qualification_group）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；11 个子维度审核节点全部在主图注册，画布上可见
+- 四类审核分组为**透传节点**：4 个一级分组节点（basic_group/multi_group/compliance_group/qualification_group）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；其中 `basic_group` 再拆为 `origin_basic_group`（原始记录侧）与 `rpt_basic_group`（报告侧）两个子分组，各自经审核后再由 `origin_basic_collector`/`rpt_basic_collector` 汇聚到 `basic_collector`；11 个子维度审核节点全部在主图注册，画布上可见
 - 合规性审核分组内为三条并行分支：① coding_rule_fetch → coding_audit；② lims_fetch_instrument → instrument_audit → rpt_instrument_audit（仪器审核拆为原始记录侧 + 报告侧两个节点）；③ lims_fetch_standard → standard_audit → rpt_standard_audit（标准审核拆为原始记录侧 + 报告侧两个节点）；三者汇聚到 compliance_collector。**平台 DAG 校验器要求同一汇聚点的并行分支长度一致**，调整分支长度时需同步其他分支
 - LIMS 仪器/标准数据分别由 `lims_fetch_instrument` / `lims_fetch_standard` 在对应审核前获取，输出**独立状态键** `limsEquipmentData` / `limsStandardData`（避免两个并行取数节点写同一状态键触发 LangGraph InvalidUpdateError）
 - **委托单获取（LIMS type=10）**：委托单不再由用户上传，改由 `entrust_fetch` 按 `reportNo` 调用 LIMS 接口获取结构化数据，产出 `entrustData`（供 entrust_consistency/record_crosscheck/date_logic/qualification 消费）并拼装 `entrustTexts`（供 completeness/entrust_consistency 判断存在性）；LIMS 未支持 type=10 时返回空并优雅降级（不做用户上传兜底）。位置：aux_structured_extract → entrust_fetch → 四类分组（全局前置，因委托单被多组共享）

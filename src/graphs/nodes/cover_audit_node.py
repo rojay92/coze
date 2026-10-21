@@ -270,7 +270,7 @@ def cover_audit_node(
     runtime: Runtime[Context],
 ) -> CoverAuditOutput:
     """
-    title: 封面内容审核
+    title: 报告封面内容审核
     desc: 读取报告全文与 LIMS 封面数据（由「报告封面获取(LIMS)」节点提供），先用代码做字段级一致性比对（编号/工程名称/委托单位/检测单位/样品/检测项目/日期等），再把比对结果与原文交给大模型给出审核结论；输出 rptCoverAudit（JSON 字符串：status + comparisons[field,cover,system,matched]），LIMS 无数据或接口异常时输出待确认并记录原因。
     integrations: 大语言模型
     """
