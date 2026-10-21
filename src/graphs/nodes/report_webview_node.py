@@ -1,5 +1,7 @@
-"""审核结果网页展示节点：将 final_report JSON 渲染为网页应用并上传对象存储"""
+"""审核结果网页展示节点：将审核汇总结果渲染为网页应用并上传对象存储"""
 import os
+import re
+import json
 import html
 import logging
 from typing import Any, Dict, List
@@ -73,6 +75,223 @@ def _render_category_card(name: str, cat: Dict[str, Any]) -> str:
       </div>
     </div>
     """
+
+
+_PASS_WORDS = ("通过", "一致", "合规", "已通过", "正常")
+_FAIL_WORDS = ("不通过", "不一致", "不合规", "无效", "超期", "异常")
+_WARN_WORDS = ("待确认", "无法判定", "需确认", "待核实", "跳过")
+
+# 子维度定义：(维度名, 状态来源字段, 问题来源字段)
+_DIM_GROUPS: List[tuple] = [
+    (
+        "基础信息审核",
+        [
+            ("封面内容审核", ["rptCoverAudit"], ["rptCoverAudit"]),
+            (
+                "文档内容格式审核",
+                ["rptContexAudit", "contexAudit", "rptJudgAudit"],
+                ["contexAudit", "tepAudit"],
+            ),
+            ("上下文一致性审核", ["rptContextAudit"], ["rptContextAudit"]),
+        ],
+    ),
+    (
+        "多源数据审核",
+        [
+            ("委托单一致性审核", ["entrustAudit"], ["entrustAudit"]),
+            ("原始记录一致性审核", ["originRecordAudit"], ["originRecordAudit"]),
+            ("日期逻辑审核", ["rptDateAudit"], ["DateAudit"]),
+        ],
+    ),
+    (
+        "合规性审核",
+        [
+            ("编码合规审核", ["rptNoAudit", "NoAudit"], ["rptNoAudit", "NoAudit"]),
+            ("仪器适配与超期审核", ["rptDevAudit", "DevAudit"], ["rptDevAudit", "DevAudit"]),
+            ("标准适配及废止审核", ["rptStdAudit", "StdAudit"], ["rptStdAudit", "StdAudit"]),
+        ],
+    ),
+    (
+        "资质审核",
+        [
+            ("检测项目与参数资质范围审核", ["InvalidQual"], []),
+        ],
+    ),
+]
+
+_ISSUE_LIST_KEYS = (
+    "comparisons",
+    "non_compliant_items",
+    "rules",
+    "instrument_review",
+    "standard_review",
+    "details",
+)
+
+
+def _load_json(raw: Any) -> Any:
+    """将 JSON 字符串安全解析为 Python 对象，失败返回 None"""
+    if isinstance(raw, (dict, list)):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text[0] not in "{[":
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def _text_status(text: str) -> str:
+    """文本结论归一为 通过/不通过/待确认"""
+    content = (text or "").strip()
+    if not content:
+        return ""
+    for word in _FAIL_WORDS:
+        if word in content:
+            return "不通过"
+    for word in _PASS_WORDS:
+        if word in content:
+            return "通过"
+    for word in _WARN_WORDS:
+        if word in content:
+            return "待确认"
+    return ""
+
+
+def _status_of(raw: Any) -> str:
+    """解析单个输出字段的审核状态"""
+    payload = _load_json(raw)
+    if isinstance(payload, dict):
+        status_raw = payload.get("status")
+        status_text = str(status_raw).strip() if status_raw is not None else ""
+        if status_text in ("1", "0"):
+            return "通过" if status_text == "1" else "不通过"
+        normalized = _text_status(status_text)
+        if normalized:
+            return normalized
+        if str(payload.get("matched", "")).strip() in ("一致", "不一致"):
+            return "通过" if payload.get("matched") == "一致" else "不通过"
+        if payload:
+            return _text_status(
+                " ".join(
+                    [str(payload.get("summary", "")), str(payload.get("overall_summary", ""))]
+                )
+            )
+    if isinstance(payload, list):
+        return ""
+    return _text_status(str(raw or ""))
+
+
+def _worst_status(status_list: List[str]) -> str:
+    """多个状态合并，取最严重：不通过 > 待确认 > 通过"""
+    usable = [s for s in status_list if s]
+    if not usable:
+        return ""
+    if "不通过" in usable:
+        return "不通过"
+    if "待确认" in usable:
+        return "待确认"
+    return "通过"
+
+
+def _issues_of(raw: Any) -> List[str]:
+    """从审核结果字段中提取问题清单（仅取判定为不通过/不一致的条目）"""
+    payload = _load_json(raw)
+    if isinstance(payload, list):
+        return [str(item).strip() for item in payload if str(item).strip()]
+    if not isinstance(payload, dict):
+        text = str(raw or "").strip()
+        if text and _text_status(text) == "不通过":
+            return [text]
+        return []
+
+    issues: List[str] = []
+    for key in _ISSUE_LIST_KEYS:
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                if isinstance(item, str) and item.strip():
+                    issues.append(item.strip())
+                continue
+            verdict = str(item.get("status", item.get("match", ""))).strip()
+            if not verdict:
+                verdict = str(item.get("calibration_status", item.get("orgStd_status", ""))).strip()
+            if not verdict and str(item.get("adapt", "")).strip() == "不适配":
+                verdict = "不通过"
+            if _text_status(verdict) != "不通过":
+                continue
+            detail = str(
+                item.get("summary", item.get("Summary", item.get("value", item.get("note", ""))))
+            ).strip()
+            name = str(item.get("dimension", item.get("field", ""))).strip()
+            if name and detail:
+                issues.append(f"{name}：{detail}")
+            elif detail:
+                issues.append(detail)
+            elif name:
+                issues.append(name)
+
+    if not issues:
+        overall = str(
+            payload.get("summary", payload.get("overall_summary", payload.get("tsummary", "")))
+        ).strip()
+        if _status_of(raw) == "不通过" and overall:
+            issues.append(overall)
+    return issues
+
+
+def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
+    """由汇总输出字段重建网页渲染所需的数据模型（替代原 finalReport）"""
+    categories: Dict[str, Any] = {}
+    total_issues: List[str] = []
+
+    for cat_name, dims in _DIM_GROUPS:
+        sub_dimensions: Dict[str, str] = {}
+        cat_issues: List[str] = []
+        for dim_name, status_fields, issue_fields in dims:
+            status_list: List[str] = []
+            for field in status_fields:
+                status_list.append(_status_of(getattr(state, field, "")))
+            dim_status = _worst_status(status_list)
+            if not dim_status:
+                continue
+
+            dim_issues: List[str] = []
+            for field in issue_fields:
+                for issue in _issues_of(getattr(state, field, "")):
+                    if issue not in dim_issues:
+                        dim_issues.append(issue)
+            if dim_status == "不通过" and not dim_issues:
+                dim_issues.append(f"{dim_name}未通过")
+
+            sub_dimensions[dim_name] = dim_status
+            for issue in dim_issues:
+                cat_issues.append(issue)
+                total_issues.append(f"[{cat_name}] {issue}")
+
+        passed = bool(sub_dimensions) and all(s == "通过" for s in sub_dimensions.values())
+        categories[cat_name] = {
+            "passed": passed,
+            "issues": cat_issues,
+            "sub_dimensions": sub_dimensions,
+        }
+
+    overall_passed = all(bool(cat.get("passed")) for cat in categories.values()) if categories else False
+    conclusion_source = str(state.rptResult or "").strip()
+    conclusion = re.sub(r"（共\s*\d+\s*项问题）", "", conclusion_source).strip() or conclusion_source
+
+    return {
+        "overall_passed": overall_passed,
+        "conclusion": conclusion,
+        "categories": categories,
+        "total_issues": len(total_issues),
+        "issues": total_issues,
+    }
 
 
 def _render_html(final_report: Dict[str, Any]) -> str:
@@ -243,15 +462,15 @@ def _render_html(final_report: Dict[str, Any]) -> str:
 def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runtime: Runtime[Context]) -> ReportWebviewOutput:
     """
     title: 审核结果网页展示
-    desc: 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回签名访问 URL
+    desc: 由审核汇总结果字段重建渲染数据模型，渲染为网页应用列表，上传对象存储并返回签名访问 URL
     integrations: 对象存储
     """
     ctx = runtime.context
     _ = config
     _ = ctx
 
-    final_report = state.finalReport if isinstance(state.finalReport, dict) else {}
-    html_content = _render_html(final_report)
+    view_model = _build_view_model(state)
+    html_content = _render_html(view_model)
 
     storage = S3SyncStorage(
         endpoint_url=os.getenv("COZE_BUCKET_ENDPOINT_URL"),

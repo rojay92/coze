@@ -74,7 +74,6 @@ class GlobalState(BaseModel):
     complianceGroupDone: str = Field(default="", description="合规性审核分组汇聚完成标记")
     qualificationGroupDone: str = Field(default="", description="资质审核分组汇聚完成标记")
     # ---- 最终汇总 ----
-    finalReport: dict = Field(default={}, description="最终汇总审核报告")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
@@ -507,6 +506,7 @@ class BasicGroupInput(BaseModel):
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串）")
+    rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串）")
 
 
 class BasicGroupOutput(BaseModel):
@@ -579,7 +579,6 @@ class SummaryAuditInput(BaseModel):
 
 class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
-    finalReport: dict = Field(..., description="最终汇总审核报告")
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
@@ -604,8 +603,28 @@ class SummaryAuditOutput(BaseModel):
 
 class ReportWebviewInput(BaseModel):
     """审核结果网页展示节点输入"""
-    finalReport: dict = Field(..., description="最终汇总审核报告")
     reportId: str = Field(default="", description="报告业务ID（用于回填 report_records.reportUrl）")
+    rptResult: str = Field(default="", description="审核结果总述")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
+    rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
+    DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
+    originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串）")
+    entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串）")
+    rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串）")
+    StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串）")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串）")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
+    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
+    tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
+    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
 
 
 class ReportWebviewOutput(BaseModel):

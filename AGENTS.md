@@ -46,8 +46,8 @@
 | multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multiGroupDone` | - | - |
 | compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/rpt_instrument_audit/rpt_standard_audit 完成后汇聚，仅写完成标记 `complianceGroupDone` | - | - |
 | qualification_collector | `nodes/qualification_collector_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，仅写完成标记 `qualificationGroupDone` | - | - |
-| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果生成 final_report（categories 按四大类组织）；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；**报告上下文一致性审核结果（`rptContextAudit`）合并到 `rptContexAudit` 输出中**（`summary_audit` 内 `_merge_contex_audit` 实现，不添加内部标识字段）；两侧结果均以 JSON 字符串透传输出 | - | - |
-| report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果，直接输出各结束节点变量（**不再输出 `finalReport`**）；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；**报告上下文一致性审核结果（`rptContextAudit`）合并到 `rptContexAudit` 输出中**（`summary_audit` 内 `_merge_contex_audit` 实现，不添加内部标识字段）；两侧结果均以 JSON 字符串透传输出 | - | - |
+| report_webview | `nodes/report_webview_node.py` | task | 由汇总输出的各维度字段（rptResult/各 Audit/DataAudit/DateAudit/tepAudit/InvalidXxx）**重建渲染数据模型**（`_build_view_model`，替代原 finalReport），渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
@@ -115,7 +115,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | InvalidRpt | 报告有效性标记（JSON 字符串：`{"status":"1"}` 有效 / `{"status":"0"}` 无效），由 `format_audit` 输出 |
 | rptResult | 四类审核总结论 + 问题总数 |
 
-注：`reportUrl` 由 report_webview 生成并作为结束节点输出；`finalReport` 与各维度明细仍在 GlobalState 中，不作为结束节点输出。
+注：`reportUrl` 由 report_webview 生成并作为结束节点输出；`finalReport` 已删除（`GlobalState`/`SummaryAuditOutput`/`ReportWebviewInput` 均不再包含该变量），网页渲染所需数据由 report_webview 从各维度输出字段重建。
 
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
@@ -181,3 +181,4 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
   6. **委托单一致性审核过时注释**（`entrust_consistency_node.py`）：注释写"当前流程不再对委托单做结构化抽取，esd 恒为空"，但实际 `entrust_fetch` 已接入 LIMS 返回结构化数据。修复：删除该过时注释。
 - **[已完成] 原始记录一致性审核重构（三方交叉比对 + 输出变量改名）**：`record_crosscheck` 输出变量 `recordResult`（dict）→ **`originRecordAudit`**（JSON 字符串），`GlobalState`/`RecordCrosscheckOutput`/`MultiGroupInput`/`SummaryAuditInput` 四处同步改名；节点改为对 `originRecordData`/`reportData`/`entrustData` **三方**交叉比对，覆盖检测结果（精确比对）、检测标准、仪器设备、检测参与人员、日期（含检测日期≤报告日期逻辑）5 个维度，结构为 `{status, matched, summary, comparisons[{dimension,matched,orgValue,rptValue,entrustValue,status,summary}]}`；原始记录结构化数据缺失 → `status=不合规`、`matched=无原始记录文件`；单侧缺数据 → 该维度 `待确认`、`matched=无XX信息`（不误判不通过）；`summary_audit` 新增 `_parse_origin_record_audit()` 从 `comparisons` 中提取「不一致」项转为 issues 供汇总。验证：test_run 通过
 - **[已完成] 委托单一致性审核重构（三方交叉比对 + 输入/输出变量调整）**：`entrust_consistency` 输入新增 `originRecordData`；输出变量 `entrustResult`（dict）→ **`entrustAudit`**（JSON 字符串，结构与 `originRecordAudit` 完全一致），`GlobalState`/`EntrustConsistencyOutput`/`MultiGroupInput`/`SummaryAuditInput` 四处同步改名与改类型（`dict`→`str`）；节点改为对 `entrustData`/`originRecordData`/`reportData` 三方交叉比对，覆盖工程信息、参建单位名称、人员信息、检测项目、日期（含「委托日期 ≤ 检测日期 ≤ 报告日期」跨侧逻辑校验）5 个维度；委托单结构化数据缺失 → `status=不合规`、`matched=无委托单文件`（原行为为「跳过」）；原始记录侧无对应字段的维度（参建单位/人员）自动退化为「报告 vs 委托单」双侧比对（`compare_dimension(skip_sides=...)`）。**内核复用**：比对函数下沉到新公共模块 `nodes/_crosscheck_utils.py`（`compare_dimension`/`build_payload`/`first_values`/`name_list`/`std_code_of`），`record_crosscheck` 同步改为引用，保证两节点输出格式与判定口径完全一致；`summary_audit` 的 `_parse_origin_record_audit` 泛化为 `_parse_crosscheck_audit(raw, label)`，两维度共用同一解析器。验证：离线单测 6 场景（全一致/单位不一致/日期倒置/委托单缺失/原始记录缺失/正常三方）+ test_run 通过
+- **[已完成] 删除汇总节点输出变量 finalReport**：`summary_audit` 不再输出 `finalReport`（`SummaryAuditOutput.finalReport`、`GlobalState.finalReport` 删除，内部 `details` 聚合变量一并移除，`conclusion` 直接由 `all_passed` 推导）；`ReportWebviewInput` 由「finalReport」改为接收各维度字段（rptResult / rptCoverAudit / rptNoAudit / NoAudit / rptDataAudit / DataAudit / originRecordAudit / entrustAudit / rptStdAudit / StdAudit / rptDateAudit / DateAudit / rptContexAudit / rptContextAudit / contexAudit / rptDevAudit / DevAudit / rptJudgAudit / tepAudit / InvalidQual / InvalidOrg / InvalidRpt / reportId）；`report_webview` 新增 `_build_view_model()`，按四大类 10 个子维度（`_DIM_GROUPS`，状态来源字段与问题来源字段分离）重建 `overall_passed/conclusion/categories/issues`，`_render_html` 保持不变。验证：test_run 通过，拉取生成的 HTML 校验 4 类卡片 / 8 个子维度 / 问题总数与清单条数自洽

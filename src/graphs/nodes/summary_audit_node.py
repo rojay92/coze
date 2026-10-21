@@ -625,7 +625,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 按类别聚合
     cat_summaries: Dict[str, Any] = {}
-    details: Dict[str, Any] = {}
     sub_details_all: Dict[str, Any] = {}
     total_issues: list = []
 
@@ -650,21 +649,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         
         # 存储到全局 sub_details
         sub_details_all[dim_name] = dim_result
-        details[cat_name] = cat_summaries[cat_name]["sub_details"]
 
     all_passed = all(s["passed"] is True for s in cat_summaries.values())
-
-    final_report: Dict[str, Any] = {
-        "overall_passed": bool(all_passed),
-        "conclusion": "四类审核全部通过" if all_passed else "存在不通过项，需整改后重新审核",
-        "categories": {
-            cat: {"passed": s["passed"], "issues": s["issues"], "sub_dimensions": s["sub_dimensions"]}
-            for cat, s in cat_summaries.items()
-        },
-        "details": details,
-        "total_issues": len(total_issues),
-        "issues": total_issues,
-    }
+    conclusion = "四类审核全部通过" if all_passed else "存在不通过项，需整改后重新审核"
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     context_r = _dim_result(sub_details_all, DIM_CONTEXT)
@@ -675,12 +662,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     standard_r = _dim_result(sub_details_all, DIM_STANDARD)
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
 
-    conclusion = str(final_report.get("conclusion", "") or "")
     rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）" if conclusion else f"共 {len(total_issues)} 项问题"
 
     logger.info(f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}")
     return SummaryAuditOutput(
-        finalReport=final_report,
         rptResult=rpt_result,
         rptCoverAudit=str(state.rptCoverAudit or ""),
         rptNoAudit=str(state.rptNoAudit or ""),
