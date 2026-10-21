@@ -19,14 +19,11 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     _ = config
     _ = ctx
 
-    if not state.entrustTexts or not any(t and t.strip() for t in state.entrustTexts):
-        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="未携带委托单或委托单内容为空，已跳过委托单一致性审核"))
-
     sd = state.reportData if isinstance(state.reportData, dict) else {}
     esd = state.entrustData if isinstance(state.entrustData, dict) else {}
 
     if not esd:
-        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="委托单结构化数据未抽取，已跳过委托单一致性审核"))
+        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="未取到委托单结构化数据（未上传或内容为空），已跳过委托单一致性审核"))
 
     issues: list = []
     suggestions: list = []

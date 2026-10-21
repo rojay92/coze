@@ -1,5 +1,7 @@
 """审核节点：文件完整性审核（委托单/原始记录是否缺失）"""
 import logging
+from typing import Any
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -7,6 +9,19 @@ from graphs.state import CompletenessAuditInput, CompletenessAuditOutput
 from graphs.nodes._audit_utils import build_result
 
 logger = logging.getLogger(__name__)
+
+
+def _has_content(value: Any) -> bool:
+    """判断结构化数据中是否存在有效内容（递归，忽略空值/空容器）"""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, set)):
+        return any(_has_content(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_content(v) for v in value.values())
+    return True
 
 
 def completeness_audit_node(state: CompletenessAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> CompletenessAuditOutput:
@@ -18,7 +33,7 @@ def completeness_audit_node(state: CompletenessAuditInput, config: RunnableConfi
     _ = config
     _ = ctx
 
-    entrust_present = bool(state.entrustTexts) and any(t and t.strip() for t in state.entrustTexts)
+    entrust_present = _has_content(state.entrustData)
     record_present = bool(state.originTexts) and any(t and t.strip() for t in state.originTexts)
 
     entrust_status = "已上传" if entrust_present else "未上传"

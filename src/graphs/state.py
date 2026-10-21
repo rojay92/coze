@@ -19,7 +19,6 @@ class GlobalState(BaseModel):
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsSystemData: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
@@ -351,7 +350,7 @@ class ContextAuditOutput(BaseModel):
 
 class CompletenessAuditInput(BaseModel):
     """文件完整性审核节点输入"""
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表，为空表示未上传委托单")
+    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据，为空表示未取到委托单")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，为空表示未上传原始记录")
 
 
@@ -362,7 +361,6 @@ class CompletenessAuditOutput(BaseModel):
 
 class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
     limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据")
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
@@ -375,7 +373,6 @@ class EntrustConsistencyOutput(BaseModel):
 
 class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
-    entrustTexts: List[str] = Field(default=[], description="各委托单文件全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据")
     reportData: dict = Field(default={}, description="报告结构化数据")
@@ -756,5 +753,4 @@ class EntrustFetchInput(BaseModel):
 
 class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
-    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（工程名称/检测机构/参建单位/检测项目/检测依据/委托编号/委托日期/检测参数）")
-    entrustTexts: List[str] = Field(default=[], description="由委托单结构化数据拼装的可读文本，供完整性/一致性审核判断委托单是否存在")
+    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（工程名称/检测机构/参建单位/检测项目/检测依据/委托编号/委托日期/检测参数），为空表示未取到委托单")
