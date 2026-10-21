@@ -47,7 +47,7 @@
 | multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multiGroupDone` | - | - |
 | compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/rpt_instrument_audit/rpt_standard_audit 完成后汇聚，仅写完成标记 `complianceGroupDone` | - | - |
 | qualification_collector | `nodes/qualification_collector_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，仅写完成标记 `qualificationGroupDone` | - | - |
-| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果生成 final_report（categories 按四大类组织）；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；两侧结果均以 JSON 字符串透传输出 | - | - |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果生成 final_report（categories 按四大类组织）；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；**报告上下文一致性审核结果（`contextResult`）合并到 `rptContexAudit` 输出中**（`summary_audit` 内 `_merge_contex_audit` 实现，不添加内部标识字段）；两侧结果均以 JSON 字符串透传输出 | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
@@ -108,7 +108,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | rptStdAudit | 报告标准审核（JSON：一致性模式 `status/matched/orgStd/rptStd/summary`；全量模式 `status/summary/details[sample,testItem,rptResult,match,note]`） |
 | rptDateAudit / DateAudit | 日期逻辑审核 |
 | contexAudit | 原始记录内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"file_name","status","non_compliant_items":[{"aNo","field","match","summary","type"}],"overall_summary"}` |
-| rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}` |
+| rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）+ 报告上下文一致性审核合并结果：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}`；由 `summary_audit` 节点将 `format_audit` 的格式问题与 `context_audit` 的上下文一致性问题合并输出，不添加内部标识字段 |
 | DevAudit | 原始记录仪器设备审核（JSON：`file_name` + `status` + `test_date` + `instrument_review[instrument_id,instrument_name,adapt,calibration_status,calibration_expiry,summary]` + `overall_summary`） |
 | rptDevAudit | 报告仪器设备审核（JSON：一致性模式 `status/matched/orgDev/rptDev/summary`；全量模式 `matched` 为「适配性｜有效性」组合、`orgDev` 为「无原始记录文件」） |
 | rptJudgAudit / tepAudit | 由文档内容格式审核中 `type ∈ {错别字, 语句不通, 逻辑矛盾}` 的条目派生（无此类条目 → `通过` / `[]`） |

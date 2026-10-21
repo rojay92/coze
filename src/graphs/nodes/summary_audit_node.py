@@ -214,6 +214,46 @@ def _contex_issues(payload: Dict[str, Any]) -> List[str]:
     return [text for text in (_item_text(item) for item in _contex_items(payload)) if text]
 
 
+def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], context_result: Dict[str, Any]) -> str:
+    """将报告格式审核结果(rptContexAudit)与上下文一致性审核结果(contextResult)合并，
+    输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContexAudit 变量使用。
+    不添加 _audit_source 等内部标识字段。"""
+    # 1. 取格式审核的 non_compliant_items
+    format_items: List[Dict[str, Any]] = _contex_items(rpt_contex_payload)
+
+    # 2. 取上下文一致性的 items，映射为 non_compliant_items 格式
+    context_items: List[Dict[str, Any]] = []
+    raw_ctx_items = context_result.get("items", []) if isinstance(context_result, dict) else []
+    if isinstance(raw_ctx_items, list):
+        for idx, raw in enumerate(raw_ctx_items):
+            if not isinstance(raw, dict):
+                continue
+            field = str(raw.get("field", "") or "").strip()
+            summary = str(raw.get("summary", "") or "").strip()
+            if not field and not summary:
+                continue
+            context_items.append({
+                "aNo": len(format_items) + idx + 1,
+                "field": field or "未命名字段",
+                "match": str(raw.get("match", "") or "").strip() or "待确认",
+                "type": str(raw.get("type", "") or "").strip() or "字段不一致",
+                "summary": summary or f"{field}在报告全文各处取值不一致",
+            })
+
+    # 3. 合并列表与状态
+    merged_items = format_items + context_items
+    format_status = str(rpt_contex_payload.get("status", "") or "").strip()
+    context_status = str(context_result.get("status", "") or "").strip()
+    merged_status = _worse_status(format_status, context_status)
+    if not merged_status:
+        merged_status = "通过" if not merged_items else "待确认"
+
+    result: Dict[str, Any] = {"status": merged_status}
+    if merged_items:
+        result["non_compliant_items"] = merged_items
+    return json.dumps(result, ensure_ascii=False)
+
+
 def _lang_issues(payload: Dict[str, Any]) -> List[str]:
     """错别字与语言逻辑问题清单（由 type 属于语言类的非合规项派生）"""
     return [
@@ -557,7 +597,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=_dim_text(date_r),
         DateAudit=_extract_issues(date_r),
-        rptContexAudit=str(state.rptContexAudit or ""),
+        rptContexAudit=_merge_contex_audit(rpt_contex_payload, state.contextResult),
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
