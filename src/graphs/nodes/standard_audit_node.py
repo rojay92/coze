@@ -1,110 +1,235 @@
-"""审核节点：标准规范审核（代码实现，基于 LIMS 标准状态与报告检测依据比对）"""
+"""标准规范审核节点（原始记录侧）：调用大模型判断标准有效性、适配性，输出 StdAudit JSON"""
+import json
 import logging
-import re
-from typing import Any, List, Dict
+import os
+from typing import Any, Dict, List
+from urllib.parse import unquote, urlparse
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
+
 from graphs.state import StandardAuditInput, StandardAuditOutput
-from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, safe_list
+from graphs.nodes._llm_helper import call_review_llm
 
 logger = logging.getLogger(__name__)
 
+# LIMS 标准记录中可能出现的字段名
+_CODE_KEYS: List[str] = ["编号", "标准编号", "标准号", "stdCode", "code"]
+_NAME_KEYS: List[str] = ["名称", "标准名称", "stdName", "name"]
+_STATUS_KEYS: List[str] = ["状态", "标准状态", "stdStatus", "status", "时效性"]
+_REPLACE_KEYS: List[str] = ["替代", "替代标准", "被替代", "replace", "replaceStd"]
+_SCOPE_KEYS: List[str] = ["适用范围", "适用项目", "适用产品", "适用领域", "scope"]
 
-def standard_audit_node(state: StandardAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> StandardAuditOutput:
+# 送入模型的文件正文上限（字符）
+_MAX_FILE_CHARS: int = 6000
+
+_STATUS_PASS: str = "通过"
+_STATUS_FAIL: str = "不通过"
+_STATUS_PENDING: str = "需确认"
+
+
+def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
+    """从记录中按候选键取首个非空字符串"""
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (int, float)):
+            return str(value)
+    return ""
+
+
+def _file_name_of(url: str) -> str:
+    """从文件 URL 中解析文件名"""
+    if not isinstance(url, str) or not url.strip():
+        return ""
+    path = urlparse(url).path
+    name = os.path.basename(path)
+    return unquote(name) if name else ""
+
+
+def _origin_file_names(urls: List[str]) -> str:
+    """拼接原始记录文件名"""
+    names: List[str] = [n for n in (_file_name_of(u) for u in urls) if n]
+    return "、".join(names)
+
+
+def _lims_standard_lines(standards: Any) -> List[str]:
+    """把 LIMS 标准记录整理为可读文本行"""
+    lines: List[str] = []
+    if not isinstance(standards, list):
+        return lines
+    for idx, raw in enumerate(standards, start=1):
+        if not isinstance(raw, dict):
+            continue
+        code = _first_value(raw, _CODE_KEYS)
+        name = _first_value(raw, _NAME_KEYS)
+        status = _first_value(raw, _STATUS_KEYS)
+        replace = _first_value(raw, _REPLACE_KEYS)
+        scope = _first_value(raw, _SCOPE_KEYS)
+        parts: List[str] = [f"{idx}. 标准编号：{code or '未提供'}"]
+        if name:
+            parts.append(f"名称：{name}")
+        if status:
+            parts.append(f"状态：{status}")
+        if replace:
+            parts.append(f"替代标准：{replace}")
+        if scope:
+            parts.append(f"适用范围：{scope}")
+        lines.append("；".join(parts))
+    return lines
+
+
+def _join_texts(texts: Any) -> str:
+    """拼接原始记录全文"""
+    if not isinstance(texts, list):
+        return ""
+    parts: List[str] = [t for t in texts if isinstance(t, str) and t.strip()]
+    return "\n".join(parts)
+
+
+def _build_output(
+    standards_lines: List[str],
+    file_names: str,
+    file_text: str,
+    ly_name: str,
+    test_name: str,
+    sample_no: str,
+) -> str:
+    """组装用户提示词 {{output}} 的内容"""
+    std_block = "\n".join(standards_lines) if standards_lines else "无"
+    sample_block = (
+        f"文件：{file_names or '未提供'}；领域：{ly_name or '未提供'}；"
+        f"检测项目：{test_name or '未提供'}；样品编号：{sample_no or '未提供'}"
+    )
+    text_block = file_text[:_MAX_FILE_CHARS] if file_text else "未提供"
+    return (
+        f"【原始记录标准数据】\n{std_block}\n\n"
+        f"【原始记录文件信息】\n{sample_block}\n\n"
+        f"【原始记录文件内容】\n{text_block}"
+    )
+
+
+def _normalize_status(value: Any) -> str:
+    """归一化整体结论：通过/不通过/需确认"""
+    text = str(value or "").strip()
+    if text in ("通过", "符合", "合格"):
+        return _STATUS_PASS
+    if text in ("不通过", "未通过", "不符合", "不合格"):
+        return _STATUS_FAIL
+    if "无效原始记录" in text:
+        return _STATUS_PENDING
+    return _STATUS_PENDING
+
+
+def _normalize_review(items: Any) -> List[Dict[str, str]]:
+    """归一化 standard_review 列表"""
+    review: List[Dict[str, str]] = []
+    if not isinstance(items, list):
+        return review
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        code = str(raw.get("standard_code", "") or "").strip()
+        status = str(raw.get("orgStd_status", "") or "").strip()
+        match = str(raw.get("orgStd_match", "") or "").strip()
+        summary = str(raw.get("summary", "") or "").strip()
+        if not code and not summary:
+            continue
+        review.append(
+            {
+                "standard_code": code or "未提供",
+                "orgStd_status": status or "无法确认",
+                "orgStd_match": match or "无法确认",
+                "summary": summary or "未提供说明",
+            }
+        )
+    return review
+
+
+def _dump(payload: Dict[str, Any]) -> str:
+    """序列化为 JSON 字符串"""
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _skip_payload(file_names: str, reason: str) -> str:
+    """跳过原始记录标准审核时的输出"""
+    return _dump(
+        {
+            "file_name": file_names,
+            "status": _STATUS_PENDING,
+            "standard_review": [],
+            "overall_summary": reason,
+        }
+    )
+
+
+def standard_audit_node(
+    state: StandardAuditInput,
+    config: RunnableConfig,
+    runtime: Runtime[Context],
+) -> StandardAuditOutput:
     """
-    title: 标准规范审核
-    desc: 基于LIMS标准规范状态及替代关系，用代码核对报告检测依据是否存在废止、版本已更新或超范围适用
+    title: 标准规范审核（原始记录）
+    desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 StdAudit JSON
+    integrations: 大语言模型
     """
     ctx = runtime.context
-    _ = config
-    _ = ctx
 
-    ref = state.limsStandardData if isinstance(state.limsStandardData, dict) else {}
-    sd = state.reportData if isinstance(state.reportData, dict) else {}
-    standards_ref = ref.get("standards") if isinstance(ref.get("standards"), list) else []
-    scope_ref = ref.get("qualificationScope") if isinstance(ref.get("qualificationScope"), list) else []
+    lims_data: Dict[str, Any] = state.limsStandardData if isinstance(state.limsStandardData, dict) else {}
+    report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    standards = lims_data.get("standards", [])
+    standards_lines: List[str] = _lims_standard_lines(standards)
 
-    basis = safe_list(sd.get("detectionStandards"))
-    if not basis:
-        # 退化：尝试从报告中解析标准编号
-        basis = _extract_standards(state.reportText)
+    file_urls: List[str] = [f.url for f in state.orginfiles if isinstance(f.url, str) and f.url.strip()]
+    file_names: str = _origin_file_names(file_urls)
+    file_text: str = _join_texts(state.originTexts)
 
-    issues: list = []
-    suggestions: list = []
-    checks: list = []
+    ly_name = str(state.lyName or "").strip()
+    test_name = str(state.testName or "").strip()
+    sample_no = str(report_data.get("sampleNo", "") or "").strip()
 
-    if not basis:
-        issues.append("报告未解析出检测依据标准")
-        suggestions.append("补充报告的检测依据标准后重新审核")
+    if not standards_lines and not file_text.strip():
+        logger.info("原始记录标准审核跳过：LIMS 未返回标准数据且无原始记录正文")
+        return StandardAuditOutput(
+            StdAudit=_skip_payload(file_names, "未获取到原始记录标准数据，已跳过原始记录标准审核")
+        )
 
-    for b in basis:
-        bnorm = norm(b)
-        check = {"standard": str(b), "status": "现行", "detail": "未在LIMS标准列表中找到该标准，按现行处理"}
-        matched = _find_standard(standards_ref, b)
-        if matched:
-            status = norm(first_str(matched.get("状态")))
-            replacement = first_str(matched.get("替代"))
-            if status == "已废止":
-                check = {"standard": str(b), "status": "已废止",
-                         "detail": f"报告使用的 {b} 已废止" + (f"，应改用 {replacement}" if replacement else "")}
-                issues.append(f"检测依据 {b} 已废止" + (f"，应改用 {replacement}" if replacement else ""))
-                suggestions.append(f"将检测依据中的 {b} 替换为现行标准 {replacement}" if replacement
-                                   else f"核实 {b} 的现行标准")
-            elif status and ("更新" in status or "新版" in status or "替代" in status or "作废" in status):
-                check = {"standard": str(b), "status": "已更新",
-                         "detail": f"标准 {b} 已有新版/替代版本" + (f"：{replacement}" if replacement else "")}
-                issues.append(f"标准 {b} 已有更新版本" + (f"：{replacement}" if replacement else ""))
-                suggestions.append(f"更新检测依据为 {replacement}" if replacement else f"核实 {b} 最新版本")
-            else:
-                check["detail"] = f"标准 {b} 为现行有效版本"
-        checks.append(check)
+    output_text = _build_output(standards_lines, file_names, file_text, ly_name, test_name, sample_no)
+    try:
+        result = call_review_llm(ctx, config, {"output": output_text})
+    except Exception as exc:
+        logger.exception("原始记录标准审核调用大模型失败")
+        return StandardAuditOutput(
+            StdAudit=_dump(
+                {
+                    "file_name": file_names,
+                    "status": _STATUS_PENDING,
+                    "standard_review": [],
+                    "overall_summary": f"标准审核调用大模型失败：{exc}",
+                }
+            )
+        )
 
-    # 资质范围内的标准核对：检测依据是否在能力附表适用标准内
-    allowed_std = set()
-    for sp in scope_ref:
-        if not isinstance(sp, dict):
-            continue
-        for k in ("适用标准", "标准", "标准编号"):
-            v = sp.get(k)
-            if v:
-                if isinstance(v, list):
-                    allowed_std.update([norm(str(x)) for x in v])
-                else:
-                    allowed_std.add(norm(str(v)))
-    for b in basis:
-        bnorm = norm(b)
-        if allowed_std and bnorm and not any(bnorm in s or s in bnorm for s in allowed_std):
-            issues.append(f"检测依据 {b} 不在机构资质能力附表适用标准范围内")
-            suggestions.append(f"确认机构是否具备 {b} 对应的检测能力资质")
-            checks.append({"standard": str(b), "status": "超资质", "detail": f"标准 {b} 不在能力附表范围内"})
+    raw_status = str(result.get("status", "") or "").strip()
+    review = _normalize_review(result.get("standard_review"))
+    status = _normalize_status(raw_status)
+    overall = str(result.get("overall_summary", "") or "").strip()
+    model_file_name = str(result.get("file_name", "") or "").strip()
+    if "无效原始记录" in raw_status or "无效原始记录" in overall:
+        status = _STATUS_PENDING
+        overall = overall or "该文件不是有效的原始记录文件，已跳过原始记录标准审核"
+    if not review and status == _STATUS_PASS:
+        overall = overall or "未识别到需核查的原始记录检测标准"
+    if not overall:
+        overall = "标准审核完成"
 
-    passed = len(issues) == 0
-    return StandardAuditOutput(standardResult=build_result(passed, issues, suggestions, checks=checks))
-
-
-def _find_standard(ref_list: List[Any], name: str) -> Dict[str, Any]:
-    bnorm = norm(name)
-    if not bnorm:
-        return {}
-    for st in ref_list:
-        if not isinstance(st, dict):
-            continue
-        for k in ("编号", "名称", "标准编号"):
-            v = st.get(k)
-            if v and (bnorm in norm(str(v)) or norm(str(v)) in bnorm):
-                return st
-    return {}
-
-
-def _extract_standards(text: str) -> List[str]:
-    """从文本中提取标准编号（GB/T/GB/JGJ等 + 数字)"""
-    if not text:
-        return []
-    pat = r"[A-Z]{1,5}(?:/[A-Z]{1,5})?\s*\d+(?:\.\d+)?[－\-—]?\d*"
-    found: List[str] = []
-    for m in re.finditer(pat, text):
-        s = str(m.group(0)).strip()
-        if s and s not in found:
-            found.append(s)
-    return found
+    payload: Dict[str, Any] = {
+        "file_name": model_file_name or file_names,
+        "status": status,
+        "standard_review": review,
+        "overall_summary": overall,
+    }
+    logger.info(f"原始记录标准审核完成: status={status}, 标准数={len(review)}")
+    return StandardAuditOutput(StdAudit=_dump(payload))

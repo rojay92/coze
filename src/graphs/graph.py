@@ -36,6 +36,7 @@ from graphs.nodes.multi_group_node import multi_group_node
 # 合规性审核分组
 from graphs.nodes.instrument_audit_node import instrument_audit_node
 from graphs.nodes.standard_audit_node import standard_audit_node
+from graphs.nodes.rpt_standard_audit_node import rpt_standard_audit_node
 from graphs.nodes.coding_rule_fetch_node import coding_rule_fetch_node
 from graphs.nodes.coding_audit_node import coding_audit_node
 from graphs.nodes.lims_fetch_instrument_node import lims_fetch_instrument_node
@@ -108,7 +109,8 @@ builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "
 builder.add_node("lims_fetch_instrument", lims_fetch_instrument_node)
 builder.add_node("instrument_audit", instrument_audit_node)
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
-builder.add_node("standard_audit", standard_audit_node)
+builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
+builder.add_node("rpt_standard_audit", rpt_standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_standard_audit_llm_cfg.json"})
 builder.add_node("compliance_group", compliance_group_node)
 # 资质审核分组
 builder.add_node("qualif_scope_fetch", qualif_scope_fetch_node)
@@ -181,6 +183,7 @@ builder.add_edge("compliance_group", "lims_fetch_instrument")
 builder.add_edge("lims_fetch_instrument", "instrument_audit")
 builder.add_edge("compliance_group", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
+builder.add_edge("standard_audit", "rpt_standard_audit")
 
 # 资质审核分组：qualification_group → 资质范围取数 → 资质范围预审（2 节点，与合规性分组分支等长）
 builder.add_edge("qualification_group", "qualif_scope_fetch")
@@ -189,7 +192,7 @@ builder.add_edge("qualif_scope_fetch", "qualification_audit")
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
 builder.add_edge(["cover_audit", "format_audit", "context_audit"], "basic_collector")
 builder.add_edge(["completeness_audit", "entrust_consistency", "record_crosscheck", "date_logic_audit"], "multi_collector")
-builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "compliance_collector")
+builder.add_edge(["coding_audit", "instrument_audit", "rpt_standard_audit"], "compliance_collector")
 builder.add_edge(["qualification_audit"], "qualification_collector")
 # 4 个分组收集器单次汇聚 → 汇总（保证 summary/report_webview 只执行一次）
 builder.add_edge(["basic_collector", "multi_collector", "compliance_collector", "qualification_collector"], "summary")

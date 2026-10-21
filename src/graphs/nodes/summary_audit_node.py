@@ -233,6 +233,83 @@ def _join_text(*texts: str) -> str:
     return "；".join(valid)
 
 
+def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
+    """解析原始记录侧与报告侧标准审核 JSON，汇总为单个审核维度结果"""
+    issues: List[str] = []
+    pending = False
+
+    std_obj: Dict[str, Any] = {}
+    if isinstance(std_raw, str) and std_raw.strip().startswith("{"):
+        try:
+            parsed_std = json.loads(std_raw)
+            if isinstance(parsed_std, dict):
+                std_obj = parsed_std
+        except json.JSONDecodeError:
+            logger.warning("StdAudit 非合法 JSON，忽略原始记录标准审核结果")
+
+    std_status = str(std_obj.get("status", "") or "").strip()
+    if std_status == "不通过":
+        review = std_obj.get("standard_review")
+        if isinstance(review, list):
+            for item in review:
+                if not isinstance(item, dict):
+                    continue
+                code = str(item.get("standard_code", "") or "").strip()
+                summary = str(item.get("summary", "") or "").strip()
+                if summary:
+                    issues.append(f"{code}：{summary}" if code else summary)
+        if not issues:
+            issues.append(str(std_obj.get("overall_summary", "") or "原始记录检测标准不通过"))
+    elif std_status in ("需确认", "待确认", "无法确认"):
+        pending = True
+
+    rpt_obj: Dict[str, Any] = {}
+    if isinstance(rpt_raw, str) and rpt_raw.strip().startswith("{"):
+        try:
+            parsed_rpt = json.loads(rpt_raw)
+            if isinstance(parsed_rpt, dict):
+                rpt_obj = parsed_rpt
+        except json.JSONDecodeError:
+            logger.warning("rptStdAudit 非合法 JSON，忽略报告标准审核结果")
+
+    rpt_status = str(rpt_obj.get("status", "") or "").strip()
+    if rpt_status == "不通过":
+        rpt_details = rpt_obj.get("details")
+        added = False
+        if isinstance(rpt_details, list):
+            for item in rpt_details:
+                if not isinstance(item, dict) or item.get("match") is True:
+                    continue
+                note = str(item.get("note", "") or "").strip()
+                label = str(item.get("testItem", "") or "").strip()
+                if note:
+                    issues.append(f"{label}：{note}" if label else note)
+                    added = True
+        if not added:
+            summary = str(rpt_obj.get("summary", "") or "").strip()
+            issues.append(summary or "报告检测标准不通过")
+    elif rpt_status in ("无法判定", "需确认", "待确认"):
+        pending = True
+
+    if issues:
+        status_text = "不通过"
+        overall = "；".join(issues)
+    elif pending:
+        status_text = "待确认"
+        overall = "标准审核无法确认（缺少标准台账或文件无效），建议人工复核"
+    else:
+        status_text = "通过"
+        overall = "标准均现行有效且适配检测项目"
+
+    return {
+        "passed": not issues,
+        "issues": issues,
+        "status": status_text,
+        "overall_summary": overall,
+        "checks": [],
+    }
+
+
 def _dim_status(result: Dict[str, Any]) -> str:
     """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
     if not isinstance(result, dict) or not result:
@@ -302,6 +379,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     )
 
     # 11 个子维度审核结果
+    std_dim = _parse_std_audit(state.StdAudit, state.rptStdAudit)
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
@@ -312,7 +390,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_DATE, state.dateLogicResult),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, state.instrumentResult),
-        ("合规性审核", DIM_STANDARD, state.standardResult),
+        ("合规性审核", DIM_STANDARD, std_dim),
         ("资质审核", DIM_QUALIFICATION, state.qualificationResult),
     ]
 
@@ -381,8 +459,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         NoAudit=str(state.NoAudit or ""),
         rptDataAudit=_join_text(_dim_text(record_r), _dim_text(entrust_r)),
         DataAudit=_extract_issues(record_r) + _extract_issues(entrust_r),
-        rptStdAudit=_dim_text(standard_r),
-        StdAudit=_extract_issues(standard_r),
+        rptStdAudit=str(state.rptStdAudit or ""),
+        StdAudit=str(state.StdAudit or ""),
         rptDateAudit=_dim_text(date_r),
         DateAudit=_extract_issues(date_r),
         rptContexAudit=str(state.rptContexAudit or ""),
