@@ -11,6 +11,6 @@ def multi_collector_node(
 ) -> MultiCollectorOutput:
     """
     title: 多源数据审核分组汇聚
-    desc: 等待多源数据审核分组下的完整性/委托单一致性/原始记录一致性/日期逻辑 4 个子维度审核全部完成后汇聚，仅做透传等待，不产生或修改任何数据
+    desc: 等待多源数据审核分组下的委托单一致性/原始记录一致性/日期逻辑 3 个子维度审核全部完成后汇聚，仅做透传等待，不产生或修改任何数据
     """
     return MultiCollectorOutput()

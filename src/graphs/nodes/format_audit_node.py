@@ -132,10 +132,34 @@ def _to_contex_payload(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# 报告文本有效性的最小长度阈值（防止仅抽到页眉等零星字符被误判为有效报告）
+MIN_VALID_TEXT_LEN = 20
+
+
+def _has_structured_content(data: Any) -> bool:
+    """判断结构化数据中是否存在有效内容（递归检查字典/列表/标量）"""
+    if data is None:
+        return False
+    if isinstance(data, str):
+        return bool(data.strip())
+    if isinstance(data, dict):
+        return any(_has_structured_content(value) for value in data.values())
+    if isinstance(data, (list, tuple, set)):
+        return any(_has_structured_content(value) for value in data)
+    return bool(data)
+
+
+def _report_valid(report_text: str, report_data: Any) -> bool:
+    """报告是否「存在且有效」：文本长度达标或结构化抽取有有效字段"""
+    if len(report_text.strip()) >= MIN_VALID_TEXT_LEN:
+        return True
+    return _has_structured_content(report_data)
+
+
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核报告的文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题；输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -145,10 +169,18 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         library_ids=state.reportLibrary,
         title="报告",
     )
-    if not report_text.strip():
-        logger.warning("文档内容格式审核：未获取到报告文本，按待确认返回")
-        payload: Dict[str, Any] = {"non_compliant_items": [], "status": "待确认"}
-        return FormatAuditOutput(rptContexAudit=json.dumps(payload, ensure_ascii=False))
+    valid = _report_valid(report_text, state.reportData)
+    invalid_flag = json.dumps({"status": "1" if valid else "0"}, ensure_ascii=False)
+    if not valid:
+        logger.warning(
+            "文档内容格式审核：报告缺失或未解析出有效内容（文本 %d 字符），跳过审核",
+            len(report_text.strip()),
+        )
+        payload: Dict[str, Any] = {"non_compliant_items": [], "status": "无法判定"}
+        return FormatAuditOutput(
+            rptContexAudit=json.dumps(payload, ensure_ascii=False),
+            InvalidRpt=invalid_flag,
+        )
 
     result = call_review_llm(ctx, config, {"reportText": report_text, "structured_data": state.reportData})
     payload = _to_contex_payload(result)
@@ -157,4 +189,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         payload.get("status"),
         len(payload.get("non_compliant_items", [])),
     )
-    return FormatAuditOutput(rptContexAudit=json.dumps(payload, ensure_ascii=False))
+    return FormatAuditOutput(
+        rptContexAudit=json.dumps(payload, ensure_ascii=False),
+        InvalidRpt=invalid_flag,
+    )

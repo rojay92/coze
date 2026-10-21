@@ -5,7 +5,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput
-from graphs.nodes._audit_utils import norm, first_str, build_result, norm_items
+from graphs.nodes._audit_utils import norm, first_str, build_result, norm_items, has_content
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单一致性审核
-    desc: 基于数据库结构化数据，用代码比对报告与委托单的工程信息、参建单位、检测项目、检测依据、委托编号等是否一致
+    desc: 先判断委托单是否存在（LIMS 委托单结构化数据是否有有效内容），缺失时直接判不通过并给出补充建议；存在时基于数据库结构化数据，用代码比对报告与委托单的工程信息、参建单位、检测项目、检测依据、委托编号等是否一致
     """
     ctx = runtime.context
     _ = config
@@ -22,8 +22,20 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     sd = state.reportData if isinstance(state.reportData, dict) else {}
     esd = state.entrustData if isinstance(state.entrustData, dict) else {}
 
-    if not esd:
-        return EntrustConsistencyOutput(entrustResult=build_result(True, [], [], checks=[], skipped=True, reason="未取到委托单结构化数据（未上传或内容为空），已跳过委托单一致性审核"))
+    if not has_content(esd):
+        checks = [{
+            "比对项": "委托单",
+            "报告": first_str(sd.get("reportNo")) or "-",
+            "委托单": "未上传",
+            "status": "不一致",
+            "detail": "未取到委托单结构化数据，无法完成委托单交叉比对",
+        }]
+        return EntrustConsistencyOutput(entrustResult=build_result(
+            False,
+            ["委托单缺失，无法进行委托单一致性审核"],
+            ["补充提交委托单资料"],
+            checks=checks,
+        ))
 
     issues: list = []
     suggestions: list = []

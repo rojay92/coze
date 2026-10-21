@@ -5,7 +5,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordCrosscheckInput, RecordCrosscheckOutput
-from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, norm_items, parse_date
+from graphs.nodes._audit_utils import load_json, norm, first_str, build_result, norm_items, parse_date, has_content
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ def _name_list(raw: Any, key: str) -> list:
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
     title: 原始记录三方交叉核对
-    desc: 基于数据库结构化数据，用代码比对报告、委托单、原始记录三方的检测人员/标准/仪器/日期/结果等一致性
+    desc: 先判断原始记录是否存在（原始记录文本或结构化数据是否有有效内容），缺失时直接判不通过并给出补充建议；存在时基于数据库结构化数据，用代码比对报告、委托单、原始记录三方的检测人员/标准/仪器/日期/结果等一致性
     """
     ctx = runtime.context
     _ = config
@@ -38,10 +38,22 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     esd = state.entrustData if isinstance(state.entrustData, dict) else {}
     osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
-    # 未携带原始记录时直接跳过（交由文件完整性审核反馈缺失）
-    osd_empty = not osd or len(osd) == 0
-    if (not state.originTexts or not any(t and t.strip() for t in state.originTexts)) and osd_empty:
-        return RecordCrosscheckOutput(recordResult=build_result(True, [], [], checks=[], skipped=True, reason="未携带原始记录，已跳过原始记录一致性审核"))
+    # 原始记录缺失（文本与结构化数据均为空）时直接判不通过
+    origin_texts = state.originTexts if isinstance(state.originTexts, list) else []
+    if (not has_content(origin_texts)) and (not has_content(osd)):
+        checks = [{
+            "比对项": "原始记录",
+            "报告": first_str(sd.get("reportNo")) or "-",
+            "原记录": "未上传",
+            "status": "不一致",
+            "detail": "未取到原始记录文本与结构化数据，无法完成三方交叉核对",
+        }]
+        return RecordCrosscheckOutput(recordResult=build_result(
+            False,
+            ["原始记录缺失，无法进行原始记录一致性审核"],
+            ["补充提交原始记录资料"],
+            checks=checks,
+        ))
 
     issues: list = []
     suggestions: list = []

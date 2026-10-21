@@ -144,3 +144,16 @@ def build_result(passed: bool, issues: List[str], suggestions: List[str], **extr
     result: Dict[str, Any] = {"passed": passed, "issues": issues, "suggestions": suggestions}
     result.update(extra)
     return result
+
+
+def has_content(value: Any) -> bool:
+    """递归判断数据中是否存在有效内容（None/空串/空容器/空值均视为无内容）"""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(has_content(item) for item in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return any(has_content(item) for item in value)
+    return bool(value)

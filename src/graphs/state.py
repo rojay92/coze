@@ -49,7 +49,6 @@ class GlobalState(BaseModel):
     # ---- 基础信息审核 ----
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # ---- 多源数据审核 ----
-    completenessResult: dict = Field(default={}, description="文件完整性审核结果(委托单/原始记录是否缺失)")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果(JSON字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary)")
@@ -96,7 +95,7 @@ class GlobalState(BaseModel):
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
-    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
 class GraphInput(BaseModel):
@@ -127,7 +126,7 @@ class GraphOutput(BaseModel):
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
-    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
@@ -318,8 +317,9 @@ class FormatAuditInput(BaseModel):
 
 
 class FormatAuditOutput(BaseModel):
-    """文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
+    """报告文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
     rptContexAudit: str = Field(..., description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    InvalidRpt: str = Field(..., description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
 class OriginFormatAuditInput(BaseModel):
@@ -345,17 +345,6 @@ class ContextAuditInput(BaseModel):
 class ContextAuditOutput(BaseModel):
     """上下文一致性审核节点输出"""
     rptContextAudit: str = Field(..., description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
-
-
-class CompletenessAuditInput(BaseModel):
-    """文件完整性审核节点输入"""
-    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据，为空表示未取到委托单")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，为空表示未上传原始记录")
-
-
-class CompletenessAuditOutput(BaseModel):
-    """文件完整性审核节点输出"""
-    completenessResult: dict = Field(..., description="文件完整性审核结果")
 
 
 class EntrustConsistencyInput(BaseModel):
@@ -524,7 +513,6 @@ class BasicGroupOutput(BaseModel):
 
 class MultiGroupInput(BaseModel):
     """多源数据审核分组节点输入"""
-    completenessResult: dict = Field(default={}, description="文件完整性审核结果")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
@@ -568,7 +556,6 @@ class SummaryAuditInput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
-    completenessResult: dict = Field(default={}, description="文件完整性审核结果")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串：rules + status + suggestions + tsummary）")
@@ -581,6 +568,8 @@ class SummaryAuditInput(BaseModel):
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
     # 资质审核（1 个子维度）
     qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    # 报告有效性标记（由报告文档内容格式审核输出）
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
 class SummaryAuditOutput(BaseModel):
@@ -604,7 +593,7 @@ class SummaryAuditOutput(BaseModel):
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
-    InvalidRpt: str = Field(default="", description="文件完整性审核结论文本")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
 class ReportWebviewInput(BaseModel):

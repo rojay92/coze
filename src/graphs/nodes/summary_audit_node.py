@@ -14,7 +14,6 @@ logger = logging.getLogger(__name__)
 DIM_COVER = "封面内容审核"
 DIM_FORMAT = "文档内容格式审核"
 DIM_CONTEXT = "上下文一致性审核"
-DIM_COMPLETENESS = "文件完整性审核"
 DIM_ENTRUST = "委托单一致性审核"
 DIM_RECORD = "原始记录一致性审核"
 DIM_DATE = "日期逻辑审核"
@@ -557,7 +556,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
-        ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
         ("多源数据审核", DIM_RECORD, state.recordResult),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
@@ -612,7 +610,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     context_r = _dim_result(sub_details_all, DIM_CONTEXT)
-    completeness_r = _dim_result(sub_details_all, DIM_COMPLETENESS)
     entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
     record_r = _dim_result(sub_details_all, DIM_RECORD)
     date_r = _dim_result(sub_details_all, DIM_DATE)
@@ -643,5 +640,5 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
         tepAudit=lang_issues,
         InvalidOrg=_dim_text(qualification_r),
-        InvalidRpt=_dim_text(completeness_r),
+        InvalidRpt=str(state.InvalidRpt or ""),
     )
