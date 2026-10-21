@@ -1,159 +1,300 @@
-"""审核节点：仪器设备审核（代码实现，基于 LIMS 检定有效期与检测日期比对）"""
+"""审核节点：仪器设备审核（原始记录侧，大模型实现）"""
+import json
 import logging
-from datetime import date, datetime
-from typing import Any, List, Dict, Optional
+import os
+from typing import Any, Dict, List
+from urllib.parse import unquote, urlparse
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
+
 from graphs.state import InstrumentAuditInput, InstrumentAuditOutput
-from graphs.nodes._audit_utils import load_json, norm, first_str, parse_date, build_result, safe_list
+from graphs.nodes._llm_helper import call_review_llm
 
 logger = logging.getLogger(__name__)
 
+# LIMS 仪器记录中可能出现的字段名
+_ID_KEYS: List[str] = ["equipmentCode", "编号", "仪器编号", "equipmentNo", "code"]
+_NAME_KEYS: List[str] = ["equipmentName", "名称", "仪器名称", "name"]
+_EXPIRY_KEYS: List[str] = ["measureValidityDate", "检定有效期至", "有效期至", "校准有效期", "validityDate"]
+_STATUS_KEYS: List[str] = ["measureStatus", "状态", "检定状态", "校准状态"]
+_SCOPE_KEYS: List[str] = ["适用范围", "适用项目", "适用标准", "scope"]
 
-def instrument_audit_node(state: InstrumentAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> InstrumentAuditOutput:
-    """
-    title: 仪器设备审核
-    desc: 基于LIMS仪器检定有效期(至)与检测日期比对判断是否超期，并核对仪器适用范围与检测标准的适配性
-    """
-    ctx = runtime.context
-    _ = config
-    _ = ctx
+# 送入模型的文件正文上限（字符）
+_MAX_FILE_CHARS: int = 5000
 
-    ref = state.limsInstrumentData if isinstance(state.limsInstrumentData, dict) else {}
-    sd = state.reportData if isinstance(state.reportData, dict) else {}
-    osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+_STATUS_PASS: str = "通过"
+_STATUS_FAIL: str = "不通过"
+_STATUS_PENDING: str = "待确认"
+_STATUS_INVALID: str = "不合规"
 
-    instruments_ref = ref.get("equipment") if isinstance(ref.get("equipment"), list) else []
 
-    issues: list = []
-    suggestions: list = []
-    checks: list = []
+def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
+    """从记录中按候选键取首个非空字符串"""
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (int, float)):
+            return str(value)
+    return ""
 
-    # 检测日期：优先原记录，其次报告
-    detect_date_str = first_str(osd.get("testDate"), sd.get("testDate"))
-    report_date_str = first_str(sd.get("reportDate"))
-    today = datetime.now().date()
-    detect_dt = parse_date(detect_date_str)
-    key_date = detect_dt or today
 
-    # 报告/原记录中使用的仪器（兼容 name/no 与 equipmentName/equipmentNo 两种键；空项跳过）
-    used_instruments: List[Dict[str, Any]] = []
-    for src, label in ((sd.get("equipment"), "报告"), (osd.get("equipment"), "原记录"), (state.equipmentList, "原记录仪器清单")):
-        items = src if isinstance(src, list) else []
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            iname = first_str(it.get("name"), it.get("equipmentName"))
-            ino = first_str(it.get("no"), it.get("equipmentNo"))
-            if not iname and not ino:
-                continue  # 跳过空仪器项，避免误报「()未备案」
-            used_instruments.append({"name": iname, "no": ino, "source": label})
+def _file_name_of(url: str) -> str:
+    """从文件 URL 中解析文件名"""
+    if not isinstance(url, str) or not url.strip():
+        return ""
+    path = urlparse(url).path
+    name = os.path.basename(path)
+    return unquote(name) if name else ""
 
-    if not used_instruments:
-        issues.append("未能从报告/原始记录中解析出检测使用的仪器设备")
-        suggestions.append("补充检测所用仪器设备信息后重新审核")
 
-    seen = set()
-    for ins in used_instruments:
-        iname = ins["name"]
-        ino = ins["no"]
-        key = f"{norm(iname)}|{norm(ino)}"
+def _origin_file_names(urls: List[str]) -> str:
+    """拼接原始记录文件名"""
+    names: List[str] = [n for n in (_file_name_of(u) for u in urls) if n]
+    return "、".join(names)
+
+
+def _join_texts(texts: Any) -> str:
+    """拼接原始记录全文"""
+    if not isinstance(texts, list):
+        return ""
+    parts: List[str] = [t for t in texts if isinstance(t, str) and t.strip()]
+    return "\n".join(parts)
+
+
+def _device_lines(items: Any) -> List[str]:
+    """把仪器清单整理为可读文本行（兼容 equipmentName/equipmentNo 与 name/no）"""
+    lines: List[str] = []
+    if not isinstance(items, list):
+        return lines
+    seen: set = set()
+    for idx, raw in enumerate(items, start=1):
+        if not isinstance(raw, dict):
+            continue
+        code = _first_value(raw, ["equipmentNo", "no", "instrument_id", "编号"])
+        name = _first_value(raw, ["equipmentName", "name", "instrument_name", "名称"])
+        if not code and not name:
+            continue
+        key = (code or name).strip().upper()
         if key in seen:
             continue
         seen.add(key)
-        ref_i = _find_instrument(instruments_ref, iname, ino)
-        if not ref_i:
-            if not instruments_ref:
-                # 无 LIMS 仪器参考数据时不做「未备案」判定，降级为待确认，避免误报
-                checks.append({"instrument": f"{iname}({ino})", "source": ins["source"],
-                               "status": "待确认", "detail": "缺少LIMS仪器参考数据，无法核对备案"})
-                continue
-            checks.append({"instrument": f"{iname}({ino})", "source": ins["source"],
-                           "status": "未备案", "detail": "未在LIMS仪器设备表中找到该仪器"})
-            issues.append(f"{ins['source']}使用仪器 {iname}({ino}) 未在参考仪器设备列表中备案")
-            suggestions.append(f"补充 {iname}({ino}) 的检定备案及有效期信息")
+        parts: List[str] = [f"{idx}. 仪器编号：{code or '未提供'}"]
+        parts.append(f"名称：{name or '未提供'}")
+        expiry = _first_value(raw, _EXPIRY_KEYS)
+        if expiry:
+            parts.append(f"校准有效期至：{expiry}")
+        status = _first_value(raw, _STATUS_KEYS)
+        if status:
+            parts.append(f"状态：{status}")
+        scope = _first_value(raw, _SCOPE_KEYS)
+        if scope:
+            parts.append(f"适用范围：{scope}")
+        lines.append("；".join(parts))
+    return lines
+
+
+def _lims_lines(records: Any) -> List[str]:
+    """把 LIMS 仪器台账整理为可读文本行"""
+    return _device_lines(records)
+
+
+def _build_output(
+    org_lines: List[str],
+    lims_lines: List[str],
+    file_names: str,
+    file_text: str,
+    test_date: str,
+    ly_name: str,
+    test_name: str,
+) -> str:
+    """组装用户提示词 {{output}} 的内容"""
+    org_block = "\n".join(org_lines) if org_lines else "无"
+    lims_block = "\n".join(lims_lines) if lims_lines else "无"
+    info_block = (
+        f"文件：{file_names or '未提供'}；检测日期：{test_date or '未提供'}；"
+        f"领域：{ly_name or '未提供'}；检测项目：{test_name or '未提供'}"
+    )
+    text_block = file_text[:_MAX_FILE_CHARS] if file_text else "未提供"
+    return (
+        f"【原始记录仪器设备数据】\n{org_block}\n\n"
+        f"【LIMS 仪器台账】\n{lims_block}\n\n"
+        f"【原始记录文件信息】\n{info_block}\n\n"
+        f"【原始记录文件内容】\n{text_block}"
+    )
+
+
+def _normalize_status(value: Any) -> str:
+    """归一化整体结论：通过/不通过/待确认/不合规"""
+    text = str(value or "").strip()
+    if text in ("通过", "符合", "合格", "有效"):
+        return _STATUS_PASS
+    if text in ("不通过", "未通过", "不符合", "不合格"):
+        return _STATUS_FAIL
+    if text in ("不合规", "无效原始记录", "无效"):
+        return _STATUS_INVALID
+    return _STATUS_PENDING
+
+
+def _normalize_adapt(value: Any) -> str:
+    """归一化适配性：适配/不适配"""
+    text = str(value or "").strip()
+    if text in ("适配", "是", "符合", "true", "True"):
+        return "适配"
+    return "不适配"
+
+
+def _normalize_calibration(value: Any) -> str:
+    """归一化校准状态：有效期内/超期/无校准信息"""
+    text = str(value or "").strip()
+    if text in ("有效期内", "在有效期", "有效", "正常"):
+        return "有效期内"
+    if text in ("超期", "过期", "失效", "已过期"):
+        return "超期"
+    return "无校准信息"
+
+
+def _normalize_review(items: Any) -> List[Dict[str, Any]]:
+    """归一化 instrument_review 列表"""
+    review: List[Dict[str, Any]] = []
+    if not isinstance(items, list):
+        return review
+    for raw in items:
+        if not isinstance(raw, dict):
             continue
-
-        expire_str = first_str(ref_i.get("measureValidityDate"), ref_i.get("检定有效期至"), ref_i.get("有效期至"))
-        status = first_str(ref_i.get("measureStatus"), ref_i.get("状态"))
-        scope = str(ref_i.get("适用范围") or "")
-        expire_dt = parse_date(expire_str)
-        over = False
-        detail = "在检定有效期内，仪器可用"
-        if expire_dt is not None:
-            if key_date is not None and expiring(expire_dt, key_date):
-                over = True
-                detail = f"检测日期/当前日期已超过检定有效期(有效期至:{expire_str})"
-            elif today is not None and expiring(expire_dt, today):
-                over = True
-                detail = f"仪器当前已超过检定有效期(有效期至:{expire_str})"
-        if status and "超期" in status:
-            over = True
-            detail = f"LIMS标记仪器状态为超期(有效期至:{expire_str})"
-        if not expire_str and not scope and not status:
-            detail = "LIMS无仪器有效期信息，无法判断超期，请人工复核"
-
-        if over:
-            issues.append(f"仪器 {iname}({ino}) {detail}")
-            suggestions.append(f"更换在检定有效期内的 {iname} 或送检检定合格后再用于检测")
-        checks.append({"instrument": f"{iname}({ino})", "source": ins["source"],
-                       "status": "超期" if over else "在有效期", "detail": detail})
-
-    # 适配性：仪器适用范围 vs 检测标准（若适用范围内有明确标准且与检测依据不符则提示）
-    basis = safe_list(sd.get("detectionStandards"))
-    for ins in used_instruments:
-        ref_i = _find_instrument(instruments_ref, ins["name"], ins["no"])
-        if not ref_i or not ins["name"]:
+        code = str(raw.get("instrument_id", "") or "").strip()
+        name = str(raw.get("instrument_name", "") or "").strip()
+        if not code and not name:
             continue
-        scope = str(ref_i.get("适用范围") or ref_i.get("适用标准") or "")
-        if not scope:
-            continue
-        for b in basis:
-            bnorm = norm(b)
-            if bnorm and bnorm not in norm(scope) and norm(scope) not in bnorm and scope not in ("", "通用"):
-                checks.append({"instrument": f"{ins['name']}({ins['no']})", "source": ins["source"],
-                               "status": "待确认", "detail": f"检测依据 {b} 可能超出仪器适用范围 {scope}"})
-                issues.append(f"检测依据 {b} 与仪器 {ins['name']} 适用范围 {scope} 可能不匹配")
-                suggestions.append(f"确认 {ins['name']} 是否适用于 {b} 检测项目")
-                break
-
-    passed = len(issues) == 0
-    return InstrumentAuditOutput(instrumentResult=build_result(passed, issues, suggestions, checks=checks))
-
-
-def _find_instrument(ref_list: List[Any], name: str, no: str) -> Dict[str, Any]:
-    """按编号(优先)或名称在参考仪器表中查找（兼容 LIMS 英文键 equipmentCode/equipmentName 与中文键 编号/名称）"""
-    if no:
-        for it in ref_list:
-            if not isinstance(it, dict):
-                continue
-            code = first_str(it.get("equipmentCode"), it.get("编号"))
-            if code and norm(code) == norm(no):
-                return it
-    if name:
-        for it in ref_list:
-            if not isinstance(it, dict):
-                continue
-            nm = first_str(it.get("equipmentName"), it.get("名称"))
-            if nm and norm(nm) == norm(name):
-                return it
-    return {}
+        expiry_raw = raw.get("calibration_expiry")
+        expiry = str(expiry_raw).strip() if isinstance(expiry_raw, str) else ""
+        summary_raw = raw.get("summary")
+        summary = str(summary_raw).strip() if isinstance(summary_raw, str) else ""
+        review.append(
+            {
+                "instrument_id": code or "未提供",
+                "instrument_name": name or "未提供",
+                "adapt": _normalize_adapt(raw.get("adapt")),
+                "calibration_status": _normalize_calibration(raw.get("calibration_status")),
+                "calibration_expiry": expiry if expiry and expiry.lower() != "null" else None,
+                "summary": summary if summary and summary.lower() != "null" else None,
+            }
+        )
+    return review
 
 
-def _as_date(value: Any) -> Optional[date]:
-    """统一为 datetime.date，避免 date 与 datetime 比较触发 TypeError"""
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    return None
+def _dump(payload: Dict[str, Any]) -> str:
+    """序列化为 JSON 字符串"""
+    return json.dumps(payload, ensure_ascii=False)
 
 
-def expiring(expire_dt: Any, ref_dt: Any) -> bool:
-    """判断参考日期是否晚于报废日期(超期)"""
-    expire_day = _as_date(expire_dt)
-    ref_day = _as_date(ref_dt)
-    if expire_day is None or ref_day is None:
-        return False
-    return ref_day > expire_day
+def _skip_payload(file_names: str, test_date: str, reason: str) -> str:
+    """跳过原始记录仪器审核时的输出"""
+    return _dump(
+        {
+            "file_name": file_names,
+            "status": _STATUS_INVALID,
+            "test_date": test_date or None,
+            "instrument_review": [],
+            "overall_summary": reason,
+        }
+    )
+
+
+def instrument_audit_node(
+    state: InstrumentAuditInput,
+    config: RunnableConfig,
+    runtime: Runtime[Context],
+) -> InstrumentAuditOutput:
+    """
+    title: 仪器设备审核（原始记录）
+    desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON
+    integrations: 大语言模型
+    """
+    ctx = runtime.context
+
+    origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    lims_data: Dict[str, Any] = state.limsEquipmentData if isinstance(state.limsEquipmentData, dict) else {}
+
+    org_equipment: List[Any] = []
+    if isinstance(origin_data.get("equipment"), list):
+        org_equipment.extend(origin_data.get("equipment"))
+    if isinstance(state.equipmentList, list):
+        org_equipment.extend(state.equipmentList)
+    org_lines: List[str] = _device_lines(org_equipment)
+
+    lims_records = lims_data.get("equipment")
+    lims_lines: List[str] = _lims_lines(lims_records)
+
+    file_urls: List[str] = [f.url for f in state.orginfiles if isinstance(f.url, str) and f.url.strip()]
+    file_names: str = _origin_file_names(file_urls)
+    file_text: str = _join_texts(state.originTexts)
+
+    test_date = str(origin_data.get("testDate") or report_data.get("testDate") or "").strip()
+    ly_name = str(state.lyName or "").strip()
+    test_name = str(state.testName or "").strip()
+
+    if not org_lines:
+        logger.info("原始记录仪器审核跳过：原始记录未解析出仪器设备数据")
+        return InstrumentAuditOutput(
+            DevAudit=_skip_payload(file_names, test_date, "原始记录中未解析出仪器设备数据，已跳过原始记录仪器审核")
+        )
+
+    if not file_text.strip() and not lims_lines:
+        logger.info("原始记录仪器审核跳过：无原始记录正文且无 LIMS 仪器台账")
+        return InstrumentAuditOutput(
+            DevAudit=_skip_payload(file_names, test_date, "缺少原始记录正文与 LIMS 仪器台账，无法审核仪器设备")
+        )
+
+    output_text = _build_output(org_lines, lims_lines, file_names, file_text, test_date, ly_name, test_name)
+    try:
+        result = call_review_llm(ctx, config, {"output": output_text})
+    except Exception as exc:
+        logger.exception("原始记录仪器审核调用大模型失败")
+        return InstrumentAuditOutput(
+            DevAudit=_dump(
+                {
+                    "file_name": file_names,
+                    "status": _STATUS_PENDING,
+                    "test_date": test_date or None,
+                    "instrument_review": [],
+                    "overall_summary": f"仪器设备审核调用大模型失败：{exc}",
+                }
+            )
+        )
+
+    review = _normalize_review(result.get("instrument_review"))
+    status = _normalize_status(result.get("status"))
+    overall = str(result.get("overall_summary", "") or "").strip()
+    model_file_name = str(result.get("file_name", "") or "").strip()
+    model_test_date = result.get("test_date")
+    resolved_test_date = (
+        str(model_test_date).strip() if isinstance(model_test_date, str) and model_test_date.strip() else test_date
+    )
+    if resolved_test_date.lower() == "null":
+        resolved_test_date = ""
+
+    if review and status == _STATUS_PASS:
+        has_problem = any(
+            item.get("adapt") == "不适配" or item.get("calibration_status") != "有效期内" for item in review
+        )
+        if has_problem:
+            status = _STATUS_FAIL
+    if not review and status == _STATUS_PASS:
+        status = _STATUS_PENDING
+        overall = overall or "未识别到需核查的原始记录仪器设备"
+    if not overall:
+        overall = "仪器设备审核完成"
+
+    payload: Dict[str, Any] = {
+        "file_name": model_file_name or file_names,
+        "status": status,
+        "test_date": resolved_test_date or None,
+        "instrument_review": review,
+        "overall_summary": overall,
+    }
+    logger.info(f"原始记录仪器审核完成: status={status}, 仪器数={len(review)}")
+    return InstrumentAuditOutput(DevAudit=_dump(payload))

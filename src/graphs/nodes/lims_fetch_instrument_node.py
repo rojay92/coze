@@ -18,7 +18,7 @@ def lims_fetch_instrument_node(
 ) -> LimsFetchInstrumentOutput:
     """
     title: 仪器获取(LIMS)
-    desc: 入参为 {checkDate, equipmentCodes}（由原始记录 testDate/仪器编号映射而来），据此调用 LIMS 工作流获取仪器设备数据（检定有效期、适用范围等），输出 limsInstrumentData 供仪器设备审核使用
+    desc: 入参为 {checkDate, equipmentCodes}（由原始记录 testDate/仪器编号映射而来），据此调用 LIMS 工作流获取仪器设备数据（检定有效期、适用范围等），输出 limsEquipmentData 供仪器设备审核使用
     integrations: Coze工作流
     """
     ctx = runtime.context
@@ -31,4 +31,4 @@ def lims_fetch_instrument_node(
     logger.info(f"仪器获取(LIMS)，检测日期: {check_date}, 仪器编号: {equipment_codes}")
 
     instruments = fetch_instruments(check_date=check_date, equipment_codes=equipment_codes)
-    return LimsFetchInstrumentOutput(limsInstrumentData={"equipment": instruments})
+    return LimsFetchInstrumentOutput(limsEquipmentData={"equipment": instruments})

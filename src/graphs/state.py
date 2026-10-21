@@ -22,7 +22,7 @@ class GlobalState(BaseModel):
     entrustTexts: List[str] = Field(default=[], description="各委托单文件解析出的全文文本列表")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsSystemData: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
-    limsInstrumentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器数据（仪器设备列表）")
+    limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
     limsStandardData: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据（标准规范列表）")
     # ---- 报告入库（知识库 + 数据库） ----
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
@@ -56,7 +56,6 @@ class GlobalState(BaseModel):
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果(原始记录/报告出具/检测/委托日期)")
     # ---- 合规性审核 ----
-    instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
@@ -95,8 +94,8 @@ class GlobalState(BaseModel):
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
-    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
-    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
@@ -126,8 +125,8 @@ class GraphOutput(BaseModel):
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
-    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
-    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
@@ -204,7 +203,7 @@ class LimsFetchInstrumentInput(BaseModel):
 
 class LimsFetchInstrumentOutput(BaseModel):
     """LIMS 仪器数据获取节点输出"""
-    limsInstrumentData: dict = Field(default={}, description="从 LIMS 获取的仪器数据（仪器设备列表）")
+    limsEquipmentData: dict = Field(default={}, description="从 LIMS 获取的仪器设备数据（仪器设备列表及检定有效期）")
 
 
 class LimsFetchStandardInput(BaseModel):
@@ -389,18 +388,35 @@ class DateLogicAuditOutput(BaseModel):
 
 
 class InstrumentAuditInput(BaseModel):
-    """仪器适配与超期审核节点输入"""
-    reportText: str = Field(default="", description="报告全文文本")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
-    limsInstrumentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器数据(仪器设备及检定有效期)")
-    reportData: dict = Field(default={}, description="报告结构化数据(仪器设备等)")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据(仪器设备、检测标准等)")
-    equipmentList: List[dict] = Field(default=[], description="仪器清单抽取节点产出的仪器明细（与原始记录基础数据抽取并行产出，二者合并比对）")
+    """仪器设备审核（原始记录侧）节点输入"""
+    limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（equipment：仪器台账、检定有效期、适用范围）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单、testDate 检测日期等）")
+    equipmentList: List[dict] = Field(default=[], description="仪器清单抽取节点产出的仪器明细（与原始记录结构化数据合并比对）")
+    reportData: dict = Field(default={}, description="报告结构化数据（检测日期兜底）")
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（用于文件类型预处理判断）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（判断仪器适配性的样品类型依据）")
+    testName: Optional[str] = Field(default=None, description="检测项目名称（判断仪器适配性的依据）")
 
 
 class InstrumentAuditOutput(BaseModel):
-    """仪器适配与超期审核节点输出"""
-    instrumentResult: dict = Field(..., description="仪器适配与超期审核结果")
+    """仪器设备审核（原始记录侧）节点输出"""
+    DevAudit: str = Field(..., description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
+
+
+class RptInstrumentAuditInput(BaseModel):
+    """仪器设备审核（报告侧）节点输入"""
+    reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单、testDate 检测日期）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测日期兜底）")
+    limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（检定有效期、适用范围，全量模式使用）")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串），含仪器明细时报告侧只做一致性比对")
+    lyName: Optional[str] = Field(default=None, description="领域名称（判断仪器适配性的样品类型依据）")
+    testName: Optional[str] = Field(default=None, description="检测项目名称（判断仪器适配性的依据）")
+
+
+class RptInstrumentAuditOutput(BaseModel):
+    """仪器设备审核（报告侧）节点输出"""
+    rptDevAudit: str = Field(..., description="报告仪器设备审核结果（JSON 字符串：一致性模式 status/matched/orgDev/rptDev/summary；全量模式 matched 为适配性｜有效性组合）")
 
 
 class StandardAuditInput(BaseModel):
@@ -514,7 +530,8 @@ class MultiGroupOutput(BaseModel):
 
 class ComplianceGroupInput(BaseModel):
     """合规性审核分组节点输入"""
-    instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串）")
     rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
@@ -548,7 +565,8 @@ class SummaryAuditInput(BaseModel):
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
     dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果")
     # 合规性审核（3 个子维度）
-    instrumentResult: dict = Field(default={}, description="仪器适配与超期审核结果")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串：file_name + status + standard_review + overall_summary）")
     rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串：一致性或全量结构）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
@@ -573,8 +591,8 @@ class SummaryAuditOutput(BaseModel):
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
-    rptDevAudit: str = Field(default="", description="仪器设备适配及超期审核结论文本")
-    DevAudit: List[str] = Field(default=[], description="仪器设备适配及超期审核问题清单")
+    rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
+    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")

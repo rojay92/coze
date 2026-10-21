@@ -310,6 +310,82 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
     }
 
 
+def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
+    """解析原始记录侧与报告侧仪器设备审核 JSON，汇总为单个审核维度结果"""
+    issues: List[str] = []
+    pending = False
+
+    dev_obj: Dict[str, Any] = {}
+    if isinstance(dev_raw, str) and dev_raw.strip().startswith("{"):
+        try:
+            parsed_dev = json.loads(dev_raw)
+            if isinstance(parsed_dev, dict):
+                dev_obj = parsed_dev
+        except json.JSONDecodeError:
+            logger.warning("DevAudit 非合法 JSON，忽略原始记录仪器审核结果")
+
+    dev_status = str(dev_obj.get("status", "") or "").strip()
+    review = dev_obj.get("instrument_review")
+    if dev_status == "不通过" and isinstance(review, list):
+        for item in review:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("instrument_name", "") or "").strip()
+            code = str(item.get("instrument_id", "") or "").strip()
+            summary = str(item.get("summary", "") or "").strip()
+            adapt = str(item.get("adapt", "") or "").strip()
+            calibration = str(item.get("calibration_status", "") or "").strip()
+            if adapt == "适配" and calibration == "有效期内":
+                continue
+            label = f"{name}({code})" if name and code else (name or code)
+            detail = summary or f"适配性：{adapt or '未提供'}，校准状态：{calibration or '未提供'}"
+            issues.append(f"{label}：{detail}" if label else detail)
+        if not issues:
+            issues.append(str(dev_obj.get("overall_summary", "") or "原始记录仪器设备不通过"))
+    elif dev_status in ("待确认", "需确认", "不合规"):
+        pending = True
+
+    rpt_obj: Dict[str, Any] = {}
+    if isinstance(rpt_raw, str) and rpt_raw.strip().startswith("{"):
+        try:
+            parsed_rpt = json.loads(rpt_raw)
+            if isinstance(parsed_rpt, dict):
+                rpt_obj = parsed_rpt
+        except json.JSONDecodeError:
+            logger.warning("rptDevAudit 非合法 JSON，忽略报告仪器审核结果")
+
+    rpt_status = str(rpt_obj.get("status", "") or "").strip()
+    if rpt_status == "不通过":
+        summary = str(rpt_obj.get("summary", "") or "").strip()
+        matched = str(rpt_obj.get("matched", "") or "").strip()
+        if summary:
+            issues.append(summary)
+        elif matched:
+            issues.append(f"报告仪器设备不符合要求（{matched}）")
+        else:
+            issues.append("报告仪器设备不符合要求")
+    elif rpt_status in ("无法判定", "待确认", "需确认"):
+        pending = True
+
+    if issues:
+        status_text = "不通过"
+        overall = "；".join(issues)
+    elif pending:
+        status_text = "待确认"
+        overall = "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
+    else:
+        status_text = "通过"
+        overall = "仪器设备均在检定有效期内且适配检测项目"
+
+    return {
+        "passed": not issues,
+        "issues": issues,
+        "status": status_text,
+        "overall_summary": overall,
+        "checks": [],
+    }
+
+
 def _dim_status(result: Dict[str, Any]) -> str:
     """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
     if not isinstance(result, dict) or not result:
@@ -380,6 +456,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 11 个子维度审核结果
     std_dim = _parse_std_audit(state.StdAudit, state.rptStdAudit)
+    dev_dim = _parse_dev_audit(state.DevAudit, state.rptDevAudit)
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
@@ -389,7 +466,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_RECORD, state.recordResult),
         ("多源数据审核", DIM_DATE, state.dateLogicResult),
         ("合规性审核", DIM_CODING, coding_dim),
-        ("合规性审核", DIM_INSTRUMENT, state.instrumentResult),
+        ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),
         ("资质审核", DIM_QUALIFICATION, state.qualificationResult),
     ]
@@ -465,8 +542,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         DateAudit=_extract_issues(date_r),
         rptContexAudit=str(state.rptContexAudit or ""),
         contexAudit=contex_issues,
-        rptDevAudit=_dim_text(instrument_r),
-        DevAudit=_extract_issues(instrument_r),
+        rptDevAudit=str(state.rptDevAudit or ""),
+        DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
         tepAudit=lang_issues,
         InvalidOrg=_dim_text(qualification_r),
