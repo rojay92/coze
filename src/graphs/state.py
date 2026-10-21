@@ -50,7 +50,7 @@ class GlobalState(BaseModel):
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # ---- 多源数据审核 ----
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
-    recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
+    originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果(JSON字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary)")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
@@ -370,7 +370,7 @@ class RecordCrosscheckInput(BaseModel):
 
 class RecordCrosscheckOutput(BaseModel):
     """原始记录一致性审核节点输出"""
-    recordResult: dict = Field(..., description="原始记录一致性审核结果")
+    originRecordAudit: str = Field(..., description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons）")
 
 
 class DateLogicAuditInput(BaseModel):
@@ -516,7 +516,7 @@ class BasicGroupOutput(BaseModel):
 class MultiGroupInput(BaseModel):
     """多源数据审核分组节点输入"""
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
-    recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
+    originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
 
 
@@ -559,7 +559,7 @@ class SummaryAuditInput(BaseModel):
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
-    recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
+    originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串：rules + status + suggestions + tsummary）")
     # 合规性审核（3 个子维度）
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")

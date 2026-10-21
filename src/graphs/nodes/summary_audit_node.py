@@ -475,6 +475,64 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     }
 
 
+def _parse_origin_record_audit(raw: Any) -> Dict[str, Any]:
+    """解析原始记录一致性审核 JSON（status + matched + summary + comparisons），转为审核维度结果"""
+    if isinstance(raw, dict):
+        payload: Dict[str, Any] = raw
+    else:
+        payload = {}
+        text = str(raw or "").strip()
+        if text:
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (ValueError, TypeError):
+                logger.warning("原始记录一致性审核结果解析失败，按空结果处理: %s", text[:200])
+    if not payload:
+        return {}
+
+    comparisons = payload.get("comparisons")
+    items: List[Dict[str, Any]] = (
+        [item for item in comparisons if isinstance(item, dict)] if isinstance(comparisons, list) else []
+    )
+
+    issues: List[str] = []
+    for item in items:
+        item_status = str(item.get("status", "") or "").strip()
+        if item_status not in ("不一致", "不通过"):
+            continue
+        dimension = str(item.get("dimension", "") or "").strip()
+        summary = str(item.get("summary", "") or "").strip()
+        if dimension and summary:
+            issues.append(f"{dimension}：{summary}")
+        elif summary or dimension:
+            issues.append(summary or dimension)
+
+    status_text = str(payload.get("status", "") or "").strip()
+    if status_text not in ("通过", "不通过", "待确认", "不合规"):
+        status_text = "不通过" if issues else ("待确认" if items else "通过")
+
+    matched = str(payload.get("matched", "") or "").strip()
+    overall = str(payload.get("summary", "") or "").strip()
+    if not issues and status_text in ("不通过", "不合规"):
+        if overall:
+            issues.append(overall)
+        elif matched:
+            issues.append(matched)
+    if not overall:
+        overall = "；".join(issues) if issues else "三方关键信息一致性审核已完成"
+
+    return {
+        "passed": status_text == "通过" and not issues,
+        "issues": issues,
+        "status": status_text,
+        "matched": matched,
+        "overall_summary": overall,
+        "comparisons": items,
+    }
+
+
 def _dim_status(result: Dict[str, Any]) -> str:
     """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
     if not isinstance(result, dict) or not result:
@@ -557,7 +615,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
-        ("多源数据审核", DIM_RECORD, state.recordResult),
+        ("多源数据审核", DIM_RECORD, _parse_origin_record_audit(state.originRecordAudit)),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
