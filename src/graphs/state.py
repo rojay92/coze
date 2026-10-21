@@ -20,7 +20,6 @@ class GlobalState(BaseModel):
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
-    limsSystemData: dict = Field(default={}, description="从 LIMS 系统获取的数据：人员、仪器设备、标准规范、编码规则、资质范围等")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
     limsStandardData: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据（标准规范列表）")
     # ---- 报告入库（知识库 + 数据库） ----
@@ -361,7 +360,6 @@ class CompletenessAuditOutput(BaseModel):
 
 class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
-    limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据")
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
 
@@ -374,7 +372,6 @@ class EntrustConsistencyOutput(BaseModel):
 class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
-    limsSystemData: dict = Field(default={}, description="从 LIMS 获取的数据")
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据")
