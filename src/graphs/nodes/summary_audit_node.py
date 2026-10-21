@@ -639,6 +639,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
         tepAudit=lang_issues,
-        InvalidOrg=_dim_text(qualification_r),
+        InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),
     )
