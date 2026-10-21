@@ -1,4 +1,5 @@
 """审核节点：上下文一致性审核（大模型实现，核查报告抽取的关键数据在全文重复出现时是否一致）"""
+import json
 import logging
 from typing import Any, Dict, List, Tuple
 
@@ -136,13 +137,13 @@ def context_audit_node(
             items=[],
         )
         logger.info("上下文一致性审核跳过: 报告全文为空")
-        return ContextAuditOutput(contextResult=payload)
+        return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 无抽取到的关键数据：无可审核对象，不阻断
     if not report_data:
         payload = build_result(True, [], [], status="通过", items=[])
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
-        return ContextAuditOutput(contextResult=payload)
+        return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     try:
         result = call_review_llm(
@@ -159,7 +160,7 @@ def context_audit_node(
             status="待确认",
             items=[],
         )
-        return ContextAuditOutput(contextResult=payload)
+        return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     items, flat_issues = _parse_items(result)
     suggestions = _parse_suggestions(result, items)
@@ -187,4 +188,4 @@ def context_audit_node(
         fail_count,
         pending_count,
     )
-    return ContextAuditOutput(contextResult=payload)
+    return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))

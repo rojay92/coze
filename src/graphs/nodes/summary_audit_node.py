@@ -214,16 +214,27 @@ def _contex_issues(payload: Dict[str, Any]) -> List[str]:
     return [text for text in (_item_text(item) for item in _contex_items(payload)) if text]
 
 
-def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], context_result: Dict[str, Any]) -> str:
-    """将报告格式审核结果(rptContexAudit)与上下文一致性审核结果(contextResult)合并，
+def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:
+    """将报告格式审核结果(rptContexAudit)与上下文一致性审核结果(rptContextAudit)合并，
     输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContexAudit 变量使用。
     不添加 _audit_source 等内部标识字段。"""
     # 1. 取格式审核的 non_compliant_items
     format_items: List[Dict[str, Any]] = _contex_items(rpt_contex_payload)
 
-    # 2. 取上下文一致性的 items，映射为 non_compliant_items 格式
+    # 2. 解析上下文一致性审核 JSON
+    context_result: Dict[str, Any] = {}
+    text = str(rpt_context_audit_raw or "").strip()
+    if text:
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                context_result = parsed
+        except (ValueError, TypeError):
+            logger.warning("rptContextAudit 解析失败，按空结果处理: %s", text[:200])
+
+    # 3. 取上下文一致性的 items，映射为 non_compliant_items 格式
     context_items: List[Dict[str, Any]] = []
-    raw_ctx_items = context_result.get("items", []) if isinstance(context_result, dict) else []
+    raw_ctx_items = context_result.get("items", [])
     if isinstance(raw_ctx_items, list):
         for idx, raw in enumerate(raw_ctx_items):
             if not isinstance(raw, dict):
@@ -240,7 +251,7 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], context_result: Dict
                 "summary": summary or f"{field}在报告全文各处取值不一致",
             })
 
-    # 3. 合并列表与状态
+    # 4. 合并列表与状态
     merged_items = format_items + context_items
     format_status = str(rpt_contex_payload.get("status", "") or "").strip()
     context_status = str(context_result.get("status", "") or "").strip()
@@ -517,7 +528,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
-        ("基础信息审核", DIM_CONTEXT, state.contextResult),
+        ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
         ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
         ("多源数据审核", DIM_RECORD, state.recordResult),
@@ -597,7 +608,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=_dim_text(date_r),
         DateAudit=_extract_issues(date_r),
-        rptContexAudit=_merge_contex_audit(rpt_contex_payload, state.contextResult),
+        rptContexAudit=_merge_contex_audit(rpt_contex_payload, state.rptContextAudit),
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
