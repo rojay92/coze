@@ -25,6 +25,7 @@ from graphs.nodes.entrust_fetch_node import entrust_fetch_node
 from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.cover_lims_fetch_node import cover_lims_fetch_node
 from graphs.nodes.format_audit_node import format_audit_node
+from graphs.nodes.origin_format_audit_node import origin_format_audit_node
 from graphs.nodes.context_audit_node import context_audit_node
 from graphs.nodes.basic_group_node import basic_group_node
 # 多源数据审核分组
@@ -95,6 +96,7 @@ builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS
 # 基础信息审核分组
 builder.add_node("cover_lims_fetch", cover_lims_fetch_node)
 builder.add_node("cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
+builder.add_node("origin_format_audit", origin_format_audit_node, metadata={"type": "agent", "llm_cfg": "config/origin_format_audit_llm_cfg.json"})
 builder.add_node("format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
 builder.add_node("basic_group", basic_group_node)
@@ -162,12 +164,13 @@ builder.add_edge("record_extract_group", "entrust_fetch")
 # 委托单获取完成 → 四类审核分组（透传节点）→ 子维度审核分支
 # entrust_fetch → 4 个分组透传节点
 builder.add_edge("entrust_fetch", "cover_lims_fetch")
-builder.add_edge("cover_lims_fetch", "basic_group")
+builder.add_edge("cover_lims_fetch", "origin_format_audit")
+builder.add_edge("origin_format_audit", "basic_group")
 builder.add_edge("cover_lims_fetch", "multi_group")
 builder.add_edge("cover_lims_fetch", "compliance_group")
 builder.add_edge("cover_lims_fetch", "qualification_group")
 
-# 基础信息审核分组：basic_group → 3 个子维度并行（错别字与语言逻辑审核已并入 format_audit，上下文一致性审核替代原关键信息一致性审核）
+# 基础信息审核分组：文档内容格式审核为串行两段（origin_format_audit 原始记录侧 → basic_group → format_audit 报告侧）；basic_group 分发到 3 条扁平分支（cover_audit / format_audit / context_audit）
 builder.add_edge("basic_group", "cover_audit")
 builder.add_edge("basic_group", "format_audit")
 builder.add_edge("basic_group", "context_audit")

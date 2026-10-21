@@ -93,7 +93,7 @@ class GlobalState(BaseModel):
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
@@ -124,7 +124,7 @@ class GraphOutput(BaseModel):
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
@@ -323,6 +323,20 @@ class FormatAuditInput(BaseModel):
 class FormatAuditOutput(BaseModel):
     """文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
     rptContexAudit: str = Field(..., description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+
+
+class OriginFormatAuditInput(BaseModel):
+    """原始记录内容格式审核节点输入"""
+    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（供模型参考基本信息）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
+    testName: Optional[str] = Field(default=None, description="检测项目名称（工作流输入参数）")
+
+
+class OriginFormatAuditOutput(BaseModel):
+    """原始记录内容格式审核节点输出"""
+    contexAudit: str = Field(..., description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
 
 
 class ContextAuditInput(BaseModel):
@@ -558,6 +572,7 @@ class SummaryAuditInput(BaseModel):
     # 基础信息审核（3 个子维度）
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     contextResult: dict = Field(default={}, description="上下文一致性审核结果")
     # 多源数据审核（4 个子维度）
     completenessResult: dict = Field(default={}, description="文件完整性审核结果")
@@ -590,7 +605,7 @@ class SummaryAuditOutput(BaseModel):
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    contexAudit: List[str] = Field(default=[], description="文档内容格式审核非合规项清单（由 rptContexAudit.non_compliant_items 派生）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")

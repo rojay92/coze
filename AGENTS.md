@@ -20,7 +20,8 @@
 | record_origin_no_extract | `nodes/record_origin_no_extract_node.py` | agent | 原始记录**编号**抽取（与 equipment_extract 并行）：从原始记录全文抽取原始记录编号/报告编号/委托编号/任务编号/样品编号五类编号，输出 `originNo`（取首个非空原始记录编号）与 `originNoData` 对象（五类编号汇总），禁止编造；原文为空时不调 LLM | - | `config/record_origin_no_extract_llm_cfg.json` |
 | cover_lims_fetch | `nodes/cover_lims_fetch_node.py` | task | 节点入参 `reportCode`（提取到的报告编号，由 `reportNo` 在节点内映射：全角转半角/去噪前缀/去空白，`reportCode` 为空时回退 `reportNo`），以 `{"reportCode": 值}` 调用资源库工作流 `dzm_lims_http_request_verify`（type=3）获取 LIMS 封面并字段化，输出 `limsCoverData`/`coverLimsStatus`（ok/empty/error），失败重试 1 次且不阻断 | - | - |
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；先用代码做 9 个封面字段级比对（`fieldDiff`），再交大模型出结论；输出 `rptCoverAudit`（JSON 字符串：`status` + `comparisons[field,cover,system,matched]`，空值用 fieldDiff 回填、matched 归一为 一致/不一致/待确认、非法 JSON 用 fieldDiff 兜底）；LIMS 非 ok / 无报告文本输出 `待确认` + `未执行：原因`，报告无封面输出 `待确认` + `无封面` | - | `config/cover_audit_llm_cfg.json` |
-| format_audit | `nodes/format_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文，审核文档内容格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式）**及错别字、语句通顺性、前后一致性等语言文字与逻辑问题**（原 typo_logic_audit 已并入本节点）；输出 `rptContexAudit`（JSON 字符串：`non_compliant_items[{aNo,field,match,summary,type}]` + `status`），type 缺失时按关键词兜底推导 | - | `config/format_audit_llm_cfg.json` |
+| origin_format_audit | `nodes/origin_format_audit_node.py` | agent | **原始记录内容格式审核**：审核原始记录全文的基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）**及错别字、语句通顺性、逻辑矛盾**；文件无检测数据与样品信息时判定「不合规」，文本为空 → `待确认`；输出 `contexAudit`（JSON 字符串：`file_name` + `status` + `non_compliant_items[{aNo,field,match,summary,type}]` + `overall_summary`）；**不审核与报告的一致性** | - | `config/origin_format_audit_llm_cfg.json` |
+| format_audit | `nodes/format_audit_node.py` | agent | **报告内容格式审核**：按"已解析文本 > 知识库"获取报告原文，审核文档内容格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式）**及错别字、语句通顺性、前后一致性等语言文字与逻辑问题**（原 typo_logic_audit 已并入本节点）；输出 `rptContexAudit`（JSON 字符串：`non_compliant_items[{aNo,field,match,summary,type}]` + `status`），type 缺失时按关键词兜底推导；串行编排中天然位于 `origin_format_audit` 之后（origin_format_audit → basic_group → format_audit），但不使用原始记录结论做判定 | - | `config/format_audit_llm_cfg.json` |
 | context_audit | `nodes/context_audit_node.py` | agent | 上下文一致性审核（替代原关键信息一致性审核）：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `contextResult`（dict：`passed/issues/suggestions/status/items`）；报告全文为空→`待确认`，无关键数据→`通过` | - | `config/context_audit_llm_cfg.json` |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单文本、或委托单结构化数据(`entrustData`)未抽取时跳过（避免把单侧缺失误判为不一致） | - | - |
@@ -36,20 +37,20 @@
 | coding_audit | `nodes/coding_audit_node.py` | agent | 编码合规审核（LLM Agent）：将编码规则分别与 `reportNoData`（报告侧编号对象）和 `originNoData`（原始记录侧编号对象）交大模型独立审核；每侧按"先比总长度、再逐段比对固定字符与可变字符位数"判断，重复编号只审一次，规则中未含该类编号规则时不审；无规则时两侧均「待确认」，无编号时该侧「通过」；`reportNoData` 审核结果 → `rptNoAudit`，`originNoData` 审核结果 → `NoAudit`（均为 JSON 字符串，仅含不通过项，字段 Summary/match/type/value） | - | `config/coding_audit_llm_cfg.json` |
 | qualif_scope_fetch | `nodes/qualif_scope_fetch_node.py` | task | 机构资质范围取数：按 `lyName` 调用资源库工作流 `dzm_qualification_search`（`7698428027038056498`）拉取 qualif_param 资质记录（领域级全量：其余 4 个条件传 `%` 通配），归一化出 领域/项目/参数/标准名/标准编号/级别；失败或空数据降级 `empty`/`error` 不阻断 | - | - |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围预审（纯代码比对）：领域 → 检测项目 → 检测参数（**资质记录参数为空则跳过该条**）→ CMA/CNAS 级别（按报告**正文标识**判定）→ 标准名称/编号一致性；空数据降级"跳过"，不误报"不通过" | - | - |
-| basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 个子维度（cover_audit/format_audit/context_audit） | - | - |
+| basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条扁平分支（cover_audit / format_audit / context_audit）；原始记录格式审核 `origin_format_audit` 位于本节点之前（cover_lims_fetch → origin_format_audit → basic_group），从而与 format_audit 形成串行 | - | - |
 | multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit→rpt_standard_audit） | - | - |
 | qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（qualif_scope_fetch → qualification_audit） | - | - |
-| basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」分组汇聚透传节点：等待 cover_audit/format_audit/context_audit 完成后汇聚，仅写完成标记 `basicGroupDone`，不加工数据 | - | - |
+| basic_collector | `nodes/basic_collector_node.py` | task | 「基础信息审核」分组汇聚透传节点：等待 cover_audit/format_audit/context_audit 完成后汇聚（origin_format_audit 在 basic_group 之前，故 format_audit 天然在其之后执行），仅写完成标记 `basicGroupDone`，不加工数据 | - | - |
 | multi_collector | `nodes/multi_collector_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit 完成后汇聚，仅写完成标记 `multiGroupDone` | - | - |
 | compliance_collector | `nodes/compliance_collector_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/rpt_instrument_audit/rpt_standard_audit 完成后汇聚，仅写完成标记 `complianceGroupDone` | - | - |
 | qualification_collector | `nodes/qualification_collector_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，仅写完成标记 `qualificationGroupDone` | - | - |
-| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果生成 final_report（categories 按四大类组织），并解析 rptContexAudit 派生 contexAudit 与语言类结论 rptJudgAudit/tepAudit | - | - |
+| summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果生成 final_report（categories 按四大类组织）；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；两侧结果均以 JSON 字符串透传输出 | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 将 final_report JSON 渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：11 个子维度审核节点（cover_audit / format_audit（含错别字与语言逻辑审核） / context_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
+**注意**：12 个审核节点（覆盖 11 个子维度）（cover_audit / origin_format_audit（原始记录侧，含错别字与语言逻辑审核） / format_audit（报告侧，含错别字与语言逻辑审核） / context_audit / completeness_audit / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；4 个分组节点为透传节点，不做聚合。
 
 ### 主图 DAG 结构（graph.py）
 【入参校验（菱形）→ 源数据提取（正方形）→ 两侧并行分出】
@@ -68,7 +69,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 
 四类审核分组透传节点（每个分组作为 cover_lims_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
-- basic_group → [cover_audit, format_audit, context_audit]
+- cover_lims_fetch → origin_format_audit → basic_group → [cover_audit, format_audit, context_audit]（格式审核串行：origin_format_audit 先于 format_audit）
 - multi_group → [completeness_audit, entrust_consistency, record_crosscheck, date_logic_audit]
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit→rpt_instrument_audit, lims_fetch_standard→standard_audit→rpt_standard_audit]
 - qualification_group → qualif_scope_fetch → [qualification_audit]
@@ -92,7 +93,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - 入口仅 `extract_inputs`；报告/委托单/原始记录的知识库存入在 extract_inputs 内完成，报告数据库入库在 structured_extract 完成；原始记录入库节点已删除，aux_structured_extract 与 entrust_fetch 完成后资料即就绪，之后进入审核阶段
 
 ### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
-共 19 个变量：在 18 个对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）的变量（4 个数组 `tepAudit/contexAudit/DataAudit/DateAudit` + 15 个字符串 `rptDevAudit/DevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/rptDataAudit/rptResult/rptStdAudit/StdAudit/rptNoAudit/NoAudit/InvalidRpt/rptDateAudit/rptCoverAudit/inputError`）基础上，额外输出 `reportUrl`（审核结果网页访问URL）。
+共 19 个变量：在 18 个对齐 `Report_Approval2_R`（workflow_id=7670355553369931776）的变量（3 个数组 `tepAudit/DataAudit/DateAudit` + 16 个字符串 `rptDevAudit/DevAudit/rptJudgAudit/InvalidOrg/rptContexAudit/contexAudit/rptDataAudit/rptResult/rptStdAudit/StdAudit/rptNoAudit/NoAudit/InvalidRpt/rptDateAudit/rptCoverAudit/inputError`）基础上，额外输出 `reportUrl`（审核结果网页访问URL）。
 由 `summary_audit_node.py` 从四类分组 sub_details 生成，映射关系：
 
 | 输出变量 | 来源审核维度 |
@@ -104,7 +105,8 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | StdAudit | 原始记录标准审核（JSON：`file_name` + `status` + `standard_review[standard_code,orgStd_status,orgStd_match,summary]` + `overall_summary`） |
 | rptStdAudit | 报告标准审核（JSON：一致性模式 `status/matched/orgStd/rptStd/summary`；全量模式 `status/summary/details[sample,testItem,rptResult,match,note]`） |
 | rptDateAudit / DateAudit | 日期逻辑审核 |
-| rptContexAudit / contexAudit | 文档内容格式审核（含错别字与语言逻辑）：`rptContexAudit` 为 JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}`；`contexAudit` 由 `non_compliant_items` 派生为 `field：summary` 列表 |
+| contexAudit | 原始记录内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"file_name","status","non_compliant_items":[{"aNo","field","match","summary","type"}],"overall_summary"}` |
+| rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}` |
 | DevAudit | 原始记录仪器设备审核（JSON：`file_name` + `status` + `test_date` + `instrument_review[instrument_id,instrument_name,adapt,calibration_status,calibration_expiry,summary]` + `overall_summary`） |
 | rptDevAudit | 报告仪器设备审核（JSON：一致性模式 `status/matched/orgDev/rptDev/summary`；全量模式 `matched` 为「适配性｜有效性」组合、`orgDev` 为「无原始记录文件」） |
 | rptJudgAudit / tepAudit | 由文档内容格式审核中 `type ∈ {错别字, 语句不通, 逻辑矛盾}` 的条目派生（无此类条目 → `通过` / `[]`） |
@@ -117,7 +119,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 ### 技能使用
 - extract_inputs 文本提取兜底（多级降级）：`_extract_text`(文本层)→ 图片则 `_ocr_image`(多模态OCR)；文档类型(PDF/DOCX)则 `_fetch_doc`(FetchClient, fetch-url技能)→ 页面图片 `_ocr_images`(多模态OCR)；无扩展名 URL 直接对原URL多模态识别，保证文本非空可入库
 - extract_inputs 统一知识库存入使用知识库技能（KnowledgeClient）：报告/委托单/多份原始记录分别导入 `coze_doc_knowledge` 数据集，输出 reportLibrary/entrustLibrary/originLibrary
-- number_extract / structured_extract / cover_extract / aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / format_audit（含错别字与语言逻辑） / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
+- number_extract / structured_extract / cover_extract / aux_structured_extract / equipment_extract（仅正则兜底时调用）/ cover_audit / origin_format_audit（含错别字与语言逻辑） / format_audit（含错别字与语言逻辑） / context_audit / instrument_audit / rpt_instrument_audit / standard_audit / rpt_standard_audit / coding_audit 使用大语言模型技能，模型 `doubao-seed-2-0-pro-260215`
 - cover_lims_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input 固定为 `{"reportCode": 提取到的报告编号}`）获取 LIMS 系统封面数据并字段化；`reportCode` 由节点内 `_to_report_code(reportNo)` 映射（全角转半角、去噪前缀、去空白，`reportCode` 入参非空时优先使用）；cover_audit 不再直连工作流，改为"代码字段级比对（fieldDiff）+ 大模型出结论"
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - `lims_fetch_instrument` / `lims_fetch_standard` 分别调用资源库工作流 `dzm_lims_http_request_verify`（type=1 仪器 / type=2 标准）获取 LIMS 仪器/标准数据，输出独立状态键 `limsEquipmentData` / `limsStandardData`，分别供 instrument_audit / standard_audit 消费。仪器出参取 `dev` 字段、标准出参取 `std` 字段（均为 JSON 字符串）内的 `data` 列表

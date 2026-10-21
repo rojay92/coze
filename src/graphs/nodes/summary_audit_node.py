@@ -233,6 +233,17 @@ def _join_text(*texts: str) -> str:
     return "；".join(valid)
 
 
+_STATUS_RANK: Dict[str, int] = {"通过": 0, "待确认": 1, "不合规": 2, "不通过": 3}
+
+
+def _worse_status(*statuses: str) -> str:
+    """多侧审核状态取最差：不通过 > 不合规 > 待确认 > 通过；全为空返回空串"""
+    valid = [item.strip() for item in statuses if isinstance(item, str) and item.strip()]
+    if not valid:
+        return ""
+    return max(valid, key=lambda item: _STATUS_RANK.get(item, 1))
+
+
 def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
     """解析原始记录侧与报告侧标准审核 JSON，汇总为单个审核维度结果"""
     issues: List[str] = []
@@ -441,16 +452,22 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else {}
     )
 
-    # 文档内容格式审核结果（结构化 JSON）：派生问题清单与语言类问题清单
-    contex_payload = _parse_contex_audit(state.rptContexAudit)
-    contex_issues = _contex_issues(contex_payload)
-    lang_issues = _lang_issues(contex_payload)
-    contex_status = str(contex_payload.get("status", "") or "").strip()
-    if not contex_status:
-        contex_status = "待确认" if contex_issues else "通过"
+    # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单与语言类问题清单
+    origin_contex_payload = _parse_contex_audit(state.contexAudit)
+    rpt_contex_payload = _parse_contex_audit(state.rptContexAudit)
+    origin_contex_issues = _contex_issues(origin_contex_payload)
+    rpt_contex_issues = _contex_issues(rpt_contex_payload)
+    contex_issues = origin_contex_issues + rpt_contex_issues
+    lang_issues = _lang_issues(origin_contex_payload) + _lang_issues(rpt_contex_payload)
+    contex_status = _worse_status(
+        str(origin_contex_payload.get("status", "") or "").strip(),
+        str(rpt_contex_payload.get("status", "") or "").strip(),
+    )
+    if not contex_status and contex_issues:
+        contex_status = "待确认"
     format_dim: Dict[str, Any] = (
         {"passed": contex_status == "通过", "status": contex_status, "issues": contex_issues}
-        if str(state.rptContexAudit or "").strip()
+        if contex_status
         else {}
     )
 
@@ -541,7 +558,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDateAudit=_dim_text(date_r),
         DateAudit=_extract_issues(date_r),
         rptContexAudit=str(state.rptContexAudit or ""),
-        contexAudit=contex_issues,
+        contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
