@@ -12,6 +12,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginFormatAuditInput, OriginFormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes.format_audit_node import _infer_type, _normalize_match
+from graphs.nodes._audit_utils import has_content
 
 logger = logging.getLogger(__name__)
 
@@ -125,24 +126,28 @@ def origin_format_audit_node(
         [str(getattr(item, "url", "") or "") for item in (state.orginfiles or [])]
     )
 
-    if not texts:
-        logger.warning("原始记录文本为空，跳过原始记录内容格式审核")
+    origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    text_all = "\n\n".join(texts)
+    origin_valid = len(text_all) >= 20 or has_content(origin_data)
+
+    if not origin_valid:
+        logger.warning("原始记录未解析出有效内容，无法进行内容格式审核")
         return OriginFormatAuditOutput(
             contexAudit=_payload(
                 file_name,
-                STATUS_PENDING,
+                "无法判定",
                 [],
-                "原始记录文本为空，无法进行内容格式审核",
-            )
+                "原始记录未解析出有效内容，无法进行内容格式审核",
+            ),
+            InvalidOrg='{"status": "0"}',
         )
 
-    origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
     up_params: Dict[str, Any] = {
         "fileNames": file_name or "未提供",
         "lyName": str(state.lyName or "").strip() or "未提供",
         "testName": str(state.testName or "").strip() or "未提供",
         "originData": json.dumps(origin_data, ensure_ascii=False)[:MAX_DATA_CHARS],
-        "originText": "\n\n".join(texts)[:MAX_TEXT_CHARS],
+        "originText": text_all[:MAX_TEXT_CHARS],
     }
 
     try:
@@ -155,7 +160,8 @@ def origin_format_audit_node(
                 STATUS_PENDING,
                 [],
                 f"原始记录内容格式审核调用大模型失败：{exc}",
-            )
+            ),
+            InvalidOrg='{"status": "0"}',
         )
 
     items = _build_items(result)
@@ -166,4 +172,8 @@ def origin_format_audit_node(
     if status == STATUS_PASS and items:
         status = STATUS_FAIL
 
-    return OriginFormatAuditOutput(contexAudit=_payload(file_name, status, items, overall))
+    invalid_org = '{"status": "0"}' if status == STATUS_INVALID else '{"status": "1"}'
+    return OriginFormatAuditOutput(
+        contexAudit=_payload(file_name, status, items, overall),
+        InvalidOrg=invalid_org,
+    )

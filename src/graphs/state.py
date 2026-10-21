@@ -94,7 +94,8 @@ class GlobalState(BaseModel):
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
-    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
@@ -125,7 +126,8 @@ class GraphOutput(BaseModel):
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
-    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
@@ -334,6 +336,7 @@ class OriginFormatAuditInput(BaseModel):
 class OriginFormatAuditOutput(BaseModel):
     """原始记录内容格式审核节点输出"""
     contexAudit: str = Field(..., description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    InvalidOrg: str = Field(..., description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征）")
 
 
 class ContextAuditInput(BaseModel):
@@ -570,6 +573,8 @@ class SummaryAuditInput(BaseModel):
     qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
     # 报告有效性标记（由报告文档内容格式审核输出）
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
+    # 原始记录有效性标记（由原始记录内容格式审核输出）
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
 
 
 class SummaryAuditOutput(BaseModel):
@@ -592,7 +597,8 @@ class SummaryAuditOutput(BaseModel):
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
     rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
-    InvalidOrg: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
 
 
