@@ -28,7 +28,7 @@ def _name_list(raw: Any, key: str) -> list:
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
     title: 原始记录一致性审核
-    desc: 先判断原始记录是否存在（原始记录文本或结构化数据是否有有效内容），缺失时直接判不通过并给出补充建议；存在时基于数据库结构化数据，用代码比对报告、委托单、原始记录三方的检测人员/标准/仪器/日期/结果等一致性
+    desc: 先判断原始记录结构化数据是否已抽取到有效内容，缺失时直接判不通过并给出补充建议；存在时基于数据库结构化数据，用代码比对报告、委托单、原始记录三方的检测人员/标准/仪器/日期/结果等一致性
     """
     ctx = runtime.context
     _ = config
@@ -38,15 +38,14 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     esd = state.entrustData if isinstance(state.entrustData, dict) else {}
     osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
-    # 原始记录缺失（文本与结构化数据均为空）时直接判不通过
-    origin_texts = state.originTexts if isinstance(state.originTexts, list) else []
-    if (not has_content(origin_texts)) and (not has_content(osd)):
+    # 原始记录缺失（结构化数据为空）时直接判不通过
+    if not has_content(osd):
         checks = [{
             "比对项": "原始记录",
             "报告": first_str(sd.get("reportNo")) or "-",
             "原记录": "未上传",
             "status": "不一致",
-            "detail": "未取到原始记录文本与结构化数据，无法完成一致性审核",
+            "detail": "未取到原始记录结构化数据，无法完成一致性审核",
         }]
         return RecordCrosscheckOutput(recordResult=build_result(
             False,

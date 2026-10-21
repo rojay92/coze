@@ -363,7 +363,6 @@ class EntrustConsistencyOutput(BaseModel):
 
 class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据")
