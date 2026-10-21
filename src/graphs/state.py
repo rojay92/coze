@@ -54,7 +54,7 @@ class GlobalState(BaseModel):
     completenessResult: dict = Field(default={}, description="文件完整性审核结果(委托单/原始记录是否缺失)")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
-    dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果(原始记录/报告出具/检测/委托日期)")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果(JSON字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary)")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
@@ -90,8 +90,7 @@ class GlobalState(BaseModel):
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串：file_name + status + standard_review + overall_summary）")
-    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
-    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
+    DateAudit: List[str] = Field(default=[], description="报告日期逻辑审核问题清单（由 rptDateAudit.rules 中未通过项派生）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
@@ -390,15 +389,15 @@ class RecordCrosscheckOutput(BaseModel):
 
 
 class DateLogicAuditInput(BaseModel):
-    """日期逻辑审核节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据(报告日期/检测日期等)")
-    entrustData: dict = Field(default={}, description="委托单结构化数据(委托日期)")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据(检测/记录日期)")
+    """报告日期逻辑审核节点输入"""
+    reportData: dict = Field(default={}, description="报告结构化数据(成型日期/收样日期/检测日期/报告日期)")
+    reportText: str = Field(default="", description="报告全文（用于兜底抽取成型日期、收样日期）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据(检测/记录日期，作为试验日期兜底)")
 
 
 class DateLogicAuditOutput(BaseModel):
-    """日期逻辑审核节点输出"""
-    dateLogicResult: dict = Field(..., description="日期逻辑审核结果")
+    """报告日期逻辑审核节点输出"""
+    rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary）")
 
 
 class InstrumentAuditInput(BaseModel):
@@ -534,7 +533,7 @@ class MultiGroupInput(BaseModel):
     completenessResult: dict = Field(default={}, description="文件完整性审核结果")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
-    dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
 
 
 class MultiGroupOutput(BaseModel):
@@ -578,7 +577,7 @@ class SummaryAuditInput(BaseModel):
     completenessResult: dict = Field(default={}, description="文件完整性审核结果")
     entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
     recordResult: dict = Field(default={}, description="原始记录一致性审核结果")
-    dateLogicResult: dict = Field(default={}, description="日期逻辑审核结果")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串：rules + status + suggestions + tsummary）")
     # 合规性审核（3 个子维度）
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")

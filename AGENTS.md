@@ -26,7 +26,7 @@
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单文本、或委托单结构化数据(`entrustData`)未抽取时跳过（避免把单侧缺失误判为不一致） | - | - |
 | record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录且结构化数据为空时跳过 | - | - |
-| date_logic_audit | `nodes/date_logic_audit_node.py` | task | 日期逻辑审核（委托/检测/原始记录/报告出具日期先后逻辑） | - | - |
+| date_logic_audit | `nodes/date_logic_audit_node.py` | task | **报告日期逻辑审核**：代码校验成型日期/收样日期/试验日期/报告日期先后逻辑（R1-R5），输出 `rptDateAudit`（JSON 字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary） | - | - |
 | lims_fetch_instrument | `nodes/lims_fetch_instrument_node.py` | task | 仪器获取(LIMS)：入参为 `{checkDate, equipmentCodes}`（由 aux 节点从原始记录 testDate/仪器编号映射产出），以 `{checkDate, equipmentCodes}`（不含 dataType）调用 LIMS 工作流 **type=1（仪器审核）** 获取仪器设备数据（出参取 `dev` 字段内的 data 列表），输出独立状态键 `limsEquipmentData`，供 instrument_audit 消费（合规性分组并行分支之一） | - | - |
 | instrument_audit | `nodes/instrument_audit_node.py` | agent | **仪器设备审核（原始记录侧）**：大模型审核原始记录中的仪器（合并 `originRecordData.equipment` + `equipmentList`），以检测日期比对 LIMS 检定有效期判断超期、以适用范围判断是否适配；同时做文件类型预处理（非原始记录 → `不合规`）；输出 `DevAudit`（JSON：`file_name` + `status` + `test_date` + `instrument_review[instrument_id,instrument_name,adapt,calibration_status,calibration_expiry,summary]` + `overall_summary`）；原始记录无仪器数据时跳过为 `不合规` | - | `config/instrument_audit_llm_cfg.json` |
 | rpt_instrument_audit | `nodes/rpt_instrument_audit_node.py` | agent | **仪器设备审核（报告侧）**：原始记录侧已识别仪器时只判断报告仪器与原始记录仪器是否一致（`status/matched/orgDev/rptDev/summary`，matched=一致/不一致）；原始记录无仪器时对报告仪器全量审核超期与适配（`matched` 为「适配性｜有效性」组合，`orgDev` 固定「无原始记录文件」）；输出 `rptDevAudit` | - | `config/rpt_instrument_audit_llm_cfg.json` |
@@ -38,7 +38,7 @@
 | qualif_scope_fetch | `nodes/qualif_scope_fetch_node.py` | task | 机构资质范围取数：按 `lyName` 调用资源库工作流 `dzm_qualification_search`（`7698428027038056498`）拉取 qualif_param 资质记录（领域级全量：其余 4 个条件传 `%` 通配），归一化出 领域/项目/参数/标准名/标准编号/级别；失败或空数据降级 `empty`/`error` 不阻断 | - | - |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围预审（纯代码比对）：领域 → 检测项目 → 检测参数（**资质记录参数为空则跳过该条**）→ CMA/CNAS 级别（按报告**正文标识**判定）→ 标准名称/编号一致性；空数据降级"跳过"，不误报"不通过" | - | - |
 | basic_group | `nodes/basic_group_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条扁平分支（cover_audit / format_audit / context_audit）；原始记录格式审核 `origin_format_audit` 位于本节点之前（cover_lims_fetch → origin_format_audit → basic_group），从而与 format_audit 形成串行 | - | - |
-| multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit） | - | - |
+| multi_group | `nodes/multi_group_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 4 个子维度（completeness_audit/entrust_consistency/record_crosscheck/date_logic_audit（报告日期逻辑审核）） | - | - |
 | compliance_group | `nodes/compliance_group_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / lims_fetch_instrument→instrument_audit / lims_fetch_standard→standard_audit→rpt_standard_audit） | - | - |
 | qualification_group | `nodes/qualification_group_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（qualif_scope_fetch → qualification_audit） | - | - |
 | origin_basic_collector | `nodes/origin_basic_collector_node.py` | task | 「原始记录基础信息审核」子分组汇聚：等待 `origin_format_audit` 完成后汇聚 | - | - |
@@ -106,7 +106,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | rptDataAudit / DataAudit | 原始记录一致性审核 + 委托单一致性审核 |
 | StdAudit | 原始记录标准审核（JSON：`file_name` + `status` + `standard_review[standard_code,orgStd_status,orgStd_match,summary]` + `overall_summary`） |
 | rptStdAudit | 报告标准审核（JSON：一致性模式 `status/matched/orgStd/rptStd/summary`；全量模式 `status/summary/details[sample,testItem,rptResult,match,note]`） |
-| rptDateAudit / DateAudit | 日期逻辑审核 |
+| rptDateAudit / DateAudit | 报告日期逻辑审核（`rptDateAudit` 为 R1-R5 规则 JSON 原文；`DateAudit` 由 rules 中未通过项派生） |
 | contexAudit | 原始记录内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"file_name","status","non_compliant_items":[{"aNo","field","match","summary","type"}],"overall_summary"}` |
 | rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）+ 报告上下文一致性审核合并结果：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}`；`format_audit` 与 `context_audit` 均输出同格式 JSON（`non_compliant_items` + `status`），由 `summary_audit` 节点合并后统一输出，不添加内部标识字段 |
 | DevAudit | 原始记录仪器设备审核（JSON：`file_name` + `status` + `test_date` + `instrument_review[instrument_id,instrument_name,adapt,calibration_status,calibration_expiry,summary]` + `overall_summary`） |
@@ -125,7 +125,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - cover_lims_fetch 调用 Coze 资源库工作流 `dzm_lims_http_request_verify`（workflow_id=7696062975732793398，type=3，input 固定为 `{"reportCode": 提取到的报告编号}`）获取 LIMS 系统封面数据并字段化；`reportCode` 由节点内 `_to_report_code(reportNo)` 映射（全角转半角、去噪前缀、去空白，`reportCode` 入参非空时优先使用）；cover_audit 不再直连工作流，改为"代码字段级比对（fieldDiff）+ 大模型出结论"
 - coding_rule_fetch 双通道获取编码规则：通道1 调用资源库编码规则检索工作流 `dzm_number_rules_search`（workflow_id=7696039798683680819，入参 lyName=领域名称【来自工作流开始节点输入参数 lyName】，出参 output=规则原文，常量 `CODING_RULE_WORKFLOW_ID` 定义于 `nodes/coding_rule_fetch_node.py`）；通道2 兜底检索工作区 `coding_rules` 数据集（KnowledgeClient）；lyName 为空时跳过通道1（其入参必填）；获取结果与失败原因记录在 coding_rule_status，编码审核跳过时透出具体原因
 - `lims_fetch_instrument` / `lims_fetch_standard` 分别调用资源库工作流 `dzm_lims_http_request_verify`（type=1 仪器 / type=2 标准）获取 LIMS 仪器/标准数据，输出独立状态键 `limsEquipmentData` / `limsStandardData`，分别供 instrument_audit / standard_audit 消费。仪器出参取 `dev` 字段、标准出参取 `std` 字段（均为 JSON 字符串）内的 `data` 列表
-- 其余审核维度（completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/qualification）为代码化节点（task），基于结构化字段做确定性比对；qualification 因 lims_system_fetch 删除而失去 LIMS 参考数据，已加空数据守卫降级（跳过）；上下文一致性审核（context_audit）改为大模型节点（agent）
+- 其余审核维度（completeness/entrust_consistency/record_crosscheck/date_logic/instrument/standard/qualification）为代码化节点（task），基于结构化字段做确定性比对；date_logic 已改为报告日期逻辑审核（R1-R5 规则引擎，输出 `rptDateAudit`），成型/收样日期由 structured_extract 抽取（`formDate`/`receiveDate`），缺失时从 `reportText` 正则兜底；qualification 因 lims_system_fetch 删除而失去 LIMS 参考数据，已加空数据守卫降级（跳过）；上下文一致性审核（context_audit）改为大模型节点（agent）
 - 文本/图片提取使用 `utils.file.file.FileOps.extract_text` 文档解析能力；多模态OCR与图片识别用大语言模型视觉能力
 - structured_extract 使用数据库技能（Supabase SDK），将报告结构化数据写入 `report_records` 表（失败时记录警告并继续，不阻断后续审核）
 - report_webview 使用对象存储技能（S3SyncStorage），将渲染的 HTML 网页上传并返回签名 URL，并按 `reportId` 回填 `report_records.report_url`
@@ -168,6 +168,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - **[已完成] 两侧汇聚节点与委托单获取的连边方式调整**：`report_extract_group` 与 `record_extract_group` 保持同层并列（深度均为 4），二者各自用一条独立边指向 `entrust_fetch`（不再合并成一条 list 边）。已验证平台校验器接受该形态（不同父节点的分支可分别连边），`entrust_fetch` 仍只执行一次，`summary`/网页产物正常
 - **[已完成] 画布布局微调**：`report_extract_group`（报告侧抽取汇聚）调整为紧邻 `entrust_fetch`（委托单获取）之前注册，作为其在画布上方的**主前置节点**；`record_extract_group` 紧随其后注册，二者仍同层并列（深度均为 4），各自独立连边指向 `entrust_fetch`（深度 5）。注册顺序代表画布横向排布：报告侧汇聚位于其正上方，原始记录侧汇聚在其左侧汇入
 - **[已回滚] 入参校验合并到源数据提取节点**：~~删除独立 `input_validate`（condition 菱形节点），将其校验逻辑合并进 `source_data_extract`（源数据提取，正方形 task 节点）~~。已恢复为独立 `input_validate`（condition 菱形节点）+ `source_data_extract`（正方形 task 透传节点）两层结构：`input_validate` 校验失败后 → `END`，通过后 → `source_data_extract` → 并行分出 `extract_inputs` 与 `origin_input_extract`。
+- **[已完成] 日期逻辑审核改为报告日期逻辑审核**：输出变量 `dateLogicResult`(dict) → **`rptDateAudit`(str)**；`DateLogicAuditInput` 移除 `entrustData`、新增 `reportText`；规则改为 R1-R5（成型≤报告、收样≤报告、试验≤报告、成型≤收样、收样≤试验），单条 status ∈ 通过/不通过/无法判定，整体取最差；`structured_extract` 的 SP 新增 `formDate`/`receiveDate` 抽取（`_FIELD_MAP` 同步）；`summary_audit` 新增 `_parse_date_audit` 解析该 JSON 供「日期逻辑审核」维度与 `DateAudit` 使用，`rptDateAudit` 改为透传。验证：test_run 通过
 - **[已完成] 原始记录基础数据输出键改名 + 汇聚节点统一转出 `originRecordData`**：①`AuxStructuredExtractOutput` 输出键 `originRecordData` → **`originBaseData`**（`GlobalState` 同步新增 `originBaseData`）；②`RecordExtractGroupInput` 输入改为 `originBaseData`，`RecordExtractGroupOutput` **新增 `originRecordData`**（读 `originBaseData` 后原样转出）；③`EquipmentExtractInput` 输入同步改为 `originBaseData`；④下游 `date_logic_audit`/`instrument_audit`/`record_crosscheck` 保持不变，仍读 `originRecordData`。收益：并行分支（基础数据/仪器清单/实验数据）只写各自独立键，`originRecordData` 由汇聚节点单一写出，彻底避免并行写同键冲突，同时保持下游读取契约稳定。验证：test_run 通过
 - **[已修复] 排查并修复 6 项 BUG**：
   1. **仪器超期审核失效**（`instrument_audit_node.py`）：`expiring()` 类型检查 `isinstance(expire_dt, datetime)` 因 `parse_date` 返回 `date` 对象而恒为 `False`，导致超期仪器永远报告"通过"。修复：改为 `isinstance(expire_dt, (date, datetime))`。

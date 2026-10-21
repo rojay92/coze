@@ -426,6 +426,56 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
     }
 
 
+def _parse_date_audit(raw: str) -> Dict[str, Any]:
+    """解析报告日期逻辑审核 JSON（rules + status + suggestions + tsummary），转为审核维度结果"""
+    payload: Dict[str, Any] = {}
+    if isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            parsed_date = json.loads(raw)
+            if isinstance(parsed_date, dict):
+                payload = parsed_date
+        except json.JSONDecodeError:
+            logger.warning("rptDateAudit 非合法 JSON，忽略报告日期逻辑审核结果")
+
+    issues: List[str] = []
+    rules = payload.get("rules")
+    if isinstance(rules, list):
+        for item in rules:
+            if not isinstance(item, dict):
+                continue
+            rule_status = str(item.get("status", "") or "").strip()
+            if rule_status == "通过":
+                continue
+            rule_id = str(item.get("id", "") or "").strip()
+            rule_name = str(item.get("name", "") or "").strip()
+            summary = str(item.get("summary", "") or "").strip()
+            actual = str(item.get("actual", "") or "").strip()
+            detail = summary or actual or f"日期逻辑不成立（{rule_status or '无法判定'}）"
+            label = f"{rule_name}" if rule_name else rule_id
+            if label:
+                issues.append(f"{label}：{detail}")
+            else:
+                issues.append(detail)
+
+    status_text = str(payload.get("status", "") or "").strip()
+    if not status_text:
+        status_text = "不通过" if issues else ("未执行" if not payload else "通过")
+    if status_text in ("无法判定", "待确认"):
+        status_text = "待确认"
+
+    overall = str(payload.get("tsummary", "") or "").strip()
+    if not overall:
+        overall = "；".join(issues) if issues else "日期逻辑审核已完成"
+
+    return {
+        "passed": status_text == "通过",
+        "issues": issues,
+        "status": status_text,
+        "overall_summary": overall,
+        "checks": rules if isinstance(rules, list) else [],
+    }
+
+
 def _dim_status(result: Dict[str, Any]) -> str:
     """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
     if not isinstance(result, dict) or not result:
@@ -510,7 +560,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_COMPLETENESS, state.completenessResult),
         ("多源数据审核", DIM_ENTRUST, state.entrustResult),
         ("多源数据审核", DIM_RECORD, state.recordResult),
-        ("多源数据审核", DIM_DATE, state.dateLogicResult),
+        ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),
@@ -584,7 +634,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         DataAudit=_extract_issues(record_r) + _extract_issues(entrust_r),
         rptStdAudit=str(state.rptStdAudit or ""),
         StdAudit=str(state.StdAudit or ""),
-        rptDateAudit=_dim_text(date_r),
+        rptDateAudit=str(state.rptDateAudit or ""),
         DateAudit=_extract_issues(date_r),
         rptContexAudit=_merge_contex_audit(rpt_contex_payload, state.rptContextAudit),
         contexAudit=str(state.contexAudit or ""),

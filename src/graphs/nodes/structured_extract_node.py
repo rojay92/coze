@@ -24,6 +24,8 @@ _SPECIAL_KEYS = ("detectionStandards",)
 _FIELD_MAP = {
     "engName": "engName",
     "entrust_date": "entrustDate",
+    "formDate": "formDate",
+    "receiveDate": "receiveDate",
 }
 
 # 封面字段（coverData）→ 报告结构化字段的补充映射已迁移至「报告封面抽取」节点 + 汇聚节点处理
