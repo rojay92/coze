@@ -475,8 +475,8 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     }
 
 
-def _parse_origin_record_audit(raw: Any) -> Dict[str, Any]:
-    """解析原始记录一致性审核 JSON（status + matched + summary + comparisons），转为审核维度结果"""
+def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[str, Any]:
+    """解析三方交叉比对审核 JSON（status + matched + summary + comparisons），转为审核维度结果"""
     if isinstance(raw, dict):
         payload: Dict[str, Any] = raw
     else:
@@ -488,7 +488,7 @@ def _parse_origin_record_audit(raw: Any) -> Dict[str, Any]:
                 if isinstance(parsed, dict):
                     payload = parsed
             except (ValueError, TypeError):
-                logger.warning("原始记录一致性审核结果解析失败，按空结果处理: %s", text[:200])
+                logger.warning("%s结果解析失败，按空结果处理: %s", label, text[:200])
     if not payload:
         return {}
 
@@ -614,8 +614,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
-        ("多源数据审核", DIM_ENTRUST, state.entrustResult),
-        ("多源数据审核", DIM_RECORD, _parse_origin_record_audit(state.originRecordAudit)),
+        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit, label="委托单一致性审核")),
+        ("多源数据审核", DIM_RECORD, _parse_crosscheck_audit(state.originRecordAudit, label="原始记录一致性审核")),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),

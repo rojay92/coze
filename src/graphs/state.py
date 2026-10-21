@@ -49,7 +49,7 @@ class GlobalState(BaseModel):
     # ---- 基础信息审核 ----
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # ---- 多源数据审核 ----
-    entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
+    entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果(JSON字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary)")
     # ---- 合规性审核 ----
@@ -354,11 +354,12 @@ class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据")
 
 
 class EntrustConsistencyOutput(BaseModel):
     """委托单一致性审核节点输出"""
-    entrustResult: dict = Field(..., description="委托单一致性审核结果")
+    entrustAudit: str = Field(..., description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
 
 
 class RecordCrosscheckInput(BaseModel):
@@ -515,7 +516,7 @@ class BasicGroupOutput(BaseModel):
 
 class MultiGroupInput(BaseModel):
     """多源数据审核分组节点输入"""
-    entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
+    entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
 
@@ -558,7 +559,7 @@ class SummaryAuditInput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
-    entrustResult: dict = Field(default={}, description="委托单一致性审核结果")
+    entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串：rules + status + suggestions + tsummary）")
     # 合规性审核（3 个子维度）
