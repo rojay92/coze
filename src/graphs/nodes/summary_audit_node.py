@@ -221,40 +221,18 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     # 1. 取格式审核的 non_compliant_items
     format_items: List[Dict[str, Any]] = _contex_items(rpt_contex_payload)
 
-    # 2. 解析上下文一致性审核 JSON
-    context_result: Dict[str, Any] = {}
-    text = str(rpt_context_audit_raw or "").strip()
-    if text:
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                context_result = parsed
-        except (ValueError, TypeError):
-            logger.warning("rptContextAudit 解析失败，按空结果处理: %s", text[:200])
+    # 2. 解析上下文一致性审核 JSON（格式与 rptContexAudit 一致：non_compliant_items + status）
+    context_payload: Dict[str, Any] = _parse_contex_audit(rpt_context_audit_raw)
+    context_items: List[Dict[str, Any]] = _contex_items(context_payload)
 
-    # 3. 取上下文一致性的 items，映射为 non_compliant_items 格式
-    context_items: List[Dict[str, Any]] = []
-    raw_ctx_items = context_result.get("items", [])
-    if isinstance(raw_ctx_items, list):
-        for idx, raw in enumerate(raw_ctx_items):
-            if not isinstance(raw, dict):
-                continue
-            field = str(raw.get("field", "") or "").strip()
-            summary = str(raw.get("summary", "") or "").strip()
-            if not field and not summary:
-                continue
-            context_items.append({
-                "aNo": len(format_items) + idx + 1,
-                "field": field or "未命名字段",
-                "match": str(raw.get("match", "") or "").strip() or "待确认",
-                "type": str(raw.get("type", "") or "").strip() or "字段不一致",
-                "summary": summary or f"{field}在报告全文各处取值不一致",
-            })
-
-    # 4. 合并列表与状态
+    # 3. 合并列表与状态
     merged_items = format_items + context_items
+    # 重新编号 aNo
+    for idx, item in enumerate(merged_items, start=1):
+        item["aNo"] = idx
+
     format_status = str(rpt_contex_payload.get("status", "") or "").strip()
-    context_status = str(context_result.get("status", "") or "").strip()
+    context_status = str(context_payload.get("status", "") or "").strip()
     merged_status = _worse_status(format_status, context_status)
     if not merged_status:
         merged_status = "通过" if not merged_items else "待确认"

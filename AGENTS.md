@@ -22,7 +22,7 @@
 | cover_audit | `nodes/cover_audit_node.py` | agent | 按"已解析文本 > 知识库"获取报告原文；先用代码做 9 个封面字段级比对（`fieldDiff`），再交大模型出结论；输出 `rptCoverAudit`（JSON 字符串：`status` + `comparisons[field,cover,system,matched]`，空值用 fieldDiff 回填、matched 归一为 一致/不一致/待确认、非法 JSON 用 fieldDiff 兜底）；LIMS 非 ok / 无报告文本输出 `待确认` + `未执行：原因`，报告无封面输出 `待确认` + `无封面` | - | `config/cover_audit_llm_cfg.json` |
 | origin_format_audit | `nodes/origin_format_audit_node.py` | agent | **原始记录内容格式审核**：审核原始记录全文的基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）**及错别字、语句通顺性、逻辑矛盾**；文件无检测数据与样品信息时判定「不合规」，文本为空 → `待确认`；输出 `contexAudit`（JSON 字符串：`file_name` + `status` + `non_compliant_items[{aNo,field,match,summary,type}]` + `overall_summary`）；**不审核与报告的一致性** | - | `config/origin_format_audit_llm_cfg.json` |
 | format_audit | `nodes/format_audit_node.py` | agent | **报告内容格式审核**：按"已解析文本 > 知识库"获取报告原文，审核文档内容格式（封面关键字段完整性/页眉页脚/页码/章节/序号/格式）**及错别字、语句通顺性、前后一致性等语言文字与逻辑问题**（原 typo_logic_audit 已并入本节点）；输出 `rptContexAudit`（JSON 字符串：`non_compliant_items[{aNo,field,match,summary,type}]` + `status`），type 缺失时按关键词兜底推导；串行编排中天然位于 `origin_format_audit` 之后（origin_format_audit → basic_group → format_audit），但不使用原始记录结论做判定 | - | `config/format_audit_llm_cfg.json` |
-| rpt_context_audit | `nodes/context_audit_node.py` | agent | **报告上下文一致性审核**：替代原关键信息一致性审核：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `rptContextAudit`（JSON 字符串：`status` + `items[{field,match,type,summary}]`）；报告全文为空→`待确认`，无关键数据→`通过` | - | `config/context_audit_llm_cfg.json` |
+| rpt_context_audit | `nodes/context_audit_node.py` | agent | **报告上下文一致性审核**：替代原关键信息一致性审核：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `rptContextAudit`（JSON 字符串：`status` + `non_compliant_items[{aNo,field,match,type,summary}]`，与 `rptContexAudit` 格式一致）；报告全文为空→`待确认`，无关键数据→`通过` | - | `config/context_audit_llm_cfg.json` |
 | completeness_audit | `nodes/completeness_audit_node.py` | task | 文件完整性审核（委托单/原始记录是否缺失） | - | - |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（工程/机构/参建/检测项目/检测依据双向比对），无委托单文本、或委托单结构化数据(`entrustData`)未抽取时跳过（避免把单侧缺失误判为不一致） | - | - |
 | record_crosscheck | `nodes/record_crosscheck_node.py` | task | 原始记录一致性审核（人员/标准/仪器/日期/工程名称），无原始记录且结构化数据为空时跳过 | - | - |
@@ -108,7 +108,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 | rptStdAudit | 报告标准审核（JSON：一致性模式 `status/matched/orgStd/rptStd/summary`；全量模式 `status/summary/details[sample,testItem,rptResult,match,note]`） |
 | rptDateAudit / DateAudit | 日期逻辑审核 |
 | contexAudit | 原始记录内容格式审核（含错别字与语言逻辑）：JSON 字符串 `{"file_name","status","non_compliant_items":[{"aNo","field","match","summary","type"}],"overall_summary"}` |
-| rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）+ 报告上下文一致性审核合并结果：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}`；由 `summary_audit` 节点将 `format_audit` 的格式问题与 `context_audit` 的上下文一致性问题合并输出，不添加内部标识字段 |
+| rptContexAudit | 报告内容格式审核（含错别字与语言逻辑）+ 报告上下文一致性审核合并结果：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status"}`；`format_audit` 与 `context_audit` 均输出同格式 JSON（`non_compliant_items` + `status`），由 `summary_audit` 节点合并后统一输出，不添加内部标识字段 |
 | DevAudit | 原始记录仪器设备审核（JSON：`file_name` + `status` + `test_date` + `instrument_review[instrument_id,instrument_name,adapt,calibration_status,calibration_expiry,summary]` + `overall_summary`） |
 | rptDevAudit | 报告仪器设备审核（JSON：一致性模式 `status/matched/orgDev/rptDev/summary`；全量模式 `matched` 为「适配性｜有效性」组合、`orgDev` 为「无原始记录文件」） |
 | rptJudgAudit / tepAudit | 由文档内容格式审核中 `type ∈ {错别字, 语句不通, 逻辑矛盾}` 的条目派生（无此类条目 → `通过` / `[]`） |

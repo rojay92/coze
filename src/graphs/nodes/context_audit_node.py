@@ -63,15 +63,16 @@ def _infer_type(field: str, summary: str) -> str:
     return "字段不一致"
 
 
-def _parse_items(result: Dict[str, Any]) -> Tuple[List[Dict[str, str]], List[str]]:
-    """解析模型输出为不一致项明细 + 扁平化问题清单"""
-    issues: List[Dict[str, str]] = []
+def _parse_items(result: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """解析模型输出为 non_compliant_items 明细 + 扁平化问题清单。
+    优先读取 non_compliant_items（与系统提示词输出格式一致），兼容旧版 issues。"""
+    items: List[Dict[str, Any]] = []
     flat: List[str] = []
-    raw_items = result.get("issues", [])
+    raw_items = result.get("non_compliant_items", result.get("issues", []))
     if not isinstance(raw_items, list):
-        return issues, flat
+        return items, flat
 
-    for raw in raw_items:
+    for idx, raw in enumerate(raw_items, start=1):
         if not isinstance(raw, dict):
             continue
         match = _normalize_match(raw.get("match"))
@@ -86,30 +87,15 @@ def _parse_items(result: Dict[str, Any]) -> Tuple[List[Dict[str, str]], List[str
         type_name = str(raw.get("type", "") or "").strip()
         if type_name not in TYPE_ENUM:
             type_name = _infer_type(field, summary)
-        issues.append({"field": field, "match": match, "type": type_name, "summary": summary})
+        items.append({
+            "aNo": idx,
+            "field": field,
+            "match": match,
+            "type": type_name,
+            "summary": summary,
+        })
         flat.append(f"{field}：{summary}")
-    return issues, flat
-
-
-def _parse_suggestions(result: Dict[str, Any], issues: List[Dict[str, str]]) -> List[str]:
-    """解析模型建议；缺失时按不一致字段生成兜底建议"""
-    raw = result.get("suggestions", [])
-    suggestions: List[str] = []
-    if isinstance(raw, list):
-        for item in raw:
-            text = str(item or "").strip()
-            if text:
-                suggestions.append(text)
-    if suggestions:
-        return suggestions
-    fields: List[str] = []
-    for item in issues:
-        field = str(item.get("field", "") or "").strip()
-        if field and field not in fields:
-            fields.append(field)
-    for field in fields:
-        suggestions.append(f"核对并统一报告全文中'{field}'的表述")
-    return suggestions
+    return items, flat
 
 
 def context_audit_node(
@@ -129,19 +115,13 @@ def context_audit_node(
 
     # 报告全文为空：无法审核，收敛为待确认
     if not report_text.strip():
-        payload = build_result(
-            False,
-            ["报告全文为空，无法进行上下文一致性审核"],
-            ["补充或重新上传可解析的报告文件后再审核"],
-            status="待确认",
-            items=[],
-        )
+        payload = {"status": "待确认"}
         logger.info("上下文一致性审核跳过: 报告全文为空")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 无抽取到的关键数据：无可审核对象，不阻断
     if not report_data:
-        payload = build_result(True, [], [], status="通过", items=[])
+        payload = {"status": "通过"}
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
@@ -153,17 +133,10 @@ def context_audit_node(
         )
     except Exception as exc:
         logger.exception("上下文一致性审核调用大模型失败")
-        payload = build_result(
-            False,
-            [f"上下文一致性审核执行异常：{exc}"],
-            ["稍后重试或转人工复核"],
-            status="待确认",
-            items=[],
-        )
+        payload = {"status": "待确认"}
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     items, flat_issues = _parse_items(result)
-    suggestions = _parse_suggestions(result, items)
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")
@@ -175,13 +148,9 @@ def context_audit_node(
     else:
         status = "通过"
 
-    payload = build_result(
-        status == "通过",
-        flat_issues,
-        suggestions,
-        status=status,
-        items=items,
-    )
+    payload: Dict[str, Any] = {"status": status}
+    if items:
+        payload["non_compliant_items"] = items
     logger.info(
         "上下文一致性审核完成: status=%s, 不一致项=%d, 待确认项=%d",
         status,
