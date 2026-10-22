@@ -50,6 +50,7 @@ from graphs.nodes.compliance_group_node import compliance_group_node
 # 资质审核分组
 from graphs.nodes.qualification_audit_node import qualification_audit_node
 from graphs.nodes.qualif_scope_fetch_node import qualif_scope_fetch_node
+from graphs.nodes.report_seal_fetch_node import report_seal_fetch_node
 from graphs.nodes.qualification_group_node import qualification_group_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.nodes.report_webview_node import report_webview_node
@@ -121,6 +122,7 @@ builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent
 builder.add_node("rpt_standard_audit", rpt_standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_standard_audit_llm_cfg.json"})
 builder.add_node("compliance_group", compliance_group_node)
 # 资质审核分组
+builder.add_node("report_seal_fetch", report_seal_fetch_node)
 builder.add_node("qualif_scope_fetch", qualif_scope_fetch_node)
 builder.add_node("qualification_audit", qualification_audit_node)
 builder.add_node("qualification_group", qualification_group_node)
@@ -203,8 +205,9 @@ builder.add_edge("compliance_group", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge("standard_audit", "rpt_standard_audit")
 
-# 资质审核分组：qualification_group → 资质范围获取 → 资质范围预审（2 节点，与合规性分组分支等长）
-builder.add_edge("qualification_group", "qualif_scope_fetch")
+# 资质审核分组：qualification_group → 报告印章获取(LIMS) → 资质范围获取 → 资质范围预审
+builder.add_edge("qualification_group", "report_seal_fetch")
+builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）

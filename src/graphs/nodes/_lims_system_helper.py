@@ -10,6 +10,10 @@ logger = logging.getLogger(__name__)
 
 _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 
+# LIMS 生产版工作流 dzm_lims_http_request_prod（报告印章等生产数据获取）
+# 可通过环境变量 LIMS_PROD_WORKFLOW_ID 覆盖，避免硬编码导致环境切换失败
+_LIMS_PROD_WORKFLOW_ID: str = os.environ.get("LIMS_PROD_WORKFLOW_ID", "7699012669826793512")
+
 # LIMS 工作流 dzm_lims_http_request_verify 的 type 映射：
 #   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  10=委托单获取
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
@@ -18,14 +22,24 @@ LIMS_TYPE_STANDARD: str = "2"
 LIMS_TYPE_COVER: str = "3"
 LIMS_TYPE_ENTRUST: str = "10"
 
+# 生产版工作流 dzm_lims_http_request_prod 的 type 映射：6=报告印章获取
+LIMS_TYPE_REPORT_SEAL: str = "6"
+
 # LIMS 工作流出参字段（均为 JSON 字符串）：仪器数据在 dev、标准在 std、封面在 cover
 LIMS_FIELD_INSTRUMENT: str = "dev"
 LIMS_FIELD_STANDARD: str = "std"
 LIMS_FIELD_COVER: str = "cover"
 
+# 报告印章出参字段候选（生产版工作流出参名未固定，按优先级兼容）
+LIMS_FIELD_REPORT_SEAL_LIST: List[str] = ["seal", "reportSeal", "stamp", "data"]
 
-def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]:
-    """调用 LIMS 工作流并解析返回的 data 字段"""
+
+def _call_lims_workflow(type_: str, input_data: str, workflow_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """调用 LIMS 工作流并解析返回的 data 字段
+
+    workflow_id 为空时使用校验版工作流 dzm_lims_http_request_verify，
+    传入时按指定工作流（如生产版 dzm_lims_http_request_prod）调用。
+    """
     token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
     if not token:
         logger.warning("未配置 COZE_WORKLOAD_API_TOKEN，无法调用 LIMS 工作流")
@@ -49,7 +63,7 @@ def _call_lims_workflow(type_: str, input_data: str) -> Optional[Dict[str, Any]]
             f"{base_url}/v1/workflow/run",
             headers=headers,
             json={
-                "workflow_id": _LIMS_WORKFLOW_ID,
+                "workflow_id": workflow_id or _LIMS_WORKFLOW_ID,
                 "parameters": {
                     "type": type_,
                     "input": input_data,
@@ -245,4 +259,119 @@ def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
         "text": text,
         "fieldCount": len(fields),
     }
+
+
+def _pick_raw_field(raw: Any, candidate_keys: List[str]) -> Any:
+    """从工作流出参中按候选键顺序取第一个非空字段；无命中时返回 None"""
+    if not isinstance(raw, dict):
+        return None
+    for key in candidate_keys:
+        value: Any = raw.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        if isinstance(value, (list, dict)) and not value:
+            continue
+        return value
+    return None
+
+
+def _to_plain(value: Any) -> Any:
+    """把出参中的 JSON 字符串递归反序列化为 Python 结构，失败则原样返回"""
+    parsed: Any = value
+    if isinstance(parsed, str):
+        text: str = parsed.strip()
+        if not text or text[0] not in "[{":
+            return parsed
+        try:
+            parsed = json.loads(text)
+        except Exception:  # noqa: BLE001
+            return value
+    if isinstance(parsed, dict):
+        inner: Any = parsed.get("data")
+        if isinstance(inner, (dict, list)):
+            return inner
+        return parsed
+    return parsed
+
+
+def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
+    """获取报告印章信息（生产版工作流 dzm_lims_http_request_prod，type=6）
+
+    入参为报告编号（请求体键名 `reportNo`）。
+    返回 {"status": ok|empty|error, "message": str, "fields": dict|list, "text": str,
+          "fieldCount": int, "raw": Any}
+    status=empty 表示编号缺失或 LIMS 未返回印章数据；status=error 表示接口异常。
+    """
+    report_no_text: str = str(report_no or "").strip()
+    if not report_no_text:
+        return {
+            "status": "empty",
+            "message": "缺少报告编号，无法向 LIMS 查询报告印章",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+            "raw": None,
+        }
+
+    input_data: str = json.dumps({"reportNo": report_no_text}, ensure_ascii=False)
+    logger.info(f"LIMS 报告印章获取请求参数: {input_data}, workflow={_LIMS_PROD_WORKFLOW_ID}")
+    data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, _LIMS_PROD_WORKFLOW_ID)
+    if data is None:
+        return {
+            "status": "error",
+            "message": "LIMS 报告印章接口调用失败（网络异常或返回错误码）",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+            "raw": None,
+        }
+
+    raw_value: Any = _pick_raw_field(data, LIMS_FIELD_REPORT_SEAL_LIST)
+    seal_obj: Any = _to_plain(raw_value)
+
+    fields: Dict[str, Any] = {}
+    text: str = ""
+    field_count: int = 0
+
+    if isinstance(seal_obj, dict):
+        for key, value in seal_obj.items():
+            if value is None:
+                continue
+            if isinstance(value, str) and not value.strip():
+                continue
+            fields[str(key)] = value
+        text = json.dumps(seal_obj, ensure_ascii=False)
+        field_count = len(fields)
+    elif isinstance(seal_obj, list):
+        records: List[Any] = [item for item in seal_obj if item not in (None, "", {}, [])]
+        if records:
+            fields = {"records": records, "count": len(records)}
+            text = json.dumps(records, ensure_ascii=False)
+            field_count = len(records)
+    elif isinstance(seal_obj, str) and seal_obj.strip():
+        fields = {"sealText": seal_obj.strip()}
+        text = seal_obj.strip()
+        field_count = 1
+
+    if field_count == 0:
+        return {
+            "status": "empty",
+            "message": f"LIMS 未返回报告印章数据（报告编号：{report_no_text}）",
+            "fields": {},
+            "text": "",
+            "fieldCount": 0,
+            "raw": data,
+        }
+
+    return {
+        "status": "ok",
+        "message": f"LIMS 报告印章获取成功（报告编号：{report_no_text}）",
+        "fields": fields,
+        "text": text,
+        "fieldCount": field_count,
+        "raw": data,
+    }
+
 
