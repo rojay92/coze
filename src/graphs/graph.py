@@ -203,7 +203,7 @@ builder.add_edge("compliance_group", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge("standard_audit", "rpt_standard_audit")
 
-# 资质审核分组：qualification_group → 资质范围取数 → 资质范围预审（2 节点，与合规性分组分支等长）
+# 资质审核分组：qualification_group → 资质范围获取 → 资质范围预审（2 节点，与合规性分组分支等长）
 builder.add_edge("qualification_group", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 

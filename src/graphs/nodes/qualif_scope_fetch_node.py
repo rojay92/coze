@@ -1,4 +1,4 @@
-"""机构资质范围取数节点：调用资源库工作流 dzm_qualification_search 拉取 qualif_param 数据库中机构已拥有的资质范围"""
+"""资质范围获取节点：调用资源库工作流 dzm_qualification_search 拉取 qualif_param 数据库中机构已拥有的资质范围"""
 import os
 import re
 import json
@@ -204,7 +204,7 @@ def _fallback_domain(report_data: Any, cover_data: Any = None) -> str:
 
 def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> QualifScopeFetchOutput:
     """
-    title: 机构资质范围取数
+    title: 资质范围获取
     desc: 按领域名称调用资源库工作流(dzm_qualification_search)，从 qualif_param 数据库拉取机构已拥有的资质范围；领域级全量拉取，失败降级为空数据不阻断流程
     integrations: 资源库工作流 dzm_qualification_search
     """
@@ -217,7 +217,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
         domain = _fallback_domain(state.reportData, state.coverData)
 
     if not domain:
-        logger.warning("缺少领域名称，跳过机构资质范围取数")
+        logger.warning("缺少领域名称，跳过资质范围获取")
         return QualifScopeFetchOutput(
             qualifScopeData={"domain": "", "rows": [], "count": 0},
             qualifScopeStatus={"status": "error", "message": "缺少领域名称，无法获取机构资质范围", "count": 0},
@@ -245,7 +245,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
     status: str = "ok" if rows else "empty"
     message: str = f"已获取领域「{domain}」资质记录 {len(rows)} 条" if rows else f"领域「{domain}」未取到资质记录（qualif_param 数据库无数据），已跳过资质范围比对"
 
-    logger.info(f"资质范围取数：domain={domain} raw={len(raw_rows)} normalized={len(rows)} status={status}")
+    logger.info(f"资质范围获取：domain={domain} raw={len(raw_rows)} normalized={len(rows)} status={status}")
 
     return QualifScopeFetchOutput(
         qualifScopeData={"domain": domain, "rows": rows, "count": len(rows), "rawCount": len(raw_rows)},
