@@ -68,7 +68,7 @@ def report_seal_fetch_node(
 ) -> ReportSealFetchOutput:
     """
     title: 报告印章获取(LIMS)
-    desc: 按报告编号调用生产版 LIMS 工作流 dzm_lims_http_request_prod（type=6，请求体 {"reportNo": 报告编号}）获取报告印章信息并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不阻断主流程。
+    desc: 按报告编号调用生产版 LIMS 工作流 dzm_lims_http_request_prod（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章信息并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不阻断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
@@ -94,7 +94,7 @@ def report_seal_fetch_node(
     field_count: int = int(result.get("fieldCount") or 0)
 
     report_seal_data: Dict[str, Any] = {
-        "reportNo": report_no,
+        "reportCode": report_no,
         "fields": fields,
         "text": seal_text,
         "count": field_count,
@@ -102,7 +102,7 @@ def report_seal_fetch_node(
     report_seal_status: Dict[str, Any] = {
         "status": status,
         "message": message,
-        "requestPayload": {"reportNo": report_no},
+        "requestPayload": {"reportCode": report_no},
         "elapsedMs": elapsed_ms,
         "fieldCount": field_count,
         "retry": attempt,

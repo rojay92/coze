@@ -299,7 +299,7 @@ def _to_plain(value: Any) -> Any:
 def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
     """获取报告印章信息（生产版工作流 dzm_lims_http_request_prod，type=6）
 
-    入参为报告编号（请求体键名 `reportNo`）。
+    入参为报告编号，请求体键名为 `reportCode`（由报告编号 reportNo 映射而来）。
     返回 {"status": ok|empty|error, "message": str, "fields": dict|list, "text": str,
           "fieldCount": int, "raw": Any}
     status=empty 表示编号缺失或 LIMS 未返回印章数据；status=error 表示接口异常。
@@ -315,7 +315,8 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
             "raw": None,
         }
 
-    input_data: str = json.dumps({"reportNo": report_no_text}, ensure_ascii=False)
+    # reportNo → reportCode 映射：LIMS 生产接口以 reportCode 作为报告编号入参
+    input_data: str = json.dumps({"reportCode": report_no_text}, ensure_ascii=False)
     logger.info(f"LIMS 报告印章获取请求参数: {input_data}, workflow={_LIMS_PROD_WORKFLOW_ID}")
     data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, _LIMS_PROD_WORKFLOW_ID)
     if data is None:
