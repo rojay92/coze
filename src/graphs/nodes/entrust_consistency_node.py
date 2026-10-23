@@ -26,27 +26,21 @@ logger = logging.getLogger(__name__)
 
 
 def _unit_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]) -> Dict[str, Any]:
-    """参建单位名称一致性：委托单位、检测机构、参建单位（建设/施工/监理）三方比对（原始记录侧通常无该字段）"""
-    rpt_values: List[str] = []
-    for key in ("entrustUnit", "testUnit", "constructionUnits", "constructionUnit", "buildUnit", "supervisionUnit"):
-        for value in name_list(sd.get(key), "name", "unitName", "value"):
-            if value not in rpt_values:
-                rpt_values.append(value)
-    org_values: List[str] = []
-    for key in ("constructionUnits", "entrustUnit", "testUnit", "constructionUnit", "buildUnit", "supervisionUnit"):
-        for value in name_list(osd.get(key), "name", "unitName", "value"):
-            if value not in org_values:
-                org_values.append(value)
-    entrust_values: List[str] = []
-    for key in ("constructionUnits", "entrustUnit", "testUnit", "constructionUnit", "buildUnit", "supervisionUnit"):
-        for value in name_list(esd.get(key), "name", "unitName", "value"):
-            if value not in entrust_values:
-                entrust_values.append(value)
+    """委托单位一致性：报告侧、原始记录侧、委托单侧均比对「委托单位」（entrustUnit）。
 
-    # 原始记录通常不记录参建单位：仅在原始记录侧有数据时才纳入比对，避免整项挂起
+    说明：报告结构化数据仅含委托单位（entrustUnit）与检测机构（testUnit）；委托单（type=5）含
+    委托单位及建设/施工/监理单位（constructionUnit/buildUnit/supervisionUnit）。两方唯一可对齐的
+    参建方是「委托单位」，其余单位在对面缺失，若纳入双向比对会产生「报告侧 X 未在委托单中体现 /
+    委托单侧 Y 未在报告中体现」的误判，故本维度收敛为委托单位一致性比对。
+    """
+    rpt_values: List[str] = name_list(sd.get("entrustUnit"), "name", "unitName", "value")
+    org_values: List[str] = name_list(osd.get("entrustUnit"), "name", "unitName", "value")
+    entrust_values: List[str] = name_list(esd.get("entrustUnit"), "name", "unitName", "value")
+
+    # 原始记录通常不记录委托单位：仅在原始记录侧有数据时才纳入比对，避免整项挂起
     skip_sides = [] if org_values else [SIDE_ORIGIN]
     return compare_dimension(
-        "参建单位名称",
+        "委托单位",
         rpt_values,
         org_values,
         entrust_values,
@@ -55,7 +49,12 @@ def _unit_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]
 
 
 def _person_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]) -> Dict[str, Any]:
-    """人员信息一致性：检测/审核/记录人员姓名三方比对（原始记录侧通常无结构化人员字段）"""
+    """人员信息一致性：检测/审核/记录人员姓名三方比对（原始记录侧通常无结构化人员字段）。
+
+    注意：委托单（type=5）标准结构仅含委托人（entrustSign）/收样人（receiverSign），不含「检测人员」。
+    委托人与检测人员角色不同、不可直接比对，故委托单侧只读取检测人员类字段（testUsers/participants/
+    testers），不再注入签署人；委托单未提供检测人员时该维度如实降级为待确认，避免与报告检测人员误判不一致。
+    """
     rpt_person = name_list(
         sd.get("testUsers") or sd.get("participants") or sd.get("testers"),
         "testUserName",
@@ -69,15 +68,11 @@ def _person_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, An
         "userName",
     )
     entrust_person = name_list(
-        esd.get("testUsers") or esd.get("participants") or esd.get("testers") or esd.get("entrustSign"),
+        esd.get("testUsers") or esd.get("participants") or esd.get("testers"),
         "testUserName",
         "name",
         "userName",
     )
-    for key in ("entrustSign", "receiverSign"):
-        for value in name_list(esd.get(key), "testUserName", "name", "userName"):
-            if value not in entrust_person:
-                entrust_person.append(value)
 
     # 原始记录侧无人员结构化字段时，退化为「报告 vs 委托单」双侧比对
     skip_sides = [] if org_person else [SIDE_ORIGIN]
@@ -144,7 +139,7 @@ def _date_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单一致性审核
-    desc: 先判断委托单是否存在（LIMS 委托单结构化数据是否有有效内容），缺失时直接判定不合规；存在时对委托单（entrustData）、原始记录（originRecordData）、报告（reportData）三方做交叉比对，重点审核工程信息、参建单位名称、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
+    desc: 先判断委托单是否存在（LIMS 委托单结构化数据是否有有效内容），缺失时直接判定不合规；存在时对委托单（entrustData）、原始记录（originRecordData）、报告（reportData）三方做交叉比对，重点审核工程信息、委托单位、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
     integrations: LIMS系统数据获取
     """
     ctx = runtime.context
@@ -218,7 +213,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     payload = build_payload(
         comparisons,
         scope_label="委托单、原始记录、报告三方",
-        pass_summary="委托单、原始记录、报告三方的工程信息、参建单位名称、人员信息、检测项目及日期等关键信息一致，业务数据闭环可追溯",
+        pass_summary="委托单、原始记录、报告三方的工程信息、委托单位、人员信息、检测项目及日期等关键信息一致，业务数据闭环可追溯",
     )
     logger.info(
         "委托单一致性审核完成: status=%s, 不一致项=%s",
