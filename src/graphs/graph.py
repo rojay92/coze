@@ -205,7 +205,7 @@ builder.add_edge("compliance_group", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge("standard_audit", "rpt_standard_audit")
 
-# 资质审核分组：qualification_group → 报告印章获取(LIMS) → 资质范围获取 → 资质范围预审
+# 资质审核分组：qualification_group → 报告印章获取(LIMS) → 资质范围获取 → 资质范围审核
 builder.add_edge("qualification_group", "report_seal_fetch")
 builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")

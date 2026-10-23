@@ -64,7 +64,7 @@ class GlobalState(BaseModel):
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
-    qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
     # ---- 四类审核分组汇聚 ----
     basicGroupResult: dict = Field(default={}, description="基础信息审核分组汇总结果")
     multiGroupResult: dict = Field(default={}, description="多源数据审核分组汇总结果")
@@ -500,8 +500,6 @@ class QualifScopeFetchOutput(BaseModel):
 class QualificationAuditInput(BaseModel):
     """资质范围审核节点输入"""
     lyName: str = Field(default="", description="领域名称")
-    domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（来自资质范围获取节点）")
-    reportText: str = Field(default="", description="报告全文文本（用于识别正文 CMA/CNAS 资质标识）")
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围获取节点）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
@@ -511,7 +509,7 @@ class QualificationAuditInput(BaseModel):
 
 class QualificationAuditOutput(BaseModel):
     """资质范围审核节点输出"""
-    qualificationResult: dict = Field(..., description="检测项目与参数资质范围审核结果")
+    qualificationAudit: dict = Field(..., description="检测项目与参数资质范围审核结果")
 
 
 class BasicGroupInput(BaseModel):
@@ -556,7 +554,7 @@ class ComplianceGroupOutput(BaseModel):
 
 class QualificationGroupInput(BaseModel):
     """资质审核分组节点输入"""
-    qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
 
 
 class QualificationGroupOutput(BaseModel):
@@ -583,7 +581,7 @@ class SummaryAuditInput(BaseModel):
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
     # 资质审核（1 个子维度）
-    qualificationResult: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
     # 报告有效性标记（由报告文档内容格式审核输出）
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
     # 原始记录有效性标记（由原始记录内容格式审核输出）

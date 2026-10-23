@@ -620,7 +620,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),
-        ("资质审核", DIM_QUALIFICATION, state.qualificationResult),
+        ("资质审核", DIM_QUALIFICATION, state.qualificationAudit),
     ]
 
     # 按类别聚合

@@ -1,4 +1,4 @@
-"""审核节点：资质范围预审（代码实现，基于资源库 qualif_param 机构资质范围逐项比对检测项目/参数/标准）"""
+"""审核节点：资质范围审核（代码实现，基于资源库 qualif_param 机构资质范围逐项比对检测项目/参数/标准）"""
 import re
 import logging
 from typing import Any, List, Dict, Optional
@@ -19,8 +19,8 @@ _YEAR_PATTERN: re.Pattern = re.compile(r"(19|20)\d{2}")
 
 def qualification_audit_node(state: QualificationAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> QualificationAuditOutput:
     """
-    title: 资质范围预审
-    desc: 用代码将报告/委托单中的检测项目、检测参数、领域名称与机构资质范围(qualif_param)逐项比对，CMA/CNAS级别按报告正文标识判定并要求标准名称与编号一致，列出超范围项
+    title: 资质范围审核
+    desc: 用代码将报告/委托单中的检测项目、检测参数、领域名称与机构资质范围(qualif_param)逐项比对，CMA/CNAS级别按印章映射出的领域判定并要求标准名称与编号一致，列出超范围项
     integrations: 资源库工作流 dzm_qualification_search
     """
     ctx = runtime.context
@@ -33,11 +33,10 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     scope_status: Dict[str, Any] = state.qualifScopeStatus if isinstance(state.qualifScopeStatus, dict) else {}
 
     rows: List[Dict[str, Any]] = [r for r in (scope_data.get("rows") or []) if isinstance(r, dict)]
-    domains: List[str] = [str(item).strip() for item in (state.domain or []) if str(item).strip()]
-    if not domains:
-        scope_domains: Any = scope_data.get("domains")
-        if isinstance(scope_domains, list):
-            domains = [str(item).strip() for item in scope_domains if str(item).strip()]
+    domains: List[str] = []
+    scope_domains: Any = scope_data.get("domains")
+    if isinstance(scope_domains, list):
+        domains = [str(item).strip() for item in scope_domains if str(item).strip()]
     if not domains:
         legacy_domain: str = (state.lyName or "").strip() or str(scope_data.get("domain") or "").strip()
         domains = [legacy_domain] if legacy_domain else []
@@ -45,19 +44,19 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     # 空数据守卫：未取到资质范围时不做超范围判定，降级为跳过，避免误报"不通过"
     if not rows:
         reason: str = str(scope_status.get("message") or "未获取到机构资质范围数据，已跳过资质范围预审")
-        logger.warning(f"资质范围预审跳过：{reason}")
-        return QualificationAuditOutput(qualificationResult=build_result(
+        logger.warning(f"资质范围审核跳过：{reason}")
+        return QualificationAuditOutput(qualificationAudit=build_result(
             True, [], ["资质范围数据缺失，本次未做超范围判定，建议人工复核"], checks=[],
             skipped=True, status="skipped", reason=reason,
             criteria={"领域名称": _domain_label(domains), "资质记录数": 0}))
 
-    declared_grades: List[str] = _detect_declared_grades(state.reportText)
+    declared_grades: List[str] = _declared_grades_from_scope(scope_data, scope_status, domains)
     items: List[str] = _collect_items(report_data, entrust_data, state.coverData)
     params: List[str] = _collect_params(report_data, entrust_data)
     standards: List[Dict[str, str]] = _collect_standards(report_data, entrust_data)
 
     if not items and not params:
-        return QualificationAuditOutput(qualificationResult=build_result(
+        return QualificationAuditOutput(qualificationAudit=build_result(
             True, [], ["未能从报告/委托单中解析出检测项目与检测参数，建议补充后重新审核"], checks=[],
             status="unknown", skipped=False,
             criteria={"领域名称": _domain_label(domains), "资质记录数": len(rows),
@@ -168,7 +167,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
                                "资质标准": "", "匹配方式": "contains", "结果": "通过", "原因": "检测参数在资质范围内"})
 
     passed: bool = len(issues) == 0
-    return QualificationAuditOutput(qualificationResult=build_result(
+    return QualificationAuditOutput(qualificationAudit=build_result(
         passed, issues, suggestions, checks=checks, status="passed" if passed else "failed",
         skipped=False,
         criteria={"领域名称": _domain_label(domains), "资质记录数": len(rows),
@@ -177,15 +176,22 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
                   "检测依据数": len(standards)}))
 
 
-def _detect_declared_grades(report_text: str) -> List[str]:
-    """从报告正文标识中识别报告声称的资质级别（CMA / CNAS）"""
-    text: str = report_text if isinstance(report_text, str) else ""
-    if not text.strip():
+def _declared_grades_from_scope(scope_data: Dict[str, Any], scope_status: Dict[str, Any], domains: List[str]) -> List[str]:
+    """从印章映射出的领域（CMA资质认定 / CNAS实验室）识别报告声称的资质级别（CMA / CNAS）"""
+    texts: List[str] = [str(item) for item in domains if str(item).strip()]
+    for source in (scope_data.get("domains"), scope_status.get("domains")):
+        if isinstance(source, list):
+            texts.extend([str(item) for item in source if str(item).strip()])
+    domain_source: Any = scope_data.get("domainSource")
+    if isinstance(domain_source, dict):
+        texts.extend([str(key) for key in domain_source.keys() if str(key).strip()])
+    blob: str = " ".join(texts).upper()
+    if not blob.strip():
         return []
     grades: List[str] = []
-    if _CMA_PATTERN.search(text):
+    if _CMA_PATTERN.search(blob):
         grades.append("CMA")
-    if _CNAS_PATTERN.search(text):
+    if _CNAS_PATTERN.search(blob):
         grades.append("CNAS")
     return grades
 
