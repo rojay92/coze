@@ -29,7 +29,7 @@ LIMS_TYPE_REPORT_SEAL: str = "6"
 LIMS_FIELD_INSTRUMENT: str = "dev"
 LIMS_FIELD_STANDARD: str = "std"
 LIMS_FIELD_COVER: str = "cover"
-# 委托单出参字段（type=5）：生产版工作流固定返回 entrustInfo（JSON 字符串，内含 code/data/msg）
+# 委托单出参字段（LIMS 系统接口 type=5）：返回 entrustInfo（JSON 字符串，内含 code/data/msg）
 LIMS_FIELD_ENTRUST: str = "entrustInfo"
 
 # 报告印章出参字段候选（生产版工作流出参名未固定，按优先级兼容）
@@ -184,11 +184,12 @@ def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
 
 
 def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
-    """获取委托单结构化数据（LIMS type=5，按报告编号查询）
+    """获取委托单结构化数据（LIMS 系统接口 type=5，按报告编号查询）
 
+    调用 LIMS 系统接口工作流 dzm_lims_http_request_verify（_LIMS_WORKFLOW_ID，type=5）。
     请求体固定为 `{"reportCode": 报告编号}`（reportCode 由报告编号 reportNo 映射）。
-    生产版工作流出参为 `entrustInfo`（JSON 字符串，形如
-    `{"requestId":..,"code":"00000","data":{...},"msg":"一切ok","errno":0}`），
+    出参为 `entrustInfo`（JSON 字符串，形如
+    `{"code":"00000","data":{...},"msg":"..."}`），
     本函数会剥离外层包装，返回 `data` 内的业务字段；接口异常/无数据时返回 {}。
     """
     report_code_text: str = (report_no or "").strip()
@@ -196,7 +197,7 @@ def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = 
         return {}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
-    target_workflow: str = workflow_id or _LIMS_PROD_WORKFLOW_ID
+    target_workflow: str = workflow_id or _LIMS_WORKFLOW_ID
     data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=target_workflow)
     if data is None:
         logger.warning("LIMS 委托单接口调用失败(type=%s, reportCode=%s)", LIMS_TYPE_ENTRUST, report_code_text)
