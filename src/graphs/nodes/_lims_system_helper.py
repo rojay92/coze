@@ -1,4 +1,4 @@
-"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_verify 工作流调用，获取仪器/标准/委托单等参考数据"""
+"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_test 工作流调用，获取仪器/标准/封面/委托单/报告印章等参考数据"""
 import os
 import json
 import logging
@@ -8,13 +8,18 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-_LIMS_WORKFLOW_ID: str = "7696062975732793398"
+# LIMS 测试环境工作流 dzm_lims_http_request_test（workflow_id 由平台工作流列表接口确认）
+# 可通过环境变量 LIMS_TEST_WORKFLOW_ID 覆盖
+_LIMS_TEST_WORKFLOW_ID: str = os.environ.get("LIMS_TEST_WORKFLOW_ID", "7699012669826793512")
 
-# LIMS 生产版工作流 dzm_lims_http_request_prod（报告印章等生产数据获取）
+# LIMS 生产环境工作流 dzm_lims_http_request_prod（平台确认 id：7696062975732793398）
 # 可通过环境变量 LIMS_PROD_WORKFLOW_ID 覆盖，避免硬编码导致环境切换失败
-_LIMS_PROD_WORKFLOW_ID: str = os.environ.get("LIMS_PROD_WORKFLOW_ID", "7699012669826793512")
+_LIMS_PROD_WORKFLOW_ID: str = os.environ.get("LIMS_PROD_WORKFLOW_ID", "7696062975732793398")
 
-# LIMS 工作流 dzm_lims_http_request_verify 的 type 映射：
+# 取数统一出口：所有 LIMS 取数节点默认走测试环境工作流 dzm_lims_http_request_test
+_LIMS_WORKFLOW_ID: str = _LIMS_TEST_WORKFLOW_ID
+
+# LIMS 工作流（test/prod，实测均支持）type 映射：
 #   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  5=委托单获取  6=报告印章获取
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
 LIMS_TYPE_INSTRUMENT: str = "1"
@@ -22,7 +27,7 @@ LIMS_TYPE_STANDARD: str = "2"
 LIMS_TYPE_COVER: str = "3"
 LIMS_TYPE_ENTRUST: str = "5"
 
-# 生产版工作流 dzm_lims_http_request_prod 的 type 映射：6=报告印章获取
+# type=6=报告印章获取（测试/生产工作流均支持，实测 test 亦可用）
 LIMS_TYPE_REPORT_SEAL: str = "6"
 
 # LIMS 工作流出参字段（均为 JSON 字符串）：仪器数据在 dev、标准在 std、封面在 cover
@@ -39,7 +44,7 @@ LIMS_FIELD_REPORT_SEAL_LIST: List[str] = ["seal", "reportSeal", "stamp", "data"]
 def _call_lims_workflow(type_: str, input_data: str, workflow_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """调用 LIMS 工作流并解析返回的 data 字段
 
-    workflow_id 为空时使用校验版工作流 dzm_lims_http_request_verify，
+    workflow_id 为空时默认使用测试环境工作流 dzm_lims_http_request_test，
     传入时按指定工作流（如生产版 dzm_lims_http_request_prod）调用。
     """
     token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
@@ -186,7 +191,7 @@ def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
 def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
     """获取委托单结构化数据（LIMS 系统接口 type=5，按报告编号查询）
 
-    调用 LIMS 系统接口工作流 dzm_lims_http_request_verify（_LIMS_WORKFLOW_ID，type=5）。
+    调用 LIMS 测试环境工作流 dzm_lims_http_request_test（_LIMS_TEST_WORKFLOW_ID，type=5）。
     请求体固定为 `{"reportCode": 报告编号}`（reportCode 由报告编号 reportNo 映射）。
     出参为 `entrustInfo`（JSON 字符串，形如
     `{"code":"00000","data":{...},"msg":"..."}`），
@@ -197,7 +202,7 @@ def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = 
         return {}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
-    target_workflow: str = workflow_id or _LIMS_WORKFLOW_ID
+    target_workflow: str = workflow_id or _LIMS_TEST_WORKFLOW_ID
     data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=target_workflow)
     if data is None:
         logger.warning("LIMS 委托单接口调用失败(type=%s, reportCode=%s)", LIMS_TYPE_ENTRUST, report_code_text)
@@ -337,7 +342,7 @@ def _to_plain(value: Any) -> Any:
 
 
 def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
-    """获取报告印章信息（生产版工作流 dzm_lims_http_request_prod，type=6）
+    """获取报告印章信息（测试环境工作流 dzm_lims_http_request_test，type=6）
 
     入参为报告编号，请求体键名为 `reportCode`（由报告编号 reportNo 映射而来）。
     返回 {"status": ok|empty|error, "message": str, "fields": dict|list, "text": str,
@@ -357,8 +362,8 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
 
     # reportNo → reportCode 映射：LIMS 生产接口以 reportCode 作为报告编号入参
     input_data: str = json.dumps({"reportCode": report_no_text}, ensure_ascii=False)
-    logger.info(f"LIMS 报告印章获取请求参数: {input_data}, workflow={_LIMS_PROD_WORKFLOW_ID}")
-    data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, _LIMS_PROD_WORKFLOW_ID)
+    logger.info(f"LIMS 报告印章获取请求参数: {input_data}, workflow={_LIMS_TEST_WORKFLOW_ID}")
+    data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, _LIMS_TEST_WORKFLOW_ID)
     if data is None:
         return {
             "status": "error",

@@ -57,7 +57,7 @@ class GlobalState(BaseModel):
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
     # ---- LIMS 封面取数 ----
-    limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_verify type=3 获取并字段化）")
+    limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_test type=3 获取并字段化）")
     coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
     reportSealData: dict = Field(default={}, description="报告印章数据（经 dzm_lims_http_request_prod type=6 获取：reportCode/fields/text/count，reportCode 由 reportNo 映射）")
     reportSealStatus: dict = Field(default={}, description="报告印章获取状态（ok/empty/error、错误信息、请求参数、耗时）")
