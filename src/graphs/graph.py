@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/原始记录) → 【并列】报告数据提取 与 原始记录数据提取 → 报告侧(编号抽取 / 基础数据抽取 并列) 与 原始记录侧(基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=10) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
+流程：输入文件(报告/原始记录) → 【并列】报告数据提取 与 原始记录数据提取 → 报告侧(编号抽取 / 基础数据抽取 并列) 与 原始记录侧(基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -93,7 +93,7 @@ builder.add_node("record_origin_no_extract", record_origin_no_extract_node, meta
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧两分支汇聚（透传）
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧三并列分支汇聚（透传）
 
-# ---- 阶段四：委托单获取（LIMS type=10，结构化返回） ----
+# ---- 阶段四：委托单获取（LIMS type=5，按报告编号结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
 
 # ---- 阶段五：四类审核分组（11 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----

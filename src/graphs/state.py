@@ -772,7 +772,7 @@ class QualificationCollectorOutput(BaseModel):
 
 
 class EntrustFetchInput(BaseModel):
-    """委托单获取节点输入（LIMS type=10）"""
+    """委托单获取节点输入（LIMS type=5）"""
     reportNo: str = Field(default="", description="报告编号，用于 LIMS 查询委托单")
 
 

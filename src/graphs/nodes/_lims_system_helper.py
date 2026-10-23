@@ -15,12 +15,12 @@ _LIMS_WORKFLOW_ID: str = "7696062975732793398"
 _LIMS_PROD_WORKFLOW_ID: str = os.environ.get("LIMS_PROD_WORKFLOW_ID", "7699012669826793512")
 
 # LIMS 工作流 dzm_lims_http_request_verify 的 type 映射：
-#   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  10=委托单获取
+#   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  5=委托单获取  6=报告印章获取
 # 注意：仪器必须用 "1"；用其它值（如旧的 "6"）工作流会直接结束并返回空。
 LIMS_TYPE_INSTRUMENT: str = "1"
 LIMS_TYPE_STANDARD: str = "2"
 LIMS_TYPE_COVER: str = "3"
-LIMS_TYPE_ENTRUST: str = "10"
+LIMS_TYPE_ENTRUST: str = "5"
 
 # 生产版工作流 dzm_lims_http_request_prod 的 type 映射：6=报告印章获取
 LIMS_TYPE_REPORT_SEAL: str = "6"
@@ -29,6 +29,8 @@ LIMS_TYPE_REPORT_SEAL: str = "6"
 LIMS_FIELD_INSTRUMENT: str = "dev"
 LIMS_FIELD_STANDARD: str = "std"
 LIMS_FIELD_COVER: str = "cover"
+# 委托单出参字段（type=5）：生产版工作流固定返回 entrustInfo（JSON 字符串，内含 code/data/msg）
+LIMS_FIELD_ENTRUST: str = "entrustInfo"
 
 # 报告印章出参字段候选（生产版工作流出参名未固定，按优先级兼容）
 LIMS_FIELD_REPORT_SEAL_LIST: List[str] = ["seal", "reportSeal", "stamp", "data"]
@@ -181,14 +183,51 @@ def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
     return standards
 
 
-def fetch_entrust(report_no: Optional[str] = None) -> Dict[str, Any]:
-    """获取委托单结构化数据（LIMS type=10）
+def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
+    """获取委托单结构化数据（LIMS type=5，按报告编号查询）
 
-    返回结构化 dict，键约定与多源数据审核子维度读取对齐：
-    工程名称、检测机构、参建单位、检测项目、检测依据、委托编号、委托日期、检测参数
+    请求体固定为 `{"reportCode": 报告编号}`（reportCode 由报告编号 reportNo 映射）。
+    生产版工作流出参为 `entrustInfo`（JSON 字符串，形如
+    `{"requestId":..,"code":"00000","data":{...},"msg":"一切ok","errno":0}`），
+    本函数会剥离外层包装，返回 `data` 内的业务字段；接口异常/无数据时返回 {}。
     """
-    data = _call_lims_workflow(LIMS_TYPE_ENTRUST, _build_lims_input("entrust", report_no))
-    return _parse_dict_field(data, "entrust")
+    report_code_text: str = (report_no or "").strip()
+    if not report_code_text:
+        return {}
+
+    input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
+    target_workflow: str = workflow_id or _LIMS_PROD_WORKFLOW_ID
+    data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=target_workflow)
+    if data is None:
+        logger.warning("LIMS 委托单接口调用失败(type=%s, reportCode=%s)", LIMS_TYPE_ENTRUST, report_code_text)
+        return {}
+
+    payload: Dict[str, Any] = _parse_dict_field(data, LIMS_FIELD_ENTRUST)
+    if not payload:
+        payload = _parse_dict_field(data, "entrust")
+    if not payload:
+        return {}
+
+    rpc_code: str = str(payload.get("code", "") or "").strip()
+    rpc_msg: str = str(payload.get("msg", "") or "").strip()
+    if rpc_code and rpc_code != "00000":
+        logger.warning("LIMS 委托单接口返回异常: code=%s, msg=%s", rpc_code, rpc_msg)
+        return {}
+
+    inner: Any = payload.get("data")
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except Exception:
+            inner = None
+    if isinstance(inner, dict):
+        return inner
+    if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+        first_item = inner[0]
+        return first_item if isinstance(first_item, dict) else {}
+
+    noise_keys: List[str] = ["requestId", "code", "msg", "errno", "data", "success"]
+    return {k: v for k, v in payload.items() if k not in noise_keys}
 
 
 def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:

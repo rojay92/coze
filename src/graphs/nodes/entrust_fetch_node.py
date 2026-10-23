@@ -1,4 +1,4 @@
-"""委托单获取节点：调用 LIMS 接口(type=10)按报告编号获取委托单结构化数据"""
+"""委托单获取节点：调用 LIMS 系统接口(type=5)按报告编号获取委托单结构化数据"""
 import json
 import logging
 from typing import Any, Dict, List, Tuple
@@ -110,7 +110,7 @@ def _normalize_entrust(merged: Dict[str, Any]) -> Dict[str, Any]:
 def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustFetchOutput:
     """
     title: 委托单获取(LIMS)
-    desc: 调用 LIMS 系统接口(type=10)按报告编号获取委托单数据，并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用
+    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用
     integrations: LIMS系统数据获取
     """
     _ = config
