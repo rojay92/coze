@@ -41,7 +41,7 @@ class GlobalState(BaseModel):
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
-    entrustData: dict = Field(default={}, description="从委托单中抽取的审核所需结构化数据")
+    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
     standardCodes: list = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点从 detectionStandards 映射产出），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
@@ -366,7 +366,7 @@ class ContextAuditOutput(BaseModel):
 class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据")
-    entrustData: dict = Field(default={}, description="委托单结构化数据")
+    entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据")
 
 
@@ -378,7 +378,7 @@ class EntrustConsistencyOutput(BaseModel):
 class RecordCrosscheckInput(BaseModel):
     """原始记录一致性审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据")
-    entrustData: dict = Field(default={}, description="委托单结构化数据")
+    entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据")
 
 
@@ -507,7 +507,7 @@ class QualificationAuditInput(BaseModel):
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
     coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
-    entrustData: dict = Field(default={}, description="委托单结构化数据(检测项目、检测参数等)")
+    entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
 
 
 class QualificationAuditOutput(BaseModel):
@@ -778,4 +778,4 @@ class EntrustFetchInput(BaseModel):
 
 class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
-    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（工程名称/检测机构/参建单位/检测项目/检测依据/委托编号/委托日期/检测参数），为空表示未取到委托单")
+    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")

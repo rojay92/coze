@@ -1,6 +1,7 @@
 """委托单获取节点：调用 LIMS 接口(type=10)按报告编号获取委托单结构化数据"""
+import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -11,7 +12,7 @@ from graphs.nodes._lims_system_helper import fetch_entrust
 
 logger = logging.getLogger(__name__)
 
-# LIMS 委托单返回的中文 key → 内部英文驼峰 key 映射
+# LIMS 委托单返回的中文 key → 内部英文驼峰 key 映射（保留历史兼容字段，供下游审核维度读取）
 _LIMS_TO_EN: Dict[str, str] = {
     "委托编号": "entrustNo",
     "工程名称": "projectName",
@@ -24,6 +25,34 @@ _LIMS_TO_EN: Dict[str, str] = {
     "委托日期": "entrustDate",
 }
 
+# 委托单标准输出字段（target_key, 取值候选键）——按业务约定固定下发，缺失补空串
+_ENTRUST_STANDARD_FIELDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("engNameNew", ("engNameNew", "工程名称", "projectName", "engName")),
+    ("constructionUnit", ("constructionUnit", "施工单位")),
+    ("buildUnit", ("buildUnit", "建设单位")),
+    ("supervisionUnit", ("supervisionUnit", "监理单位")),
+    ("entrustUnit", ("entrustUnit", "委托单位")),
+    ("entrustDate", ("entrustDate", "委托日期")),
+    ("entrustSign", ("entrustSign", "委托人", "委托方")),
+    ("entrustPhone", ("entrustPhone", "委托人电话", "联系电话", "电话")),
+    ("receiverSign", ("receiverSign", "收样人")),
+    ("sampleReceiveTime", ("sampleReceiveTime", "收样日期")),
+    ("partSampleNumber", ("partSampleNumber", "样品序号", "sampleNo")),
+    ("parName", ("parName", "检测项目", "archivesName", "testParams", "testItem")),
+    ("sampleName", ("sampleName", "样品名称")),
+    ("specificationModel", ("specificationModel", "规格型号")),
+    ("batchEntrance", ("batchEntrance", "批号", "batchNo")),
+    ("sampleAmount", ("sampleAmount", "样品数量")),
+    ("productQualityLevel", ("productQualityLevel", "产品质量等级")),
+    ("sampleShape", ("sampleShape", "样品形态")),
+    ("representativeParts", ("representativeParts", "样品代表部位")),
+    ("manufacturer", ("manufacturer", "生产单位")),
+    ("entryBatch", ("entryBatch", "进场批量")),
+    ("maintenanceConditions", ("maintenanceConditions", "养护条件")),
+    ("agePeriod", ("agePeriod", "龄期")),
+    ("moldingDate", ("moldingDate", "成型日期")),
+)
+
 
 def _to_english_keys(structured: Dict[str, Any]) -> Dict[str, Any]:
     """将 LIMS 返回的中文 key 映射为内部英文驼峰 key；未知 key 原样保留"""
@@ -33,10 +62,55 @@ def _to_english_keys(structured: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def _to_text(value: Any) -> str:
+    """将字段值归一为字符串（容器取名称或逗号拼接，避免下游类型漂移）"""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        texts: List[str] = []
+        for item in value:
+            text: str = _to_text(item)
+            if text and text not in texts:
+                texts.append(text)
+        return "、".join(texts)
+    if isinstance(value, dict):
+        for key in ("name", "value", "text", "label"):
+            text: str = _to_text(value.get(key))
+            if text:
+                return text
+        return json.dumps(value, ensure_ascii=False)
+    return str(value).strip()
+
+
+def _normalize_entrust(merged: Dict[str, Any]) -> Dict[str, Any]:
+    """按标准字段清单重建委托单数据：标准字段固定下发（缺失为空串），其余兼容键原样保留"""
+    normalized: Dict[str, Any] = {}
+    for target, candidates in _ENTRUST_STANDARD_FIELDS:
+        text: str = ""
+        for key in candidates:
+            text = _to_text(merged.get(key))
+            if text:
+                break
+        normalized[target] = text
+
+    known_targets: List[str] = [item[0] for item in _ENTRUST_STANDARD_FIELDS]
+    for key, value in merged.items():
+        if key in known_targets or not key.isascii():
+            continue
+        normalized[key] = value
+    return normalized
+
+
 def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustFetchOutput:
     """
     title: 委托单获取(LIMS)
-    desc: 调用 LIMS 系统接口(type=10)按报告编号获取委托单结构化数据，供多源数据审核子维度使用
+    desc: 调用 LIMS 系统接口(type=10)按报告编号获取委托单数据，并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用
     integrations: LIMS系统数据获取
     """
     _ = config
@@ -49,5 +123,11 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
     if not raw:
         logger.warning("委托单获取(LIMS)未返回结构化数据，reportNo=%s", report_no)
 
-    structured: Dict[str, Any] = _to_english_keys(raw)
-    return EntrustFetchOutput(entrustData=structured)
+    merged: Dict[str, Any] = _to_english_keys(raw)
+    entrust_data: Dict[str, Any] = _normalize_entrust(merged)
+    logger.info(
+        "委托单获取(LIMS)完成: reportNo=%s, 非空字段=%s",
+        report_no,
+        [k for k, v in entrust_data.items() if _to_text(v)],
+    )
+    return EntrustFetchOutput(entrustData=entrust_data)

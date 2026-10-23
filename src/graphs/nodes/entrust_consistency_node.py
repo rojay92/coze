@@ -26,19 +26,19 @@ logger = logging.getLogger(__name__)
 
 
 def _unit_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]) -> Dict[str, Any]:
-    """参建单位名称一致性：委托单位、检测机构、参建单位三方比对（原始记录侧通常无该字段）"""
+    """参建单位名称一致性：委托单位、检测机构、参建单位（建设/施工/监理）三方比对（原始记录侧通常无该字段）"""
     rpt_values: List[str] = []
-    for key in ("entrustUnit", "testUnit", "constructionUnits"):
+    for key in ("entrustUnit", "testUnit", "constructionUnits", "constructionUnit", "buildUnit", "supervisionUnit"):
         for value in name_list(sd.get(key), "name", "unitName", "value"):
             if value not in rpt_values:
                 rpt_values.append(value)
     org_values: List[str] = []
-    for key in ("constructionUnits", "entrustUnit", "testUnit"):
+    for key in ("constructionUnits", "entrustUnit", "testUnit", "constructionUnit", "buildUnit", "supervisionUnit"):
         for value in name_list(osd.get(key), "name", "unitName", "value"):
             if value not in org_values:
                 org_values.append(value)
     entrust_values: List[str] = []
-    for key in ("constructionUnits", "entrustUnit", "testUnit"):
+    for key in ("constructionUnits", "entrustUnit", "testUnit", "constructionUnit", "buildUnit", "supervisionUnit"):
         for value in name_list(esd.get(key), "name", "unitName", "value"):
             if value not in entrust_values:
                 entrust_values.append(value)
@@ -69,11 +69,15 @@ def _person_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, An
         "userName",
     )
     entrust_person = name_list(
-        esd.get("testUsers") or esd.get("participants") or esd.get("testers"),
+        esd.get("testUsers") or esd.get("participants") or esd.get("testers") or esd.get("entrustSign"),
         "testUserName",
         "name",
         "userName",
     )
+    for key in ("entrustSign", "receiverSign"):
+        for value in name_list(esd.get(key), "testUserName", "name", "userName"):
+            if value not in entrust_person:
+                entrust_person.append(value)
 
     # 原始记录侧无人员结构化字段时，退化为「报告 vs 委托单」双侧比对
     skip_sides = [] if org_person else [SIDE_ORIGIN]
@@ -82,7 +86,7 @@ def _person_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, An
 
 def _date_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]) -> Dict[str, Any]:
     """日期一致性/逻辑比对：委托日期 ≤ 检测日期 ≤ 报告签发日期"""
-    entrust_date = first_str(esd.get("entrustDate"), esd.get("testDate"))
+    entrust_date = first_str(esd.get("entrustDate"), esd.get("sampleReceiveTime"), esd.get("testDate"))
     org_test_date = first_str(osd.get("testDate"), osd.get("testStartDate"), osd.get("testEndDate"))
     report_date = first_str(sd.get("reportDate"), sd.get("issueDate"))
 
@@ -187,7 +191,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     )
     entrust_project = first_values(
         esd,
-        ["projectName", "projectNo", "engName", "entrustNo"],
+        ["engNameNew", "projectName", "projectNo", "engName", "entrustNo"],
         ["name", "value"],
     )
     comparisons.append(compare_dimension("工程信息", rpt_project, org_project, entrust_project))
@@ -203,7 +207,7 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     org_item = first_values(osd, ["archivesName", "testItems"], ["name", "value"])
     entrust_item = first_values(
         esd,
-        ["archivesName", "testParams", "testItems"],
+        ["parName", "archivesName", "testParams", "testItems"],
         ["name", "value"],
     )
     comparisons.append(compare_dimension("检测项目", rpt_item, org_item, entrust_item))
