@@ -60,7 +60,6 @@ class GlobalState(BaseModel):
     limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_test type=3 获取并字段化）")
     coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
     limsSealData: List[str] = Field(default=[], description="报告印章文本列表（经 dzm_lims_http_request_test type=6 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
-    reportSealStatus: dict = Field(default={}, description="报告印章获取状态（ok/empty/error、错误信息、请求参数、耗时）")
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
@@ -276,13 +275,11 @@ class CoverLimsFetchOutput(BaseModel):
 class ReportSealFetchInput(BaseModel):
     """报告印章获取(LIMS)节点输入"""
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
-    limsCoverData: dict = Field(default={}, description="LIMS 封面数据（reportNo 缺失时兜底读取 reportCode）")
 
 
 class ReportSealFetchOutput(BaseModel):
     """报告印章获取(LIMS)节点输出"""
     limsSealData: List[str] = Field(..., description="报告印章文本列表，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]")
-    reportSealStatus: dict = Field(..., description="取数状态：{status: ok|empty|error, message, requestPayload, elapsedMs, fieldCount, retry}")
 
 
 class AuxStructuredExtractInput(BaseModel):
