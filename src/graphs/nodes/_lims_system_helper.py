@@ -341,6 +341,61 @@ def _to_plain(value: Any) -> Any:
     return parsed
 
 
+def _seal_obj_to_texts(seal_obj: Any) -> List[str]:
+    """将 LIMS 印章对象归一化为印章文本列表（List[str]，保持原顺序、去空去重）。
+
+    典型出参形如 ["CNAS检验", "湘SJC材乙2019-002", "CMA"]。
+    兼容三种形态：字符串列表、字典列表（取常见文本键/值）、单个字符串。
+    """
+    texts: List[str] = []
+
+    def push(value: Any) -> None:
+        if isinstance(value, str):
+            s: str = value.strip()
+            if s:
+                texts.append(s)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            texts.append(str(value))
+
+    if isinstance(seal_obj, list):
+        text_keys: tuple = ("text", "sealText", "name", "sealName", "value", "content", "label", "title")
+        for item in seal_obj:
+            if isinstance(item, dict):
+                picked: Any = None
+                for key in text_keys:
+                    cand: Any = item.get(key)
+                    if isinstance(cand, str) and cand.strip():
+                        picked = cand
+                        break
+                if picked is not None:
+                    push(picked)
+                else:
+                    for v in item.values():
+                        push(v)
+            elif isinstance(item, list):
+                for sub in item:
+                    push(sub)
+            else:
+                push(item)
+    elif isinstance(seal_obj, dict):
+        for v in seal_obj.values():
+            if isinstance(v, list):
+                for it in v:
+                    push(it)
+            elif not isinstance(v, dict):
+                push(v)
+    else:
+        push(seal_obj)
+
+    seen: set = set()
+    deduped: List[str] = []
+    for s in texts:
+        if s not in seen:
+            seen.add(s)
+            deduped.append(s)
+    return deduped
+
+
 def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
     """获取报告印章信息（测试环境工作流 dzm_lims_http_request_test，type=6）
 
@@ -357,6 +412,7 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
             "fields": {},
             "text": "",
             "fieldCount": 0,
+            "sealTexts": [],
             "raw": None,
         }
 
@@ -371,11 +427,13 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
             "fields": {},
             "text": "",
             "fieldCount": 0,
+            "sealTexts": [],
             "raw": None,
         }
 
     raw_value: Any = _pick_raw_field(data, LIMS_FIELD_REPORT_SEAL_LIST)
     seal_obj: Any = _to_plain(raw_value)
+    seal_texts: List[str] = _seal_obj_to_texts(seal_obj)
 
     fields: Dict[str, Any] = {}
     text: str = ""
@@ -408,6 +466,7 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
             "fields": {},
             "text": "",
             "fieldCount": 0,
+            "sealTexts": [],
             "raw": data,
         }
 
@@ -417,6 +476,7 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
         "fields": fields,
         "text": text,
         "fieldCount": field_count,
+        "sealTexts": seal_texts,
         "raw": data,
     }
 

@@ -1,4 +1,4 @@
-"""报告印章获取(LIMS)节点：调用生产版工作流 dzm_lims_http_request_prod（type=6），按报告编号获取报告印章信息"""
+"""报告印章获取(LIMS)节点：调用测试环境工作流 dzm_lims_http_request_test（type=6），按报告编号获取报告印章文本列表（limsSealData）"""
 import logging
 import re
 import time
@@ -68,7 +68,7 @@ def report_seal_fetch_node(
 ) -> ReportSealFetchOutput:
     """
     title: 报告印章获取(LIMS)
-    desc: 按报告编号调用生产版 LIMS 工作流 dzm_lims_http_request_prod（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章信息并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不阻断主流程。
+    desc: 按报告编号调用测试环境 LIMS 工作流 dzm_lims_http_request_test（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章文本列表 limsSealData（形如 ["CNAS检验","湘SJC材乙2019-002","CMA"]）；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不阻断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
@@ -88,17 +88,17 @@ def report_seal_fetch_node(
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")
-    fields: Any = result.get("fields") if result.get("fields") is not None else {}
     message: str = str(result.get("message") or "")
-    seal_text: str = str(result.get("text") or "")
     field_count: int = int(result.get("fieldCount") or 0)
 
-    report_seal_data: Dict[str, Any] = {
-        "reportCode": report_no,
-        "fields": fields,
-        "text": seal_text,
-        "count": field_count,
-    }
+    # 输出印章文本列表：从 fetch_report_seal 归一化后的 sealTexts 中取值（List[str]）
+    seal_texts_raw: Any = result.get("sealTexts")
+    lims_seal_data: List[str] = []
+    if isinstance(seal_texts_raw, list):
+        for item in seal_texts_raw:
+            if isinstance(item, str) and item.strip():
+                lims_seal_data.append(item)
+
     report_seal_status: Dict[str, Any] = {
         "status": status,
         "message": message,
@@ -109,13 +109,13 @@ def report_seal_fetch_node(
     }
 
     if status == "ok":
-        logger.info(f"LIMS 报告印章获取成功: {field_count} 个字段, 耗时 {elapsed_ms}ms")
+        logger.info(f"LIMS 报告印章获取成功: {len(lims_seal_data)} 条印章文本, 耗时 {elapsed_ms}ms")
     elif status == "empty":
         logger.warning(f"LIMS 报告印章无数据: {message}")
     else:
         logger.error(f"LIMS 报告印章获取失败: {message}")
 
     return ReportSealFetchOutput(
-        reportSealData=report_seal_data,
+        limsSealData=lims_seal_data,
         reportSealStatus=report_seal_status,
     )
