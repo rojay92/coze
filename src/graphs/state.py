@@ -504,6 +504,7 @@ class QualificationAuditInput(BaseModel):
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
     coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测依据/检测日期兜底取值）")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
 
 

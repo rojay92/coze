@@ -206,6 +206,7 @@ def structured_extract_node(
     structured_data["testUsers"] = _normalize_users(result.get("testUsers"))
     structured_data["equipment"] = _normalize_equipment(result)
     structured_data["detectionStandards"] = detection_standards
+    structured_data["remarks"] = _safe_str(result.get("remarks")).strip()
 
     # 4) 编号（优先统一变量，模型输出兜底）
     structured_data["reportNo"] = _pick_number(state.reportNo, result.get("reportNo"))

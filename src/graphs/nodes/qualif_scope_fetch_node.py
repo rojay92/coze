@@ -453,6 +453,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             raw_results[domain] = (rows, elapsed_ms)
 
     all_rows: List[Dict[str, Any]] = []
+    domain_rows_map: Dict[str, List[Dict[str, Any]]] = {}
     per_domain: List[Dict[str, Any]] = []
     seen: set = set()
     raw_total: int = 0
@@ -479,6 +480,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             normalized.append(row)
 
         all_rows.extend(normalized)
+        domain_rows_map[domain] = normalized
         domain_status: str = "ok" if normalized else "empty"
         domain_message: str = (f"领域「{domain}」已获取资质记录 {len(normalized)} 条" if normalized
                                else f"领域「{domain}」未取到资质记录，已跳过该领域比对")
@@ -516,7 +518,8 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
         domain=domains,
         qualifScopeData={
             "domains": domains,
-            "domainSource": domain_source,
+            "domainSource": domain_rows_map,
+            "sealSource": domain_source,
             "items": per_domain,
             "rows": all_rows,
             "count": len(all_rows),
