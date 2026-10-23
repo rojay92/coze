@@ -8,6 +8,7 @@ class GlobalState(BaseModel):
     """工作流全局过程状态（LangGraph 自动合并各节点输出）"""
     # ---- 输入原始数据 ----
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
+    domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（公路工程/水运工程/建设工程/水利工程/CNAS实验室/CMA资质认定等），由资质范围获取节点产出，供资质范围审核使用")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
@@ -485,20 +486,21 @@ class CodingAuditOutput(BaseModel):
 
 class QualifScopeFetchInput(BaseModel):
     """资质范围获取节点输入"""
-    lyName: str = Field(default="", description="领域名称（按领域拉取机构已拥有的资质范围）")
-    reportData: dict = Field(default={}, description="报告结构化数据（领域名称缺失时兜底取值）")
-    coverData: dict = Field(default={}, description="报告封面抽取结果（领域名称兜底取值，优先于 reportData）")
+    lyName: str = Field(default="", description="领域名称（通用章「检验检测报告专用章/检测报告专用章」时用于 dzm_lyName_mapping 查询映射后的领域）")
+    limsSealData: List[str] = Field(default=[], description="报告印章文本列表（由报告印章获取节点产出，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
 
 
 class QualifScopeFetchOutput(BaseModel):
     """资质范围获取节点输出"""
-    qualifScopeData: dict = Field(..., description="机构资质范围数据：{domain, rows, count}，rows 为归一化后的资质记录")
-    qualifScopeStatus: dict = Field(..., description="取数状态：{status: ok|empty|error, message, count}")
+    domain: List[str] = Field(..., description="由报告印章映射出的领域列表（写入全局），供资质范围审核使用")
+    qualifScopeData: dict = Field(..., description="机构资质范围数据：{domains, domainSource, items, rows, count, rawCount}，rows 为归一化后的资质记录")
+    qualifScopeStatus: dict = Field(..., description="取数状态：{status: ok|partial|empty|error, message, count, domains, perDomain, lyNameMapping, degraded, elapsedMs}")
 
 
 class QualificationAuditInput(BaseModel):
     """资质范围审核节点输入"""
     lyName: str = Field(default="", description="领域名称")
+    domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（来自资质范围获取节点）")
     reportText: str = Field(default="", description="报告全文文本（用于识别正文 CMA/CNAS 资质标识）")
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围获取节点）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")

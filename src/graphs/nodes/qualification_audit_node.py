@@ -33,7 +33,14 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     scope_status: Dict[str, Any] = state.qualifScopeStatus if isinstance(state.qualifScopeStatus, dict) else {}
 
     rows: List[Dict[str, Any]] = [r for r in (scope_data.get("rows") or []) if isinstance(r, dict)]
-    domain: str = (state.lyName or "").strip() or str(scope_data.get("domain") or "").strip()
+    domains: List[str] = [str(item).strip() for item in (state.domain or []) if str(item).strip()]
+    if not domains:
+        scope_domains: Any = scope_data.get("domains")
+        if isinstance(scope_domains, list):
+            domains = [str(item).strip() for item in scope_domains if str(item).strip()]
+    if not domains:
+        legacy_domain: str = (state.lyName or "").strip() or str(scope_data.get("domain") or "").strip()
+        domains = [legacy_domain] if legacy_domain else []
 
     # 空数据守卫：未取到资质范围时不做超范围判定，降级为跳过，避免误报"不通过"
     if not rows:
@@ -42,7 +49,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
         return QualificationAuditOutput(qualificationResult=build_result(
             True, [], ["资质范围数据缺失，本次未做超范围判定，建议人工复核"], checks=[],
             skipped=True, status="skipped", reason=reason,
-            criteria={"领域名称": domain, "资质记录数": 0}))
+            criteria={"领域名称": _domain_label(domains), "资质记录数": 0}))
 
     declared_grades: List[str] = _detect_declared_grades(state.reportText)
     items: List[str] = _collect_items(report_data, entrust_data, state.coverData)
@@ -53,10 +60,10 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
         return QualificationAuditOutput(qualificationResult=build_result(
             True, [], ["未能从报告/委托单中解析出检测项目与检测参数，建议补充后重新审核"], checks=[],
             status="unknown", skipped=False,
-            criteria={"领域名称": domain, "资质记录数": len(rows),
+            criteria={"领域名称": _domain_label(domains), "资质记录数": len(rows),
                       "报告声明级别": declared_grades or ["未声明"]}))
 
-    candidates: List[Dict[str, Any]] = _filter_by_domain(rows, domain)
+    candidates: List[Dict[str, Any]] = _filter_by_domain(rows, domains)
 
     issues: List[str] = []
     suggestions: List[str] = []
@@ -64,9 +71,10 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
 
     for item in items:
         item_rows: List[Dict[str, Any]] = _match_item(candidates, item)
+        item_domain: str = _first_row_domain(item_rows, domains)
         if not item_rows:
             checks.append({
-                "领域名称": domain, "检测项目": item, "检测参数": "",
+                "领域名称": _domain_label(domains), "检测项目": item, "检测参数": "",
                 "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
                 "资质标准": "", "匹配方式": "none", "结果": "超出资质范围",
                 "原因": f"检测项目「{item}」未在机构资质范围(qualif_param)中检索到",
@@ -76,7 +84,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
             continue
 
         check: Dict[str, Any] = {
-            "领域名称": domain, "检测项目": item, "检测参数": "",
+            "领域名称": item_domain, "检测项目": item, "检测参数": "",
             "资质级别": "/".join(declared_grades) or "未声明",
             "报告标准": _join_std(standards),
             "资质标准": _join_std_from_rows(item_rows),
@@ -148,14 +156,14 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     if not items and params:
         for param in params:
             if not _match_any(candidates, "检测参数", param):
-                checks.append({"领域名称": domain, "检测项目": "", "检测参数": param,
+                checks.append({"领域名称": _domain_label(domains), "检测项目": "", "检测参数": param,
                                "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
                                "资质标准": "", "匹配方式": "none", "结果": "检测参数超范围",
                                "原因": f"检测参数「{param}」未在机构资质范围(qualif_param)中检索到"})
                 issues.append(f"检测参数「{param}」超出机构认定资质范围")
                 suggestions.append(f"确认参数「{param}」是否具备资质")
             else:
-                checks.append({"领域名称": domain, "检测项目": "", "检测参数": param,
+                checks.append({"领域名称": _domain_label(domains), "检测项目": "", "检测参数": param,
                                "资质级别": "/".join(declared_grades) or "未声明", "报告标准": _join_std(standards),
                                "资质标准": "", "匹配方式": "contains", "结果": "通过", "原因": "检测参数在资质范围内"})
 
@@ -163,7 +171,7 @@ def qualification_audit_node(state: QualificationAuditInput, config: RunnableCon
     return QualificationAuditOutput(qualificationResult=build_result(
         passed, issues, suggestions, checks=checks, status="passed" if passed else "failed",
         skipped=False,
-        criteria={"领域名称": domain, "资质记录数": len(rows),
+        criteria={"领域名称": _domain_label(domains), "资质记录数": len(rows),
                   "报告声明级别": declared_grades or ["未声明"],
                   "检测项目数": len(items), "检测参数数": len(params),
                   "检测依据数": len(standards)}))
@@ -276,14 +284,32 @@ def _contains(a: Any, b: Any) -> bool:
     return na == nb or na in nb or nb in na
 
 
-def _filter_by_domain(rows: List[Dict[str, Any]], domain: str) -> List[Dict[str, Any]]:
-    """按领域名称过滤资质记录；领域字段缺失或过滤后为空时回退为全部记录"""
-    if not domain:
+def _domain_label(domains: List[str]) -> str:
+    """领域列表转展示文本"""
+    return "、".join([str(d).strip() for d in (domains or []) if str(d).strip()])
+
+
+def _first_row_domain(rows: List[Dict[str, Any]], domains: List[str]) -> str:
+    """取匹配记录中的领域名称；记录未带领域时回退到查询领域"""
+    for row in rows or []:
+        value: str = str(row.get("领域名称") or "").strip()
+        if value:
+            return value
+    return str(domains[0]).strip() if domains else ""
+
+
+def _filter_by_domain(rows: List[Dict[str, Any]], domains: List[str]) -> List[Dict[str, Any]]:
+    """按领域列表过滤资质记录（任一领域命中）；领域字段缺失或过滤后为空时回退为全部记录"""
+    targets: List[str] = [str(d).strip() for d in (domains or []) if str(d).strip()]
+    if not targets:
         return rows
     with_domain: List[Dict[str, Any]] = [r for r in rows if str(r.get("领域名称") or "").strip()]
     if not with_domain:
         return rows
-    matched: List[Dict[str, Any]] = [r for r in with_domain if _contains(r.get("领域名称"), domain)]
+    matched: List[Dict[str, Any]] = [
+        r for r in with_domain
+        if any(_contains(r.get("领域名称"), target) for target in targets)
+    ]
     return matched if matched else rows
 
 
