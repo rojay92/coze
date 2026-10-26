@@ -1,4 +1,4 @@
-"""审核节点：资质范围审核（按领域逐参数核对资质范围 / 等级 / 检测依据 / 有效期）"""
+"""审核节点：资质范围审核（按报告印章组合 + 参数级判定 + 资质有效期）"""
 import re
 import logging
 from datetime import date
@@ -24,10 +24,16 @@ _UNAPPLIED_PREFIXES: Tuple[str, ...] = ("未获取", "未在")
 _TEST_DATE_KEYS: Tuple[str, ...] = ("testDate", "检测日期", "试验日期", "test_date")
 _ISSUE_DATE_KEYS: Tuple[str, ...] = ("issueDate", "签发日期", "报告日期", "reportDate", "批准日期", "发放日期")
 
-_REMARK_PATTERN = re.compile(r"资质外|不在资质范围|超出(?:认定)?资质范围|非资质范围|未在资质范围|不具备资质|无资质")
 _DATE_PATTERN = re.compile(r"(?:19|20)\d{2}\D{0,3}\d{1,2}\D{0,3}\d{1,2}")
+_STD_CODE_PATTERN = re.compile(r"[A-Z]{2,6}(?:/[A-Z])?\s*\d+(?:[.\-]\d+)*(?:\s*[-—]\s*\d{2,4})?")
 _SPLIT_PATTERN = re.compile(r"[、,，;；|\n\r\t]+")
 _PARAM_SPLIT_PATTERN = re.compile(r"[、,，;；/|\n\r\t]+")
+_STD_KEYS: Tuple[str, ...] = (
+    "testBasis", "test_basis", "检测依据", "检测标准", "依据标准",
+    "standard", "standards", "std_no", "std_name",
+)
+_PARAM_KEYS: Tuple[str, ...] = ("paramName", "param_name", "testParams", "params", "checkItems", "检测参数", "检测项目")
+_TEST_ITEM_KEYS: Tuple[str, ...] = ("archivesName", "testItems", "test_items", "detectionItems", "items", "检测参数", "检测项目", "parameters")
 _STD_PATTERN = re.compile(r"[A-Z]{2,6}(?:/T)?\s*\d+(?:[-—.]\d+)*(?::\d{4})?", re.IGNORECASE)
 _MISSING_PARAM_FLAG = "未在资质范围中检索到"
 
@@ -39,8 +45,8 @@ def qualification_audit_node(
 ) -> QualificationAuditOutput:
     """
     title: 资质范围审核
-    desc: 按印章映射出的领域逐参数核对：参数是否在资质范围、资质等级是否为未申请（未获取/未在）、检测依据是否一致（CMA/CNAS）、资质有效期（检测日期≥开始日期、签发日期≤结束日期）；公路/水运支持「报告备注声明资质外+CMA有该参数」豁免；建设/水利对范围内参数提醒复核领域专用章
-    integrations: 资源库工作流 dzm_qualification_search、dzm_lyName_mapping
+    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定：参数是否在领域资质范围、是否未申请、CMA/CNAS 是否覆盖、检测标准是否一致、资质有效期是否满足；多参数按最严聚合（超资质 > 待确认 > 符合/未超资质）
+    integrations: 无（读取 qualifScopeData，数据由 dzm_qualification_search / dzm_lyName_mapping 提供）
     """
     _ = config
     _ = runtime
@@ -54,493 +60,757 @@ def qualification_audit_node(
 
     domain_rows: Dict[str, List[Dict[str, Any]]] = _domain_rows(scope_data)
     domains: List[str] = _resolve_domains(scope_data, domain_rows, state.lyName)
+    seal_ctx: Dict[str, Any] = _seal_context(scope_data, domains)
+    combo: str = str(seal_ctx.get("comboRule") or "M27")
+
+    # M27：无任何有效印章，决策表定义为“规则未定义”
+    if combo == "M27":
+        check: Dict[str, Any] = {
+            "领域名称": "、".join(domains) or "无",
+            "检测参数": "全部",
+            "印章组合": str(seal_ctx.get("comboLabel") or "无章"),
+            "参数关系": "无法判定",
+            "领域资质申请状态": "无法判定",
+            "CMA覆盖": "无法判定",
+            "标准一致性": "无法判定",
+            "有效期判定": "无法判定",
+            "判定": "待确认",
+            "决策编号": "M27",
+            "原因": "未识别到任何有效印章，按决策表 M27 需人工确认印章或参数异常",
+        }
+        return _build_output(
+            passed=False, status="待确认", decision_status="规则未定义", combo=combo,
+            seal_ctx=seal_ctx, domains=domains, params=[], checks=[check], issues=[],
+            suggestions=["确认报告是否漏盖印章或印章名称未被识别，人工复核资质范围"],
+            reminders=[],
+        )
 
     if not domain_rows:
         reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
         logger.warning(f"资质范围审核跳过：{reason}")
-        return QualificationAuditOutput(qualificationAudit=build_result(
-            True, [], ["资质范围数据缺失，本次未做超资质判定，建议人工复核"],
-            checks=[], reminders=[], status="跳过", skipped=True,
-            criteria={"涉及领域": domains, "资质记录数": 0},
-            overall_summary="未获取到资质范围数据，已跳过超资质判定"))
+        return _build_output(
+            passed=False, status="跳过", decision_status="跳过", combo=combo,
+            seal_ctx=seal_ctx, domains=domains, params=[], checks=[], issues=[],
+            suggestions=["资质范围数据缺失，本次未做超资质判定，建议人工复核"],
+            reminders=[],
+        )
 
-    params: List[str] = _collect_params(report_data, entrust_data, origin_data)
+    params: List[str] = _collect_params(report_data, origin_data, entrust_data)
     if not params:
-        return QualificationAuditOutput(qualificationAudit=build_result(
-            True, [], ["报告与原始记录均未抽取到检测参数，建议人工复核资质范围"],
-            checks=[], reminders=[], status="待确认", skipped=False,
-            criteria={"涉及领域": domains},
-            overall_summary="未识别到检测参数，无法开展资质范围审核"))
+        return _build_output(
+            passed=False, status="待确认", decision_status="待确认", combo=combo,
+            seal_ctx=seal_ctx, domains=domains, params=[], checks=[], issues=[],
+            suggestions=["报告与原始记录均未抽取到检测参数，建议人工复核资质范围"],
+            reminders=[],
+        )
 
     standards: List[Dict[str, str]] = _collect_standards(report_data, origin_data)
-    test_date: Optional[date] = _pick_date([report_data, origin_data], _TEST_DATE_KEYS)
-    issue_date: Optional[date] = _pick_date([report_data, cover_data], _ISSUE_DATE_KEYS)
-    remarks: str = _collect_text(report_data, ("remarks", "备注", "remark", "note"))
+    test_date: Optional[date] = _pick_date(report_data, origin_data, _TEST_DATE_KEYS)
+    issue_date: Optional[date] = _pick_date(report_data, cover_data, _ISSUE_DATE_KEYS)
+    ref_rows, ref_status = _reference_rows(scope_data, domain_rows)
 
     checks: List[Dict[str, Any]] = []
     issues: List[str] = []
     suggestions: List[str] = []
     reminders: List[str] = []
 
-    cma_rows: List[Dict[str, Any]] = []
-    for domain_name in domains:
-        if _group_of(domain_name) in (_GROUP_CMA, _GROUP_CNAS):
-            cma_rows.extend(_rows_of(domain_rows, domain_name))
-
-    for domain_name in domains:
-        rows: List[Dict[str, Any]] = _rows_of(domain_rows, domain_name)
-        group: str = _group_of(domain_name)
-        if not rows:
+    for domain_name in _business_domains(domains):
+        d_rows: List[Dict[str, Any]] = _rows_of(domain_rows, domain_name)
+        if not d_rows:
             issues.append(f"{domain_name}：未检索到该领域的资质记录")
             suggestions.append(f"确认{domain_name}资质数据是否完整")
             continue
-        if group in (_GROUP_CMA, _GROUP_CNAS):
-            _audit_strict(domain_name, rows, params, standards, test_date, issue_date, True,
-                          checks, issues, suggestions)
-        elif group in (_GROUP_HIGHWAY, _GROUP_WATERWAY):
-            _audit_road(domain_name, rows, params, cma_rows, remarks, test_date, issue_date,
-                        checks, issues, suggestions)
-        elif group in (_GROUP_CONSTRUCTION, _GROUP_HYDRAULIC):
-            _audit_build(domain_name, rows, params, test_date, issue_date,
-                         checks, issues, suggestions, reminders)
-        else:
-            _audit_strict(domain_name, rows, params, standards, test_date, issue_date, False,
-                          checks, issues, suggestions)
+        _audit_domain(
+            combo, domain_name, d_rows, ref_rows, ref_status,
+            params, standards, test_date, issue_date,
+            checks, issues, suggestions, reminders,
+        )
 
     issues = list(dict.fromkeys([item for item in issues if item]))
     suggestions = list(dict.fromkeys([item for item in suggestions if item]))
     reminders = list(dict.fromkeys([item for item in reminders if item]))
 
-    passed: bool = len(issues) == 0
-    pending: bool = any(bool(check.get("无法判定")) for check in checks)
-    status: str = "不通过" if not passed else ("待确认" if pending else "通过")
-    overall: str = _overall_summary(params, domains, checks, issues, pending)
+    status, decision_status, passed = _aggregate(checks, combo)
+    logger.info(f"资质范围审核完成: combo={combo} params={len(params)} status={decision_status} issues={len(issues)}")
 
-    return QualificationAuditOutput(qualificationAudit=build_result(
-        passed, issues, suggestions, checks=checks, reminders=reminders,
-        status=status, skipped=False,
-        criteria={
-            "检测参数": params,
-            "检测依据": [item.get("raw", "") for item in standards if item.get("raw")],
-            "检测日期": _fmt_date(test_date),
-            "签发日期": _fmt_date(issue_date),
-            "涉及领域": domains,
-            "备注": remarks,
-            "资质记录数": sum(len(value) for value in domain_rows.values()),
-        },
-        overall_summary=overall))
+    return _build_output(
+        passed=passed, status=status, decision_status=decision_status, combo=combo,
+        seal_ctx=seal_ctx, domains=domains, params=params, checks=checks,
+        issues=issues, suggestions=suggestions, reminders=reminders,
+    )
+
+def _seal_context(scope_data: Dict[str, Any], domains: List[str]) -> Dict[str, Any]:
+    """读取印章组合；缺失时从领域与 sealSource 兜底推导"""
+    raw: Any = scope_data.get("sealInfo")
+    if isinstance(raw, dict) and raw.get("comboRule"):
+        return dict(raw)
+
+    has_cma: bool = any(_group_of(item) == _GROUP_CMA for item in domains)
+    has_cnas: bool = any(_group_of(item) == _GROUP_CNAS for item in domains)
+    has_domain: bool = any(_group_of(item) in (_GROUP_HIGHWAY, _GROUP_WATERWAY) for item in domains)
+
+    seal_source: Dict[str, Any] = scope_data.get("sealSource") if isinstance(scope_data.get("sealSource"), dict) else {}
+    fallback: bool = any(
+        "fallback:lyName" in [str(value) for value in values]
+        for values in seal_source.values() if isinstance(values, list)
+    )
+    has_report: bool = any(
+        _group_of(item) in (_GROUP_CONSTRUCTION, _GROUP_HYDRAULIC) for item in domains
+    ) and not fallback
+
+    if has_domain and (has_cma or has_cnas):
+        combo = "R3b"
+    elif has_domain:
+        combo = "R3a"
+    elif has_cma or has_cnas:
+        combo = "R1"
+    elif has_report:
+        combo = "R2"
+    else:
+        combo = "M27"
+
+    parts: List[str] = []
+    if has_domain:
+        parts.append("领域专用章")
+    if has_cma:
+        parts.append("CMA")
+    if has_cnas:
+        parts.append("CNAS")
+    if has_report:
+        parts.append("检测报告章")
+
+    return {
+        "hasCma": has_cma,
+        "hasCnas": has_cnas,
+        "hasReportSeal": has_report,
+        "hasDomainSeal": has_domain,
+        "comboRule": combo,
+        "comboLabel": "+".join(parts) if parts else "无章",
+    }
+
+
+def _effective_combo(global_combo: str, domain: str) -> str:
+    """建设/水利没有领域专用章：无 CMA/CNAS 时固定 R2，有 CMA/CNAS 时固定 R1"""
+    group: str = _group_of(domain)
+    if group in (_GROUP_CONSTRUCTION, _GROUP_HYDRAULIC):
+        return "R1" if global_combo in ("R1", "R3b") else "R2"
+    return global_combo
+
+
+def _business_domains(domains: List[str]) -> List[str]:
+    """业务领域：优先非 CMA/CNAS 领域；只有 CMA/CNAS 章时以 CMA/CNAS 作为审核领域"""
+    business: List[str] = [item for item in domains if _group_of(item) not in (_GROUP_CMA, _GROUP_CNAS)]
+    return business or list(domains)
+
+
+def _reference_rows(scope_data: Dict[str, Any], domain_rows: Dict[str, List[Dict[str, Any]]]) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, str]]:
+    """获取 CMA/CNAS 参考资质记录与状态"""
+    ref_rows: Dict[str, List[Dict[str, Any]]] = {"cma": [], "cnas": []}
+    ref_status: Dict[str, str] = {}
+
+    raw_rows: Dict[str, Any] = scope_data.get("referenceSource") if isinstance(scope_data.get("referenceSource"), dict) else {}
+    raw_status: Dict[str, Any] = scope_data.get("referenceStatus") if isinstance(scope_data.get("referenceStatus"), dict) else {}
+
+    for domain, key in (("CMA资质认定", "cma"), ("CNAS实验室", "cnas")):
+        rows: List[Dict[str, Any]] = []
+        value: Any = raw_rows.get(domain)
+        if isinstance(value, list):
+            rows = [dict(item) for item in value if isinstance(item, dict)]
+        if not rows:
+            rows = _rows_of(domain_rows, domain)
+        ref_rows[key] = rows
+        status: str = first_str(raw_status.get(domain))
+        ref_status[key] = status or ("ok" if rows else "empty")
+
+    return ref_rows, ref_status
+
+
+def _param_relation(rows: List[Dict[str, Any]], param: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """参数与领域资质关系：IN / UNAPPLIED / OUT"""
+    matched: List[Dict[str, Any]] = _match_param_rows(rows, param)
+    if not matched:
+        return "OUT", []
+    applied: List[Dict[str, Any]] = [row for row in matched if not _is_unapplied(row)]
+    if not applied:
+        return "UNAPPLIED", matched
+    return "IN", applied
+
+
+def _coverage(param: str, ref_rows: Dict[str, List[Dict[str, Any]]],
+              ref_status: Dict[str, str]) -> Tuple[str, List[Dict[str, Any]]]:
+    """CMA/CNAS 覆盖：COVERED / NOT_COVERED / NO_DATA"""
+    unknown: bool = False
+    for key in ("cma", "cnas"):
+        rows: List[Dict[str, Any]] = ref_rows.get(key, [])
+        status: str = ref_status.get(key, "ok" if rows else "empty")
+        matched: List[Dict[str, Any]] = _match_param_rows(rows, param)
+        applied: List[Dict[str, Any]] = [row for row in matched if not _is_unapplied(row)]
+        if applied:
+            return "COVERED", applied
+        if status == "error":
+            unknown = True
+    if unknown:
+        return "NO_DATA", []
+    return "NOT_COVERED", []
+
+
+def _std_status(rows: List[Dict[str, Any]], standards: List[Dict[str, str]], need_std: bool) -> str:
+    """检测标准一致性：一致 / 不一致 / 不适用 / 无法判定"""
+    if not need_std:
+        return "不适用"
+    if not standards:
+        return "无法判定"
+    has_std_info: bool = any(
+        norm(row.get("std_no")) or norm(row.get("std_name"))
+        or norm(row.get("标准编号")) or norm(row.get("标准名称"))
+        for row in rows
+    )
+    if not has_std_info:
+        return "无法判定"
+    for row in rows:
+        if _row_matches_standard(row, standards):
+            return "一致"
+    return "不一致"
+
+
+def _date_status(rows: List[Dict[str, Any]], test_date: Optional[date], issue_date: Optional[date]) -> str:
+    """资质有效期：有效 / 过期 / 无法判定（日期缺失按超资质口径处理）"""
+    if not rows:
+        return "无法判定"
+    statuses: List[str] = []
+    for row in rows:
+        start: Optional[date] = _parse_date(row.get("s_date")) or _parse_date(row.get("开始日期"))
+        end: Optional[date] = _parse_date(row.get("e_date")) or _parse_date(row.get("结束日期"))
+        if start and (not test_date or test_date < start):
+            statuses.append("过期")
+        elif end and (not issue_date or issue_date > end):
+            statuses.append("过期")
+        else:
+            statuses.append("有效")
+    if "有效" in statuses:
+        return "有效"
+    return "过期"
+
+def _audit_domain(combo: str, domain: str, rows: List[Dict[str, Any]],
+                  ref_rows: Dict[str, List[Dict[str, Any]]], ref_status: Dict[str, str],
+                  params: List[str], standards: List[Dict[str, str]],
+                  test_date: Optional[date], issue_date: Optional[date],
+                  checks: List[Dict[str, Any]], issues: List[str],
+                  suggestions: List[str], reminders: List[str]) -> None:
+    """单领域参数级判定"""
+    effective_combo: str = _effective_combo(combo, domain)
+    combo_label: str = _combo_label_of(effective_combo)
+    domain_need_std: bool = effective_combo in ("R1", "R3b")
+    relations: Dict[str, str] = {}
+    applied_rows: Dict[str, List[Dict[str, Any]]] = {}
+    for param in params:
+        relation, applied = _param_relation(rows, param)
+        relations[param] = relation
+        applied_rows[param] = applied
+    has_any_in_scope: bool = any(value == "IN" for value in relations.values())
+
+    for param in params:
+        relation: str = relations[param]
+        applied: List[Dict[str, Any]] = applied_rows[param]
+        coverage: str = "不适用"
+        cov_rows: List[Dict[str, Any]] = []
+        if relation == "OUT":
+            coverage, cov_rows = _coverage(param, ref_rows, ref_status)
+
+        std: str = _std_status(applied, standards, domain_need_std) if relation == "IN" else "不适用"
+        cov_std: str = _std_status(cov_rows, standards, domain_need_std) if relation == "OUT" and cov_rows else "不适用"
+        date_status: str = _date_status(applied, test_date, issue_date) if relation == "IN" else "不适用"
+        cov_date: str = _date_status(cov_rows, test_date, issue_date) if cov_rows else "不适用"
+
+        decision: Dict[str, Any] = _decide(
+            effective_combo, relation, coverage, std, cov_std, date_status, cov_date, has_any_in_scope
+        )
+        row: Dict[str, Any] = applied[0] if applied else (cov_rows[0] if cov_rows else {})
+        checks.append(_make_check(domain, param, relation, coverage, std, date_status,
+                                  decision, row, combo_label))
+
+        if decision.get("status") == "超资质":
+            issues.append(f"{domain}：参数「{param}」{decision.get('reason', '')}")
+        suggestion: str = first_str(decision.get("suggestion"))
+        if suggestion:
+            suggestions.append(suggestion)
+        reminder: str = first_str(decision.get("reminder"))
+        if reminder:
+            reminders.append(reminder)
+
+
+def _decide(combo: str, relation: str, coverage: str, std: str, cov_std: str,
+            date_status: str, cov_date: str, has_any_in_scope: bool) -> Dict[str, Any]:
+    """按印章组合与参数维度给出判定"""
+    if combo == "R1":
+        return _decide_r1(relation, std, date_status)
+    if combo == "R2":
+        return _decide_r2(relation, coverage, date_status, cov_date)
+    if combo == "R3a":
+        return _decide_r3a(relation, coverage, date_status, cov_date)
+    if combo == "R3b":
+        return _decide_r3b(relation, coverage, std, cov_std, date_status, cov_date, has_any_in_scope)
+    return {"status": "待确认", "code": "M27", "reason": "未识别的印章组合"}
+
+
+def _decide_r1(relation: str, std: str, date_status: str) -> Dict[str, Any]:
+    """R1：含 CMA/CNAS，不含领域专用章"""
+    if relation == "OUT":
+        return {"status": "超资质", "code": "M04/M06",
+                "reason": "参数不在领域资质范围内，按最严参数判定超资质"}
+    if relation == "UNAPPLIED":
+        return {"status": "超资质", "code": "M03", "reason": "参数在领域资质内但未申请"}
+    if std == "不一致":
+        return {"status": "超资质", "code": "M02",
+                "reason": "资质登记标准与报告检测依据不一致，按最严参数判定超资质"}
+    if std == "无法判定":
+        return {"status": "待确认", "code": "规则缺口",
+                "reason": "缺少检测依据或资质标准信息，无法判断标准一致性"}
+    if date_status == "过期":
+        return {"status": "超资质", "code": "日期补充",
+                "reason": "资质有效期不满足（检测日期早于开始日期或签发日期晚于结束日期）"}
+    if date_status == "无法判定":
+        return {"status": "待确认", "code": "日期补充", "reason": "资质有效期无法判定"}
+    return {"status": "符合", "code": "M01", "reason": "参数在资质范围内且标准一致、有效期符合"}
+
+
+def _decide_r2(relation: str, coverage: str, date_status: str, cov_date: str) -> Dict[str, Any]:
+    """R2：仅检测报告章（建设/水利）"""
+    if relation == "UNAPPLIED":
+        return {"status": "超资质", "code": "M08/M11",
+                "reason": "参数在领域资质内但未申请，即使 CMA/CNAS 有也不能开展"}
+    if relation == "IN":
+        if date_status == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "资质有效期不满足（检测日期早于开始日期或签发日期晚于结束日期）"}
+        if date_status == "有效":
+            return {"status": "未超资质", "code": "M07",
+                    "reason": "参数在领域资质范围内且有效期符合",
+                    "reminder": "参数在领域资质范围内，请复核是否需加盖领域专用章"}
+        return {"status": "待确认", "code": "日期补充", "reason": "资质有效期无法判定"}
+    if coverage == "COVERED":
+        if cov_date == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "范围外参数由 CMA/CNAS 覆盖，但覆盖资质有效期不满足"}
+        return {"status": "待确认", "code": "M09/M12",
+                "reason": "范围外参数由 CMA/CNAS 覆盖，但未在领域资质范围内",
+                "reminder": "参数未在领域资质范围内，但 CMA/CNAS 资质有覆盖，请人工确认"}
+    if coverage == "NO_DATA":
+        return {"status": "待确认", "code": "M09/M12",
+                "reason": "CMA/CNAS 资质数据缺失，无法判断范围外参数是否被覆盖"}
+    return {"status": "超资质", "code": "M10/M13",
+            "reason": "范围外参数未在 CMA/CNAS 资质内，按最严参数判定超资质"}
+
+
+def _decide_r3a(relation: str, coverage: str, date_status: str, cov_date: str) -> Dict[str, Any]:
+    """R3a：领域专用章，不含 CMA/CNAS"""
+    if relation == "UNAPPLIED":
+        return {"status": "超资质", "code": "业务补充",
+                "reason": "参数在领域资质内但未申请，即使 CMA/CNAS 有也不能开展"}
+    if relation == "IN":
+        if date_status == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "资质有效期不满足（检测日期早于开始日期或签发日期晚于结束日期）"}
+        if date_status == "有效":
+            return {"status": "未超资质", "code": "M14",
+                    "reason": "参数在领域资质范围内且有效期符合"}
+        return {"status": "待确认", "code": "日期补充", "reason": "资质有效期无法判定"}
+    if coverage == "COVERED":
+        if cov_date == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "范围外参数由 CMA/CNAS 覆盖，但覆盖资质有效期不满足"}
+        return {"status": "待确认", "code": "M15",
+                "reason": "范围外参数由 CMA/CNAS 覆盖，但未在领域资质范围内",
+                "reminder": "参数未在领域资质范围内，但 CMA/CNAS 资质有覆盖，请人工确认"}
+    if coverage == "NO_DATA":
+        return {"status": "待确认", "code": "M15",
+                "reason": "CMA/CNAS 资质数据缺失，无法判断范围外参数是否被覆盖"}
+    return {"status": "超资质", "code": "M16/M17",
+            "reason": "范围外参数未在 CMA/CNAS 资质内，按最严参数判定超资质"}
+
+
+def _decide_r3b(relation: str, coverage: str, std: str, cov_std: str,
+                date_status: str, cov_date: str, has_any_in_scope: bool) -> Dict[str, Any]:
+    """R3b：领域专用章 + CMA/CNAS"""
+    if relation == "UNAPPLIED":
+        return {"status": "超资质", "code": "M20", "reason": "参数在领域资质内但未申请"}
+    if relation == "IN":
+        if std == "不一致":
+            return {"status": "超资质", "code": "M19/M22",
+                    "reason": "资质登记标准与报告检测依据不一致，按最严参数判定超资质"}
+        if std == "无法判定":
+            return {"status": "待确认", "code": "规则缺口",
+                    "reason": "缺少检测依据或资质标准信息，无法判断标准一致性"}
+        if date_status == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "资质有效期不满足（检测日期早于开始日期或签发日期晚于结束日期）"}
+        if date_status == "有效":
+            return {"status": "未超资质", "code": "M18",
+                    "reason": "参数在领域资质范围内、标准一致且有效期符合"}
+        return {"status": "待确认", "code": "日期补充", "reason": "资质有效期无法判定"}
+
+    # OUT
+    if not has_any_in_scope:
+        return {"status": "超资质", "code": "M24-M26",
+                "reason": "全部参数不在领域资质范围内，按最严参数判定超资质"}
+    if coverage == "COVERED":
+        if cov_std == "不一致":
+            return {"status": "超资质", "code": "M22",
+                    "reason": "范围外参数由 CMA/CNAS 覆盖，但覆盖资质标准与报告检测依据不一致"}
+        if cov_std == "无法判定":
+            return {"status": "待确认", "code": "规则缺口",
+                    "reason": "范围外参数由 CMA/CNAS 覆盖，但无法判断标准一致性"}
+        if cov_date == "过期":
+            return {"status": "超资质", "code": "日期补充",
+                    "reason": "范围外参数由 CMA/CNAS 覆盖，但覆盖资质有效期不满足"}
+        return {"status": "未超资质", "code": "M21",
+                "reason": "范围外参数由 CMA/CNAS 覆盖且标准一致",
+                "suggestion": "请在报告中备注该参数在领域资质范围外"}
+    if coverage == "NO_DATA":
+        return {"status": "待确认", "code": "M21",
+                "reason": "CMA/CNAS 资质数据缺失，无法判断范围外参数是否被覆盖"}
+    return {"status": "超资质", "code": "M23",
+            "reason": "范围外参数未在 CMA/CNAS 资质内，按最严参数判定超资质"}
+
+
+def _aggregate(checks: List[Dict[str, Any]], combo: str) -> Tuple[str, str, bool]:
+    """最严聚合：超资质 > 待确认 > 符合/未超资质"""
+    if not checks:
+        return "待确认", "待确认", False
+    statuses: List[str] = [first_str(item.get("判定")) for item in checks]
+    if "超资质" in statuses:
+        return "不通过", "超资质", False
+    if "待确认" in statuses or "规则未定义" in statuses:
+        return "待确认", "待确认", False
+    if combo == "R1":
+        return "通过", "符合", True
+    return "通过", "未超资质", True
+
+
+def _overall_summary(combo: str, seal_ctx: Dict[str, Any], params: List[str], domains: List[str],
+                     checks: List[Dict[str, Any]], issues: List[str]) -> str:
+    """整体结论文本"""
+    total: int = len(checks)
+    exceeded: int = len([item for item in checks if item.get("判定") == "超资质"])
+    pending: int = len([item for item in checks if item.get("判定") == "待确认"])
+    combo_label: str = str(seal_ctx.get("comboLabel") or _combo_label_of(combo))
+    domain_text: str = "、".join(domains) or "无"
+    return (f"印章组合 {combo}（{combo_label}），覆盖领域：{domain_text}；"
+            f"共 {len(params)} 个检测参数，判定 {total} 项，超资质 {exceeded} 项，"
+            f"待确认 {pending} 项，问题 {len(issues)} 项")
+
+
+def _combo_label_of(combo: str) -> str:
+    """组合规则展示名"""
+    return {
+        "R1": "CMA/CNAS",
+        "R2": "检测报告章",
+        "R3a": "领域专用章",
+        "R3b": "领域专用章+CMA/CNAS",
+        "M27": "无章",
+    }.get(combo, combo)
+
+
+def _make_check(domain: str, param: str, relation: str, coverage: str, std: str,
+                date_status: str, decision: Dict[str, Any], row: Dict[str, Any],
+                combo_label: str) -> Dict[str, Any]:
+    """组装参数级判定明细"""
+    relation_text: str = {
+        "IN": "在领域资质范围内",
+        "UNAPPLIED": "在领域资质内但未申请",
+        "OUT": "不在领域资质范围内",
+    }.get(relation, relation)
+    coverage_text: str = {
+        "COVERED": "CMA/CNAS覆盖",
+        "NOT_COVERED": "未覆盖",
+        "NO_DATA": "CMA/CNAS数据缺失",
+        "不适用": "不适用",
+    }.get(coverage, coverage)
+
+    return {
+        "领域名称": domain,
+        "检测参数": param,
+        "印章组合": combo_label,
+        "参数关系": relation_text,
+        "领域资质申请状态": "未申请" if relation == "UNAPPLIED" else "已申请",
+        "CMA覆盖": coverage_text,
+        "标准一致性": std,
+        "有效期判定": date_status,
+        "判定": first_str(decision.get("status")),
+        "决策编号": first_str(decision.get("code")),
+        "原因": first_str(decision.get("reason")),
+        "建议": first_str(decision.get("suggestion")),
+        "提醒": first_str(decision.get("reminder")),
+        "资质等级": first_str(row.get("qualif_level")),
+        "标准编号": first_str(row.get("std_no")),
+        "标准名称": first_str(row.get("std_name")),
+        "开始日期": first_str(row.get("s_date")),
+        "结束日期": first_str(row.get("e_date")),
+        "无法判定": "是" if (std == "无法判定" or date_status == "无法判定") else "否",
+    }
+
+
+def _build_output(passed: bool, status: str, decision_status: str, combo: str,
+                  seal_ctx: Dict[str, Any], domains: List[str], params: List[str],
+                  checks: List[Dict[str, Any]], issues: List[str], suggestions: List[str],
+                  reminders: List[str]) -> QualificationAuditOutput:
+    """生成最终输出（保留 summary_audit 兼容字段）"""
+    result: Dict[str, Any] = build_result(
+        passed=passed,
+        issues=issues,
+        suggestions=suggestions,
+        status=status,
+        summary=_overall_summary(combo, seal_ctx, params, domains, checks, issues),
+    )
+    result["decisionStatus"] = decision_status
+    result["comboRule"] = combo
+    result["comboLabel"] = str(seal_ctx.get("comboLabel") or _combo_label_of(combo))
+    result["sealFlags"] = {
+        "hasCma": bool(seal_ctx.get("hasCma")),
+        "hasCnas": bool(seal_ctx.get("hasCnas")),
+        "hasReportSeal": bool(seal_ctx.get("hasReportSeal")),
+        "hasDomainSeal": bool(seal_ctx.get("hasDomainSeal")),
+    }
+    result["decisionCodes"] = sorted({first_str(item.get("决策编号")) for item in checks if first_str(item.get("决策编号"))})
+    result["checks"] = checks
+    result["issues"] = issues
+    result["reminders"] = reminders
+    result["criteria"] = {
+        "comboRule": combo,
+        "comboLabel": str(seal_ctx.get("comboLabel") or _combo_label_of(combo)),
+        "sealFlags": result["sealFlags"],
+        "domains": domains,
+        "params": params,
+        "标准一致性适用": combo in ("R1", "R3b"),
+        "日期缺失口径": "超资质",
+        "CMA/CNAS覆盖规则": "R2/R3a 范围外参数由 CMA 或 CNAS 覆盖时判待确认；R3b 覆盖且标准一致时判未超资质",
+    }
+    return QualificationAuditOutput(qualificationAudit=result)
 
 
 def _domain_rows(scope_data: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
-    """从 qualifScopeData 解析「领域 → 资质记录」；兼容按行内领域名称分组"""
-    result: Dict[str, List[Dict[str, Any]]] = {}
+    """从 qualifScopeData.domainSource 读取领域记录"""
     raw: Any = scope_data.get("domainSource")
+    result: Dict[str, List[Dict[str, Any]]] = {}
     if isinstance(raw, dict):
         for key, value in raw.items():
-            name: str = str(key).strip()
-            if not name or not isinstance(value, list):
-                continue
-            domain_rows_list: List[Dict[str, Any]] = [dict(item) for item in value if isinstance(item, dict)]
-            if domain_rows_list:
-                result[name] = domain_rows_list
-    if result:
-        return result
-    flat_rows: Any = scope_data.get("rows")
-    if isinstance(flat_rows, list):
-        for item in flat_rows:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("领域名称") or "").strip()
+            name: str = first_str(key)
             if not name:
                 continue
-            result.setdefault(name, []).append(dict(item))
+            if isinstance(value, list):
+                result[name] = [dict(item) for item in value if isinstance(item, dict)]
     return result
 
 
-def _resolve_domains(scope_data: Dict[str, Any], domain_rows: Dict[str, List[Dict[str, Any]]], ly_name: str) -> List[str]:
-    """解析待审核领域列表：domainSource 键 → qualifScopeData.domains → lyName"""
-    domains: List[str] = [str(name).strip() for name in domain_rows.keys() if str(name).strip()]
-    if domains:
-        return domains
+def _resolve_domains(scope_data: Dict[str, Any], domain_rows: Dict[str, List[Dict[str, Any]]],
+                     ly_name: str) -> List[str]:
+    """确定审核领域：优先 qualifScopeData.domains，缺失时回退记录键"""
+    declared: List[str] = []
     raw: Any = scope_data.get("domains")
     if isinstance(raw, list):
-        domains = [str(item).strip() for item in raw if str(item).strip()]
-    if domains:
-        return domains
-    fallback: str = str(ly_name or "").strip()
-    return [fallback] if fallback else []
+        for item in raw:
+            name: str = first_str(item)
+            if name and name not in declared:
+                declared.append(name)
+    if declared:
+        return declared
+    resolved: List[str] = list(domain_rows.keys())
+    if not resolved and ly_name:
+        resolved = [ly_name]
+    return resolved
 
 
 def _rows_of(domain_rows: Dict[str, List[Dict[str, Any]]], domain: str) -> List[Dict[str, Any]]:
-    """按领域取资质记录，支持名称包含匹配"""
-    exact: Optional[List[Dict[str, Any]]] = domain_rows.get(domain)
-    if exact:
-        return exact
-    target: str = norm(domain)
+    """按领域读取记录（兼容名称前后缀）"""
+    direct: List[Dict[str, Any]] = domain_rows.get(domain, [])
+    if direct:
+        return direct
+    key: str = norm(domain)
     for name, rows in domain_rows.items():
         current: str = norm(name)
-        if not target or not current:
-            continue
-        if target in current or current in target:
+        if key and current and (key in current or current in key):
             return rows
     return []
 
 
 def _group_of(domain: str) -> str:
-    """领域归类"""
-    text: str = norm(domain)
-    if "cnas" in text:
+    """领域分组"""
+    name: str = norm(domain)
+    if "cnas" in name:
         return _GROUP_CNAS
-    if "cma" in text:
+    if "cma" in name:
         return _GROUP_CMA
-    if "公路" in text:
+    if "公路" in name:
         return _GROUP_HIGHWAY
-    if "水运" in text:
+    if "水运" in name:
         return _GROUP_WATERWAY
-    if "水利" in text:
+    if "水利" in name:
         return _GROUP_HYDRAULIC
-    if "建设" in text:
+    if "建设" in name:
         return _GROUP_CONSTRUCTION
     return _GROUP_OTHER
 
 
-def _split_text(value: Any, allow_slash: bool = False) -> List[str]:
-    """字符串/列表统一拆分为去重文本列表"""
-    pattern: re.Pattern[str] = _PARAM_SPLIT_PATTERN if allow_slash else _SPLIT_PATTERN
-    items: List[str] = []
-    for raw in safe_list(value):
-        text: str = str(raw).strip()
-        if not text:
-            continue
-        for part in pattern.split(text):
-            current: str = str(part).strip()
-            if current:
-                items.append(current)
-    return list(dict.fromkeys(items))
-
-
-def _collect_text(data: Dict[str, Any], keys: Tuple[str, ...]) -> str:
-    """按候选键取第一个非空文本"""
-    for key in keys:
-        value: str = first_str(data.get(key))
-        if value.strip():
-            return value.strip()
-    return ""
-
-
-def _collect_params(report_data: Dict[str, Any], entrust_data: Dict[str, Any], origin_data: Dict[str, Any]) -> List[str]:
-    """收集检测参数：报告 → 原始记录 → 委托单，兜底用检测项目"""
-    params: List[str] = []
-    for data, keys in (
-        (report_data, ("paramName", "testParams", "params", "checkItems")),
-        (origin_data, ("paramName", "testParams", "params", "checkItems")),
-        (entrust_data, ("testParams", "params", "checkItems", "paramName")),
-    ):
-        for key in keys:
-            params.extend(_split_text(data.get(key), allow_slash=True))
-    if params:
-        return list(dict.fromkeys(params))
-    for data, keys in (
-        (report_data, ("archivesName", "testItems", "detectionItems", "items")),
-        (origin_data, ("archivesName", "testItems", "detectionItems")),
-    ):
-        for key in keys:
-            params.extend(_split_text(data.get(key), allow_slash=True))
-    return list(dict.fromkeys(params))
-
-
-def _parse_standard(raw: Any) -> Dict[str, str]:
-    """拆分标准编号与名称"""
-    text: str = str(raw or "").strip()
-    if not text:
-        return {"raw": "", "no": "", "name": ""}
-    match: Optional[re.Match[str]] = _STD_PATTERN.search(text)
-    if match:
-        number: str = str(match.group(0)).strip()
-        name: str = text.replace(number, " ").strip(" ，,；;、")
-        return {"raw": text, "no": norm(number), "name": norm(name)}
-    return {"raw": text, "no": "", "name": norm(text)}
-
-
-def _collect_standards(report_data: Dict[str, Any], origin_data: Dict[str, Any]) -> List[Dict[str, str]]:
-    """检测依据：报告优先，缺失时取原始记录"""
-    for data in (report_data, origin_data):
-        raws: List[str] = _split_text(data.get("detectionStandards"))
-        if raws:
-            return [_parse_standard(raw) for raw in raws]
+def _split_params(value: Any) -> List[str]:
+    """参数文本拆分（支持 / 分隔）"""
+    if isinstance(value, list):
+        return [first_str(item) for item in value if first_str(item)]
+    if isinstance(value, str):
+        return [item.strip() for item in _PARAM_SPLIT_PATTERN.split(value) if item.strip()]
     return []
 
 
+def _split_text(value: Any) -> List[str]:
+    """字符串/列表统一转为文本片段"""
+    if isinstance(value, list):
+        return [first_str(item) for item in value if first_str(item)]
+    if isinstance(value, str):
+        return [item.strip() for item in _SPLIT_PATTERN.split(value) if item.strip()]
+    return []
+
+
+def _collect_text(source: Dict[str, Any], keys: Tuple[str, ...]) -> str:
+    """按多个字段收集文本"""
+    values: List[str] = []
+    for key in keys:
+        values.extend(_split_text(source.get(key)))
+    return " ".join(values)
+
+
+def _collect_params(report_data: Dict[str, Any], origin_data: Dict[str, Any],
+                    entrust_data: Dict[str, Any]) -> List[str]:
+    """收集检测参数：报告 → 原始记录 → 委托单，兜底用报告/原始记录检测项目"""
+    params: List[str] = []
+    seen: set = set()
+    for source in (report_data, origin_data, entrust_data):
+        for key in _PARAM_KEYS:
+            for item in _split_params(source.get(key)):
+                name = first_str(item)
+                if name and name not in seen:
+                    seen.add(name)
+                    params.append(name)
+    if params:
+        return params
+    for source in (report_data, origin_data):
+        for key in _TEST_ITEM_KEYS:
+            for item in _split_params(source.get(key)):
+                name = first_str(item)
+                if name and name not in seen:
+                    seen.add(name)
+                    params.append(name)
+    return params
+
+
+def _parse_standard(text: str) -> List[Dict[str, str]]:
+    """解析检测依据文本为标准条目"""
+    tokens: List[str] = [item.strip() for item in _SPLIT_PATTERN.split(text) if item.strip()]
+    entries: List[Dict[str, str]] = []
+    for token in tokens:
+        match = _STD_CODE_PATTERN.search(token)
+        if match:
+            entries.append({"编号": match.group(0).strip(), "名称": token})
+        else:
+            entries.append({"编号": "", "名称": token})
+    return entries
+
+
+def _collect_standards(report_data: Dict[str, Any], origin_data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """收集报告与原始记录的检测依据"""
+    entries: List[Dict[str, str]] = []
+    seen: set = set()
+    for source in (report_data, origin_data):
+        text: str = _collect_text(source, _STD_KEYS)
+        for entry in _parse_standard(text):
+            key: str = f"{entry.get('编号', '')}|{entry.get('名称', '')}"
+            if key not in seen:
+                seen.add(key)
+                entries.append(entry)
+    return entries
+
+
 def _parse_date(value: Any) -> Optional[date]:
-    """解析日期文本（支持 2023年07月15日 / 2023-07-15 / 2023/7/15 / 20230715）"""
-    text: str = str(value or "").strip()
-    if not text:
-        return None
-    match: Optional[re.Match[str]] = _DATE_PATTERN.search(text)
-    if not match:
-        return None
-    digits: List[str] = re.findall(r"\d{1,2}", match.group(0)[4:])
-    if len(digits) < 2:
-        return None
-    year: int = int(match.group(0)[:4])
-    try:
-        return date(year, int(digits[0]), int(digits[1]))
-    except ValueError:
-        return None
-
-
-def _pick_date(sources: List[Dict[str, Any]], keys: Tuple[str, ...]) -> Optional[date]:
-    """按多数据源、多候选键取第一个可解析日期"""
-    for data in sources:
-        for key in keys:
-            parsed: Optional[date] = _parse_date(data.get(key))
-            if parsed:
-                return parsed
+    """解析日期"""
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        match = _DATE_PATTERN.search(value)
+        if not match:
+            return None
+        numbers = re.findall(r"\d+", match.group(0))
+        if len(numbers) < 3:
+            return None
+        try:
+            return date(int(numbers[0]), int(numbers[1]), int(numbers[2]))
+        except ValueError:
+            return None
     return None
 
 
-def _fmt_date(value: Optional[date]) -> str:
-    """日期格式化"""
-    return value.isoformat() if isinstance(value, date) else ""
+def _pick_date(primary: Dict[str, Any], secondary: Dict[str, Any],
+               keys: Tuple[str, ...]) -> Optional[date]:
+    """按优先级取日期"""
+    for source in (primary, secondary):
+        parsed: Optional[date] = _parse_date(_collect_text(source, keys))
+        if parsed:
+            return parsed
+    return None
 
 
-def _match_param(name: Any, param: str) -> bool:
-    """参数名匹配：相等或互相包含（>=2 字）"""
-    left: str = norm(name)
-    right: str = norm(param)
+def _param_tokens(param: str) -> List[str]:
+    """参数拆分（去空、去重）"""
+    tokens: List[str] = [item.strip() for item in _PARAM_SPLIT_PATTERN.split(param) if item.strip()]
+    if not tokens:
+        tokens = [param]
+    unique: List[str] = []
+    for token in tokens:
+        if token not in unique:
+            unique.append(token)
+    return unique
+
+
+def _match_param(candidate: str, target: str) -> bool:
+    """参数包含匹配"""
+    left: str = norm(candidate)
+    right: str = norm(target)
     if not left or not right:
         return False
-    if left == right:
-        return True
-    if len(left) >= 2 and left in right:
-        return True
-    if len(right) >= 2 and right in left:
-        return True
-    return False
+    return left in right or right in left
 
 
 def _match_param_rows(rows: List[Dict[str, Any]], param: str) -> List[Dict[str, Any]]:
-    """在资质记录中匹配检测参数"""
-    return [row for row in rows if _match_param(row.get("检测参数"), param)]
+    """匹配参数对应的资质记录"""
+    tokens: List[str] = _param_tokens(param)
+    matched: List[Dict[str, Any]] = []
+    for row in rows:
+        name: str = first_str(row.get("param_name"))
+        if not name:
+            continue
+        if any(_match_param(name, token) for token in tokens):
+            matched.append(row)
+    return matched
 
 
 def _is_unapplied(row: Dict[str, Any]) -> bool:
-    """资质等级前缀为「未获取/未在」视为未申请"""
-    level: str = norm(row.get("资质级别"))
+    """判断是否未申请"""
+    level: str = first_str(row.get("qualif_level")).strip()
     return any(level.startswith(prefix) for prefix in _UNAPPLIED_PREFIXES)
 
 
 def _row_matches_standard(row: Dict[str, Any], standards: List[Dict[str, str]]) -> bool:
-    """资质记录登记标准与报告检测依据是否一致"""
-    row_no: str = norm(row.get("标准编号"))
-    row_name: str = norm(row.get("标准名称"))
-    if not row_no and not row_name:
-        return False
-    for standard in standards:
-        std_no: str = standard.get("no", "")
-        std_name: str = standard.get("name", "")
-        if row_no and std_no and (row_no == std_no or row_no in std_no or std_no in row_no):
+    """资质记录标准与报告检测依据匹配"""
+    row_code: str = norm(row.get("std_no"))
+    row_name: str = norm(row.get("std_name"))
+    for entry in standards:
+        code: str = norm(entry.get("编号"))
+        name: str = norm(entry.get("名称"))
+        if row_code and code and row_code == code:
             return True
-        if row_name and std_name and (row_name in std_name or std_name in row_name):
+        if row_name and name and (row_name in name or name in row_name):
             return True
-        if row_name and std_no and std_no and (row_no == std_no):
+        if row_code and name and row_code in name:
             return True
     return False
 
 
-def _date_check(row: Dict[str, Any], test_date: Optional[date], issue_date: Optional[date]) -> Tuple[List[str], List[str]]:
-    """资质有效期校验：返回 (超资质原因, 无法判定提示)"""
-    reasons: List[str] = []
-    pending: List[str] = []
-    start: Optional[date] = _parse_date(row.get("开始日期"))
-    end: Optional[date] = _parse_date(row.get("结束日期"))
-    if start:
-        if not test_date:
-            pending.append(f"缺少检测日期，无法核对资质开始日期{_fmt_date(start)}")
-        elif test_date < start:
-            reasons.append(f"检测日期{_fmt_date(test_date)}早于资质开始日期{_fmt_date(start)}")
-    if end:
-        if not issue_date:
-            pending.append(f"缺少报告签发日期，无法核对资质结束日期{_fmt_date(end)}")
-        elif issue_date > end:
-            reasons.append(f"报告签发日期{_fmt_date(issue_date)}晚于资质结束日期{_fmt_date(end)}")
-    return reasons, pending
 
-
-def _eval_param(rows: List[Dict[str, Any]], param: str, standards: List[Dict[str, str]],
-                test_date: Optional[date], issue_date: Optional[date], need_std: bool) -> Dict[str, Any]:
-    """单领域下单个参数的判定结果"""
-    matched: List[Dict[str, Any]] = _match_param_rows(rows, param)
-    if not matched:
-        return {"判定": "超资质", "原因": f"{_MISSING_PARAM_FLAG}该检测参数（视为未申请）",
-                "记录": {}, "无法判定": False}
-    applied: List[Dict[str, Any]] = [row for row in matched if not _is_unapplied(row)]
-    if not applied:
-        levels: str = "、".join(sorted({
-            str(row.get("资质级别") or "").strip()
-            for row in matched if str(row.get("资质级别") or "").strip()
-        })) or "未获取"
-        return {"判定": "超资质", "原因": f"资质等级为「{levels}」，视为未申请该参数资质",
-                "记录": matched[0], "无法判定": False}
-    candidates: List[Dict[str, Any]] = applied
-    if need_std and standards:
-        std_ok: List[Dict[str, Any]] = [row for row in applied if _row_matches_standard(row, standards)]
-        if not std_ok:
-            return {"判定": "超资质",
-                    "原因": f"资质登记标准（{_rows_std_text(applied)}）与报告检测依据（{_standards_text(standards)}）不一致",
-                    "记录": applied[0], "无法判定": False}
-        candidates = std_ok
-    date_reasons: List[str] = []
-    pending_notes: List[str] = []
-    for row in candidates:
-        reasons, pending = _date_check(row, test_date, issue_date)
-        if not reasons:
-            note: str = "；".join(dict.fromkeys(pending))
-            return {"判定": "通过",
-                    "原因": note or "参数在资质范围内且资质有效期符合",
-                    "记录": row, "无法判定": bool(note)}
-        date_reasons.extend(reasons)
-        pending_notes.extend(pending)
-    reason: str = "；".join(dict.fromkeys(date_reasons)) or "资质有效期不满足"
-    return {"判定": "超资质", "原因": reason, "记录": candidates[0], "无法判定": False}
-
-
-def _make_check(domain: str, param: str, result: Dict[str, Any]) -> Dict[str, Any]:
-    """构建单条审核明细"""
-    row: Dict[str, Any] = result.get("记录") if isinstance(result.get("记录"), dict) else {}
-    verdict: str = first_str(result.get("判定"))
-    reason: str = first_str(result.get("原因"))
-    if verdict == "通过":
-        date_flag: str = "无法判定" if result.get("无法判定") else "通过"
-    elif "日期" in reason:
-        date_flag = "不通过"
-    else:
-        date_flag = ""
-    return {
-        "领域名称": domain,
-        "检测参数": param,
-        "判定": verdict,
-        "原因": reason,
-        "资质等级": first_str(row.get("资质级别")),
-        "标准编号": first_str(row.get("标准编号")),
-        "标准名称": first_str(row.get("标准名称")),
-        "开始日期": first_str(row.get("开始日期")),
-        "结束日期": first_str(row.get("结束日期")),
-        "有效期判定": date_flag,
-        "无法判定": bool(result.get("无法判定")),
-    }
-
-
-def _update_check(checks: List[Dict[str, Any]], domain: str, param: str, verdict: str, reason: str) -> None:
-    """回写明细判定（用于公路/水运备注豁免）"""
-    for check in reversed(checks):
-        if check.get("领域名称") == domain and check.get("检测参数") == param:
-            check["判定"] = verdict
-            check["原因"] = reason
-            check["无法判定"] = False
-            return
-
-
-def _rows_std_text(rows: List[Dict[str, Any]]) -> str:
-    """资质记录标准文本汇总"""
-    parts: List[str] = []
-    for row in rows[:3]:
-        no: str = first_str(row.get("标准编号"))
-        name: str = first_str(row.get("标准名称"))
-        text: str = " ".join([item for item in (no, name) if item]).strip()
-        if text:
-            parts.append(text)
-    return "；".join(parts) or "未登记标准"
-
-
-def _standards_text(standards: List[Dict[str, str]]) -> str:
-    """报告检测依据文本汇总"""
-    raws: List[str] = [item.get("raw", "") for item in standards if item.get("raw")]
-    return "；".join(raws) or "无"
-
-
-def _audit_strict(domain: str, rows: List[Dict[str, Any]], params: List[str],
-                  standards: List[Dict[str, str]], test_date: Optional[date], issue_date: Optional[date],
-                  need_std: bool, checks: List[Dict[str, Any]], issues: List[str],
-                  suggestions: List[str]) -> None:
-    """CMA/CNAS 等严格领域：参数 + 等级 + 标准（可选）+ 有效期"""
-    for param in params:
-        result: Dict[str, Any] = _eval_param(rows, param, standards, test_date, issue_date, need_std)
-        checks.append(_make_check(domain, param, result))
-        if result.get("判定") == "超资质":
-            issues.append(f"{domain}：参数「{param}」{result.get('原因')}")
-            suggestions.append(f"核实参数「{param}」在{domain}的资质范围/等级/有效期，不满足则不得出具该参数数据")
-        elif result.get("无法判定"):
-            suggestions.append(f"{domain}：参数「{param}」{result.get('原因')}，建议人工复核资质有效期")
-
-
-def _audit_road(domain: str, rows: List[Dict[str, Any]], params: List[str],
-                cma_rows: List[Dict[str, Any]], remarks: str,
-                test_date: Optional[date], issue_date: Optional[date],
-                checks: List[Dict[str, Any]], issues: List[str], suggestions: List[str]) -> None:
-    """公路/水运领域：范围 + 等级 + 有效期，领域外参数支持「CMA 有 + 备注资质外」豁免"""
-    missing: List[str] = []
-    for param in params:
-        result: Dict[str, Any] = _eval_param(rows, param, [], test_date, issue_date, False)
-        checks.append(_make_check(domain, param, result))
-        verdict: str = first_str(result.get("判定"))
-        reason: str = first_str(result.get("原因"))
-        if verdict == "通过":
-            if result.get("无法判定"):
-                suggestions.append(f"{domain}：参数「{param}」{reason}，建议人工复核资质有效期")
-            continue
-        if _MISSING_PARAM_FLAG in reason:
-            missing.append(param)
-            continue
-        issues.append(f"{domain}：参数「{param}」{reason}")
-        suggestions.append(f"核实参数「{param}」在{domain}的资质等级与有效期，不满足则不得出具该参数数据")
-    if not missing:
-        return
-    all_in_cma: bool = all(bool(_match_param_rows(cma_rows, param)) for param in missing) if cma_rows else False
-    remark_ok: bool = bool(_REMARK_PATTERN.search(remarks))
-    if all_in_cma and remark_ok:
-        for param in missing:
-            _update_check(checks, domain, param, "通过",
-                          "参数未在本领域资质范围，但 CMA 资质含该参数且报告备注已声明资质外")
-        suggestions.append(f"{domain}：参数「{'、'.join(missing)}」未在本领域资质范围，已按报告备注声明资质外处理，建议复核备注表述")
-        return
-    for param in missing:
-        reason = "未在本领域资质范围"
-        reason += "，且 CMA 资质中未检索到该参数" if not all_in_cma else "，报告备注未声明该参数在资质外"
-        _update_check(checks, domain, param, "超资质", reason)
-        issues.append(f"{domain}：参数「{param}」{reason}")
-        suggestions.append(f"补充参数「{param}」的{domain}资质，或在报告中备注该参数在资质范围外")
-
-
-def _audit_build(domain: str, rows: List[Dict[str, Any]], params: List[str],
-                 test_date: Optional[date], issue_date: Optional[date],
-                 checks: List[Dict[str, Any]], issues: List[str],
-                 suggestions: List[str], reminders: List[str]) -> None:
-    """建设/水利领域：范围 + 等级 + 有效期，范围内参数提醒复核领域专用章"""
-    passed_params: List[str] = []
-    for param in params:
-        result: Dict[str, Any] = _eval_param(rows, param, [], test_date, issue_date, False)
-        checks.append(_make_check(domain, param, result))
-        if result.get("判定") == "通过":
-            passed_params.append(param)
-            if result.get("无法判定"):
-                suggestions.append(f"{domain}：参数「{param}」{result.get('原因')}，建议人工复核资质有效期")
-            continue
-        issues.append(f"{domain}：参数「{param}」{result.get('原因')}")
-        suggestions.append(f"补充参数「{param}」的{domain}资质或在报告备注中说明，不满足则不得开展该参数检测")
-    if passed_params:
-        reminders.append(f"{domain}：参数「{'、'.join(passed_params)}」在资质范围内，请复核是否需加盖{domain}领域专用章")
-
-
-def _overall_summary(params: List[str], domains: List[str], checks: List[Dict[str, Any]],
-                     issues: List[str], pending: bool) -> str:
-    """整体结论文本"""
-    total: int = len(checks)
-    failed: int = len([check for check in checks if check.get("判定") == "超资质"])
-    suffix: str = ""
-    if pending and not issues:
-        suffix = "，部分资质有效期因日期缺失无法判定，建议人工复核"
-    domain_text: str = "、".join(domains) or "无"
-    return (f"共 {len(params)} 个检测参数，覆盖领域：{domain_text}；"
-            f"判定 {total} 项，超资质 {failed} 项，问题 {len(issues)} 项{suffix}")
 

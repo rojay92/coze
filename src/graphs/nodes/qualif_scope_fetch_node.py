@@ -32,7 +32,16 @@ _SEAL_RULES: List[Tuple[Tuple[str, ...], str]] = [
     (("CMA",), "CMA资质认定"),
 ]
 # 通用章：需借助 lyName 经 dzm_lyName_mapping 判定建设/水利
-_GENERIC_SEAL_KEYS: Tuple[str, ...] = ("检验检测报告专用章", "检测报告专用章")
+_GENERIC_SEAL_KEYS: Tuple[str, ...] = ("检验检测报告专用章", "检测报告专用章", "检验检测报告章", "检测报告章")
+# 检测报告章（不含公章）：用于印章组合识别
+_REPORT_SEAL_KEYS: Tuple[str, ...] = ("检验检测报告专用章", "检测报告专用章", "检验检测报告章", "检测报告章")
+# 领域专用章：仅公路/水运有（建设/水利没有领域专用章，统一盖检测报告章）
+_DOMAIN_SEAL_RULES: List[Tuple[Tuple[str, ...], str]] = [
+    (("交检桥隧", "交检公甲", "交检公", "公路工程检测专用章"), "公路工程"),
+    (("湘SJC结乙", "湘SJC材乙", "湘SC结乙", "湘SC材乙", "水运工程检测专用章"), "水运工程"),
+]
+# 始终作为参考拉取的资质领域（用于判断范围外参数的 CMA/CNAS 覆盖）
+_REFERENCE_DOMAINS: Tuple[str, ...] = ("CMA资质认定", "CNAS实验室")
 # 领域展示顺序
 _DOMAIN_ORDER: List[str] = ["公路工程", "水运工程", "建设工程", "水利工程", "CNAS实验室", "CMA资质认定"]
 # 建设/水利 判定关键字
@@ -241,6 +250,70 @@ def _has_generic_seal(normalized_seals: List[str]) -> bool:
     return False
 
 
+def _combo_label(has_cma: bool, has_cnas: bool, has_report: bool, has_domain: bool) -> str:
+    """印章组合展示名"""
+    parts: List[str] = []
+    if has_domain:
+        parts.append("领域专用章")
+    if has_cma:
+        parts.append("CMA")
+    if has_cnas:
+        parts.append("CNAS")
+    if has_report:
+        parts.append("检测报告章")
+    return "+".join(parts) if parts else "无章"
+
+
+def _classify_seals(seal_texts: List[str]) -> Dict[str, Any]:
+    """印章分类：识别 CMA/CNAS/检测报告章/领域专用章，并给出组合规则"""
+    pairs: List[Tuple[str, str]] = []
+    for raw in seal_texts:
+        normalized: str = _normalize(raw)
+        if normalized:
+            pairs.append((raw, normalized))
+
+    has_cma: bool = any("CMA" in normalized for _, normalized in pairs)
+    has_cnas: bool = any("CNAS" in normalized for _, normalized in pairs)
+
+    report_seals: List[str] = []
+    domain_seals: Dict[str, List[str]] = {}
+    for raw, normalized in pairs:
+        if any(key in normalized for key in _REPORT_SEAL_KEYS):
+            if raw not in report_seals:
+                report_seals.append(raw)
+        for keys, domain in _DOMAIN_SEAL_RULES:
+            if any(key in normalized for key in keys):
+                bucket: List[str] = domain_seals.setdefault(domain, [])
+                if raw not in bucket:
+                    bucket.append(raw)
+
+    has_report: bool = bool(report_seals)
+    has_domain: bool = bool(domain_seals)
+
+    if has_domain and (has_cma or has_cnas):
+        combo_rule: str = "R3b"
+    elif has_domain:
+        combo_rule = "R3a"
+    elif has_cma or has_cnas:
+        combo_rule = "R1"
+    elif has_report:
+        combo_rule = "R2"
+    else:
+        combo_rule = "M27"
+
+    return {
+        "rawSeals": list(seal_texts),
+        "hasCma": has_cma,
+        "hasCnas": has_cnas,
+        "hasReportSeal": has_report,
+        "hasDomainSeal": has_domain,
+        "reportSeals": report_seals,
+        "domainSeals": domain_seals,
+        "comboRule": combo_rule,
+        "comboLabel": _combo_label(has_cma, has_cnas, has_report, has_domain),
+    }
+
+
 def _resolve_generic_domains(ly_name: str) -> Tuple[List[str], Dict[str, Any]]:
     """通用章领域解析：先经 dzm_lyName_mapping 映射，判定不出建设/水利时回退原始 lyName"""
     names, mapping_status = _lookup_mapping_names(ly_name)
@@ -384,7 +457,7 @@ def _fetch_domain_rows(domain: str) -> Tuple[str, Optional[List[Any]], int]:
 def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> QualifScopeFetchOutput:
     """
     title: 资质范围获取
-    desc: 按报告印章 limsSealData 映射领域（交检桥隧/交检公甲→公路工程、湘SJC结乙/湘SJC材乙→水运工程、CNAS→CNAS实验室、CMA→CMA资质认定；通用章经 dzm_lyName_mapping 由 lyName 判定建设工程/水利工程，判定不出时回退原始 lyName），再逐个领域调用 dzm_qualification_search 拉取机构资质范围；单领域失败降级不阻断
+    desc: 按报告印章 limsSealData 分类并输出 sealInfo（CMA/CNAS/检测报告章/领域专用章 → R1/R2/R3a/R3b/M27）；再映射领域（交检桥隧/交检公甲→公路工程、湘SJC结乙/湘SJC材乙→水运工程、CNAS→CNAS实验室、CMA→CMA资质认定；通用章经 dzm_lyName_mapping 由 lyName 判定建设工程/水利工程，判定不出时回退原始 lyName；建设/水利无领域专用章），逐个领域调用 dzm_qualification_search 拉取资质范围，并固定追加 CMA/CNAS 参考领域用于范围外参数覆盖判断；单领域失败降级不阻断
     integrations: Coze Workflow（dzm_lyName_mapping / dzm_qualification_search）
     """
     ctx = runtime.context
@@ -396,6 +469,8 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
     normalized_seals: List[str] = [_normalize(item) for item in seal_texts if _normalize(item)]
 
     logger.info(f"资质范围获取开始: lyName={ly_name}, seals={seal_texts}")
+
+    seal_info: Dict[str, Any] = _classify_seals(seal_texts)
 
     domains: List[str] = []
     domain_source: Dict[str, List[str]] = {}
@@ -432,17 +507,24 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             logger.warning(message)
             return QualifScopeFetchOutput(
                 domain=[],
-                qualifScopeData={"domains": [], "domainSource": {}, "items": [], "rows": [], "count": 0, "rawCount": 0},
+                qualifScopeData={"domains": [], "domainSource": {}, "sealSource": {}, "sealInfo": seal_info,
+                                 "referenceSource": {}, "referenceStatus": {}, "items": [], "rows": [],
+                                 "count": 0, "rawCount": 0},
                 qualifScopeStatus={"status": "error", "message": message, "count": 0, "domains": [],
                                    "perDomain": [], "lyNameMapping": mapping_status, "degraded": degraded},
             )
 
     domains = _order_domains(domains)
 
-    # 4) 逐领域并发取数（单领域失败不阻断其他领域）
+    # 4) 查询领域 = 印章映射领域 + CMA/CNAS 参考领域（参考领域用于判断范围外参数覆盖）
+    query_domains: List[str] = list(domains)
+    for ref_domain in _REFERENCE_DOMAINS:
+        if ref_domain not in query_domains:
+            query_domains.append(ref_domain)
+
     raw_results: Dict[str, Tuple[Optional[List[Any]], int]] = {}
-    with ThreadPoolExecutor(max_workers=max(1, min(_MAX_WORKERS, len(domains)))) as pool:
-        futures = {pool.submit(_fetch_domain_rows, domain): domain for domain in domains}
+    with ThreadPoolExecutor(max_workers=max(1, min(_MAX_WORKERS, len(query_domains)))) as pool:
+        futures = {pool.submit(_fetch_domain_rows, domain): domain for domain in query_domains}
         for future in as_completed(futures):
             domain: str = futures[future]
             try:
@@ -451,6 +533,20 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
                 logger.warning(f"领域取数异常(domain={domain}): {e}")
                 rows, elapsed_ms = None, 0
             raw_results[domain] = (rows, elapsed_ms)
+
+    # 归一化所有查询领域的记录（含参考领域）
+    normalized_results: Dict[str, List[Dict[str, Any]]] = {}
+    for domain in query_domains:
+        rows, _ = raw_results.get(domain, (None, 0))
+        if rows is None:
+            normalized_results[domain] = []
+            continue
+        normalized: List[Dict[str, Any]] = []
+        for raw in rows:
+            row: Optional[Dict[str, Any]] = _normalize_row(raw, domain)
+            if row:
+                normalized.append(row)
+        normalized_results[domain] = normalized
 
     all_rows: List[Dict[str, Any]] = []
     domain_rows_map: Dict[str, List[Dict[str, Any]]] = {}
@@ -468,10 +564,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
 
         raw_total += len(rows)
         normalized: List[Dict[str, Any]] = []
-        for raw in rows:
-            row: Optional[Dict[str, Any]] = _normalize_row(raw, domain)
-            if not row:
-                continue
+        for row in normalized_results.get(domain, []):
             signature = (row.get("领域名称"), row.get("检测项目"), row.get("检测参数"),
                          row.get("标准编号"), row.get("资质级别"), row.get("标准名称"))
             if signature in seen:
@@ -487,6 +580,19 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
         per_domain.append({"domain": domain, "status": domain_status, "count": len(normalized),
                            "rawCount": len(rows), "elapsedMs": elapsed_ms, "message": domain_message})
         logger.info(f"资质范围获取: domain={domain} raw={len(rows)} normalized={len(normalized)} status={domain_status}")
+
+    # 参考领域（CMA/CNAS）状态：供资质审核判断范围外参数覆盖
+    reference_source: Dict[str, List[Dict[str, Any]]] = {}
+    reference_status: Dict[str, str] = {}
+    for ref_domain in _REFERENCE_DOMAINS:
+        ref_rows, _ = raw_results.get(ref_domain, (None, 0))
+        if ref_rows is None:
+            reference_status[ref_domain] = "error"
+            reference_source[ref_domain] = []
+        else:
+            normalized_ref: List[Dict[str, Any]] = list(normalized_results.get(ref_domain, []))
+            reference_source[ref_domain] = normalized_ref
+            reference_status[ref_domain] = "ok" if normalized_ref else "empty"
 
     ok_count: int = sum(1 for item in per_domain if item.get("status") == "ok")
     error_count: int = sum(1 for item in per_domain if item.get("status") == "error")
@@ -520,6 +626,9 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             "domains": domains,
             "domainSource": domain_rows_map,
             "sealSource": domain_source,
+            "sealInfo": seal_info,
+            "referenceSource": reference_source,
+            "referenceStatus": reference_status,
             "items": per_domain,
             "rows": all_rows,
             "count": len(all_rows),
@@ -533,6 +642,8 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             "perDomain": per_domain,
             "lyNameMapping": mapping_status,
             "degraded": degraded,
+            "sealInfo": seal_info,
+            "referenceStatus": reference_status,
             "elapsedMs": elapsed_ms_total,
         },
     )
