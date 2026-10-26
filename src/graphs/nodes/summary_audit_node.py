@@ -614,8 +614,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
-        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit, label="委托单一致性审核")),
-        ("多源数据审核", DIM_RECORD, _parse_crosscheck_audit(state.originRecordAudit, label="原始记录一致性审核")),
+        # 委托单一致性审核/原始记录一致性审核 暂不输出
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
@@ -655,8 +654,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     context_r = _dim_result(sub_details_all, DIM_CONTEXT)
-    entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
-    record_r = _dim_result(sub_details_all, DIM_RECORD)
     date_r = _dim_result(sub_details_all, DIM_DATE)
     instrument_r = _dim_result(sub_details_all, DIM_INSTRUMENT)
     standard_r = _dim_result(sub_details_all, DIM_STANDARD)
@@ -670,8 +667,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptCoverAudit=str(state.rptCoverAudit or ""),
         rptNoAudit=str(state.rptNoAudit or ""),
         NoAudit=str(state.NoAudit or ""),
-        rptDataAudit=_join_text(_dim_text(record_r), _dim_text(entrust_r)),
-        DataAudit=_extract_issues(record_r) + _extract_issues(entrust_r),
+        # 委托单一致性/原始记录一致性审核暂不输出
+        rptDataAudit="",
+        DataAudit=[],
         rptStdAudit=str(state.rptStdAudit or ""),
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=str(state.rptDateAudit or ""),
