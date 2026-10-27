@@ -104,6 +104,10 @@ def _normalize_status(raw_status: Any, item_count: int) -> str:
 _TYPO_RULES: Tuple[Tuple[str, str], ...] = (
     ("异意", "异议"),
     ("盾钩井", "盾构井"),
+    ("框加结构", "框架结构"),
+    ("视光眼境店", "视光眼镜店"),
+    ("框加", "框架"),
+    ("眼境", "眼镜"),
     ("混泥土", "混凝土"),
     ("按装", "安装"),
     ("检侧", "检测"),
@@ -123,8 +127,22 @@ _QTY_CONTRADICTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
 )
 
 _PAGE_MARKER_RE = re.compile(r"【第(\d+)页】")
-_PAGE_LABEL_RE = re.compile(r"第\s*(\d+)\s*页\s*[，,、/]?\s*共\s*(\d+)\s*页")
+_PAGE_LABEL_PAGE_FIRST_RE = re.compile(r"第\s*(\d+)\s*页\s*[，,、/]?\s*共\s*(\d+)\s*页")
+_PAGE_LABEL_TOTAL_FIRST_RE = re.compile(r"共\s*(\d+)\s*页\s*[，,、/]?\s*第\s*(\d+)\s*页")
 _PAGE_FRACTION_RE = re.compile(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)")
+# 本机构报告页脚规范顺序：共Y页 第X页；如出现“第X页 共Y页”判为页眉页脚顺序错误
+_EXPECTED_PAGE_ORDER = "total_first"
+
+_CN_DIGITS: Dict[str, int] = {
+    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+_TOTAL_FLOOR_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"共\s*(\d+|[零一二两三四五六七八九十]+)\s*层"),
+    re.compile(r"(?:总层数|建筑层数|楼层总数|层数)[:：]?\s*(\d+|[零一二两三四五六七八九十]+)\s*层"),
+    re.compile(r"地上\s*(\d+|[零一二两三四五六七八九十]+)\s*层"),
+)
+_FLOOR_NO_PATTERN = re.compile(r"楼层号[:：]?\s*(\d+|[零一二两三四五六七八九十]+)\s*层")
 
 
 def _page_of(text: str, pos: int) -> str:
@@ -216,6 +234,17 @@ def _qty_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
+def _match_page_label(text_segment: str) -> Tuple[int, int, str, str] | None:
+    """匹配页脚页码标签，返回 (printed, declared_total, order, raw)"""
+    page_first = _PAGE_LABEL_PAGE_FIRST_RE.search(text_segment)
+    if page_first:
+        return int(page_first.group(1)), int(page_first.group(2)), "page_first", page_first.group(0)
+    total_first = _PAGE_LABEL_TOTAL_FIRST_RE.search(text_segment)
+    if total_first:
+        return int(total_first.group(2)), int(total_first.group(1)), "total_first", total_first.group(0)
+    return None
+
+
 def _page_number_items(text: str) -> List[Dict[str, str]]:
     """按「【第N页】」标记核对页脚标注页码/总页数"""
     items: List[Dict[str, str]] = []
@@ -232,11 +261,10 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
         tail = page_text[-120:]
         found = False
         for candidate in (head, tail):
-            label = _PAGE_LABEL_RE.search(candidate)
+            label = _match_page_label(candidate)
             if not label:
                 continue
-            printed = int(label.group(1))
-            declared_total = int(label.group(2))
+            printed, declared_total, _order, _raw = label
             if printed != actual:
                 items.append(
                     _rule_item(f"第{actual}页", "页码异常", f"本页实际为第{actual}页，页脚标注为第{printed}页，页码不一致")
@@ -287,6 +315,106 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
+def _page_order_items(text: str) -> List[Dict[str, str]]:
+    """核对页眉页脚页码顺序是否符合“共Y页 第X页”规范"""
+    items: List[Dict[str, str]] = []
+    markers = list(_PAGE_MARKER_RE.finditer(text))
+    if not markers:
+        return items
+    labels: List[Tuple[int, str, str, int, int]] = []
+    for idx, marker in enumerate(markers):
+        actual = int(marker.group(1))
+        start = marker.end()
+        end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
+        page_text = text[start:end]
+        for candidate in (page_text[:120], page_text[-120:]):
+            label = _match_page_label(candidate)
+            if not label:
+                continue
+            printed, declared_total, order, raw = label
+            labels.append((actual, order, raw, printed, declared_total))
+            break
+    wrong: Dict[str, List[int]] = {}
+    for actual, order, raw, _printed, _total in labels:
+        if order != _EXPECTED_PAGE_ORDER:
+            wrong.setdefault(raw, []).append(actual)
+    for raw, pages in wrong.items():
+        page_desc = f"第{pages[0]}页" if len(pages) == 1 else f"第{pages[0]}页等{len(pages)}页"
+        printed = 0
+        declared_total = 0
+        for _actual, _order, label_raw, label_printed, label_total in labels:
+            if label_raw == raw:
+                printed = label_printed
+                declared_total = label_total
+                break
+        expected = (
+            f"共{declared_total}页 第{printed}页"
+            if _EXPECTED_PAGE_ORDER == "total_first"
+            else f"第{printed}页 共{declared_total}页"
+        )
+        items.append(
+            _rule_item(
+                page_desc,
+                "页眉页脚顺序错误",
+                f"“{raw}”顺序错误，规范顺序应为“{expected}”",
+            )
+        )
+    orders = {order for _actual, order, _raw, _printed, _total in labels}
+    if len(orders) > 1:
+        items.append(
+            _rule_item(
+                "全文",
+                "页眉页脚顺序错误",
+                "各页页眉页脚页码顺序不一致，部分为“第X页 共Y页”，部分为“共Y页 第X页”",
+            )
+        )
+    return items
+
+
+def _cn_to_int(value: str) -> int:
+    """中文数字/阿拉伯数字转整数"""
+    value = value.strip()
+    if not value:
+        return 0
+    if value.isdigit():
+        return int(value)
+    if value == "十":
+        return 10
+    if "十" in value:
+        left, _, right = value.partition("十")
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        return tens * 10 + ones
+    return _CN_DIGITS.get(value, 0)
+
+
+def _floor_items(text: str) -> List[Dict[str, str]]:
+    """核对“楼层号”是否超过报告总层数"""
+    items: List[Dict[str, str]] = []
+    totals: List[int] = []
+    for pattern in _TOTAL_FLOOR_PATTERNS:
+        for match in pattern.finditer(text):
+            value = _cn_to_int(match.group(1))
+            if value > 0:
+                totals.append(value)
+    if not totals:
+        return items
+    max_total = max(totals)
+    for match in _FLOOR_NO_PATTERN.finditer(text):
+        floor_no = _cn_to_int(match.group(1))
+        if floor_no <= max_total:
+            continue
+        snippet = _snippet(text, match.start(), match.end())
+        items.append(
+            _rule_item(
+                _page_of(text, match.start()),
+                "逻辑矛盾",
+                f"“{snippet}”中楼层号为{floor_no}层，但报告总层数为{max_total}层，楼层号超出总层数",
+            )
+        )
+    return items
+
+
 def _rule_based_items(text: str) -> List[Dict[str, str]]:
     """汇总确定性规则检查结果"""
     if not text:
@@ -296,6 +424,8 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     items.extend(_empty_quote_items(text))
     items.extend(_qty_items(text))
     items.extend(_page_number_items(text))
+    items.extend(_page_order_items(text))
+    items.extend(_floor_items(text))
     return items
 
 
