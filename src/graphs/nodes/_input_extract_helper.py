@@ -26,6 +26,8 @@ from graphs.nodes._llm_helper import get_text_content
 logger = logging.getLogger(__name__)
 
 OCR_CFG_PATH = "config/report_parse_llm_cfg.json"
+# 按页文本的最小有效长度：低于该值视为无文字层，继续走 OCR/URL 解析兜底
+MIN_PAGED_TEXT_LEN = 20
 
 
 def build_report_id(report_text: str) -> str:
@@ -239,10 +241,37 @@ def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
     return doc_ids
 
 
+def _extract_pdf_text_with_pages(file_obj: File) -> str:
+    """按页提取 PDF 文本，并在每页前加「【第N页】」标记，供页码/页眉页脚审核使用"""
+    try:
+        content, ext = FileOps._get_bytes_stream(file_obj)
+        if ext != ".pdf":
+            return ""
+        reader = pypdf.PdfReader(io.BytesIO(content))
+        parts: List[str] = []
+        for idx, page in enumerate(reader.pages, start=1):
+            try:
+                page_text = (page.extract_text() or "").strip()
+            except Exception:  # noqa: BLE001
+                page_text = ""
+            if page_text:
+                parts.append(f"【第{idx}页】\n{page_text}")
+        return "\n\n".join(parts).strip()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("按页提取 PDF 文本失败，回退普通文本提取: %s", exc)
+        return ""
+
+
 def extract_file_text(ctx: Context, file_obj: File) -> str:
     """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别"""
     if file_obj is None:
         return ""
+    # PDF 优先按页提取并写入页码标记，便于文档格式审核核对页码
+    is_pdf = ".pdf" in str(getattr(file_obj, "url", "") or "").lower()
+    if is_pdf:
+        paged_text = _extract_pdf_text_with_pages(file_obj)
+        if len(paged_text.strip()) >= MIN_PAGED_TEXT_LEN:
+            return paged_text
     text = _extract_text(file_obj)
     if text:
         return text

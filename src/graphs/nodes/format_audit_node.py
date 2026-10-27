@@ -1,6 +1,7 @@
 """审核节点：报告文档内容格式审核（含错别字与语言逻辑审核）"""
 import json
 import logging
+import re
 from typing import Any, Dict, List, Tuple
 
 from langchain_core.runnables import RunnableConfig
@@ -96,9 +97,211 @@ def _normalize_status(raw_status: Any, item_count: int) -> str:
     return "待确认"
 
 
-def _to_contex_payload(result: Dict[str, Any]) -> Dict[str, Any]:
+# ---------------------------------------------------------------------------
+# 确定性规则检查：模型容易漏检的错别字、空引号、数量矛盾、页码异常
+# ---------------------------------------------------------------------------
+
+_TYPO_RULES: Tuple[Tuple[str, str], ...] = (
+    ("异意", "异议"),
+    ("盾钩井", "盾构井"),
+    ("混泥土", "混凝土"),
+    ("按装", "安装"),
+    ("检侧", "检测"),
+    ("鉴订", "鉴定"),
+    ("坍落渡", "坍落度"),
+    ("蜂窩", "蜂窝"),
+)
+
+_EMPTY_QUOTE_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"[“\"][”\"]"),
+    re.compile(r"[‘\'][’\']"),
+)
+
+_QTY_CONTRADICTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"共[^。；\n]{0,30}?(\d+)\s*(座|个|处|根|台|套|项)[^。；\n]{0,40}?包括[^。；\n]{0,40}?(\d+)\s*\2"),
+    re.compile(r"包括[^。；\n]{0,40}?(\d+)\s*(座|个|处|根|台|套|项)[^。；\n]{0,40}?共[^。；\n]{0,30}?(\d+)\s*\2"),
+)
+
+_PAGE_MARKER_RE = re.compile(r"【第(\d+)页】")
+_PAGE_LABEL_RE = re.compile(r"第\s*(\d+)\s*页\s*[，,、/]?\s*共\s*(\d+)\s*页")
+_PAGE_FRACTION_RE = re.compile(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)")
+
+
+def _page_of(text: str, pos: int) -> str:
+    """返回文本位置所在的页码标记（无标记时返回“全文”）"""
+    page = ""
+    for match in _PAGE_MARKER_RE.finditer(text, 0, max(pos, 0)):
+        page = f"第{match.group(1)}页"
+    return page or "全文"
+
+
+def _snippet(text: str, start: int, end: int, window: int = 30) -> str:
+    """截取命中位置所在行，压缩空白后用于问题描述；无完整行时回退前后文窗口"""
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    line = re.sub(r"\s+", " ", text[line_start:line_end]).strip()
+    if line:
+        return line[:160]
+    left = max(0, start - window)
+    right = min(len(text), end + window)
+    return re.sub(r"\s+", " ", text[left:right]).strip()[:160]
+
+
+def _rule_item(field: str, type_name: str, summary: str) -> Dict[str, str]:
+    return {"field": field or "全文", "match": "不通过", "summary": summary, "type": type_name}
+
+
+def _typo_items(text: str) -> List[Dict[str, str]]:
+    """按内置错别字词表逐项扫描，避免模型漏检常见同音/形近字"""
+    items: List[Dict[str, str]] = []
+    spans: List[Tuple[int, int]] = []
+    for wrong, right in sorted(_TYPO_RULES, key=lambda pair: len(pair[0]), reverse=True):
+        for match in re.finditer(re.escape(wrong), text):
+            span = (match.start(), match.end())
+            if any(span[0] < end and start < span[1] for start, end in spans):
+                continue
+            spans.append(span)
+            snippet = _snippet(text, match.start(), match.end())
+            items.append(
+                _rule_item(
+                    _page_of(text, match.start()),
+                    "错别字",
+                    f"“{snippet}”中“{wrong}”应为“{right}”",
+                )
+            )
+    return items
+
+
+def _empty_quote_items(text: str) -> List[Dict[str, str]]:
+    """检测空引号/空括号，提示疑似内容漏填"""
+    items: List[Dict[str, str]] = []
+    for pattern in _EMPTY_QUOTE_PATTERNS:
+        for match in pattern.finditer(text):
+            snippet = _snippet(text, match.start(), match.end())
+            items.append(
+                _rule_item(
+                    _page_of(text, match.start()),
+                    "格式异常",
+                    f"“{snippet}”中出现空引号，疑似内容漏填",
+                )
+            )
+    return items
+
+
+def _qty_items(text: str) -> List[Dict[str, str]]:
+    """检测“共X座，包括Y座”类总数/分项数量矛盾"""
+    items: List[Dict[str, str]] = []
+    for pattern in _QTY_CONTRADICTION_PATTERNS:
+        for match in pattern.finditer(text):
+            groups = match.groups()
+            if len(groups) != 3:
+                continue
+            matched = match.group(0)
+            if matched.find("共") < matched.find("包括"):
+                total, unit, part = int(groups[0]), groups[1], int(groups[2])
+            else:
+                part, unit, total = int(groups[0]), groups[1], int(groups[2])
+            if part <= total:
+                continue
+            snippet = _snippet(text, match.start(), match.end())
+            items.append(
+                _rule_item(
+                    _page_of(text, match.start()),
+                    "逻辑矛盾",
+                    f"“{snippet}”中前文总数为{total}{unit}，后文分项为{part}{unit}，分项数大于总数，前后矛盾",
+                )
+            )
+    return items
+
+
+def _page_number_items(text: str) -> List[Dict[str, str]]:
+    """按「【第N页】」标记核对页脚标注页码/总页数"""
+    items: List[Dict[str, str]] = []
+    markers = list(_PAGE_MARKER_RE.finditer(text))
+    if not markers:
+        return items
+    total_pages = len(markers)
+    for idx, marker in enumerate(markers):
+        actual = int(marker.group(1))
+        start = marker.end()
+        end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
+        page_text = text[start:end]
+        head = page_text[:120]
+        tail = page_text[-120:]
+        found = False
+        for candidate in (head, tail):
+            label = _PAGE_LABEL_RE.search(candidate)
+            if not label:
+                continue
+            printed = int(label.group(1))
+            declared_total = int(label.group(2))
+            if printed != actual:
+                items.append(
+                    _rule_item(f"第{actual}页", "页码异常", f"本页实际为第{actual}页，页脚标注为第{printed}页，页码不一致")
+                )
+            if declared_total != total_pages:
+                items.append(
+                    _rule_item(f"第{actual}页", "页码异常", f"页脚标注共{declared_total}页，文档实际共{total_pages}页，总页数不一致")
+                )
+            found = True
+            break
+        if found:
+            continue
+        # 兼容页脚仅写“第X页”或纯数字页码的常见形式
+        tail_lines = [line.strip() for line in page_text.strip().splitlines() if line.strip()]
+        if tail_lines:
+            last_line = tail_lines[-1]
+            simple = re.fullmatch(r"第\s*(\d+)\s*页", last_line)
+            pure = re.fullmatch(r"(\d{1,4})", last_line)
+            printed_simple = 0
+            if simple:
+                printed_simple = int(simple.group(1))
+            elif pure:
+                printed_simple = int(pure.group(1))
+            if printed_simple and printed_simple != actual:
+                items.append(
+                    _rule_item(
+                        f"第{actual}页",
+                        "页码异常",
+                        f"本页实际为第{actual}页，页脚标注为第{printed_simple}页，页码不一致",
+                    )
+                )
+                continue
+        fraction = _PAGE_FRACTION_RE.search(tail)
+        if not fraction:
+            continue
+        printed = int(fraction.group(1))
+        declared_total = int(fraction.group(2))
+        if declared_total > 2000 or printed > declared_total:
+            continue
+        if printed != actual:
+            items.append(
+                _rule_item(f"第{actual}页", "页码异常", f"本页实际为第{actual}页，页脚标注为第{printed}页，页码不一致")
+            )
+        if declared_total != total_pages:
+            items.append(
+                _rule_item(f"第{actual}页", "页码异常", f"页脚标注共{declared_total}页，文档实际共{total_pages}页，总页数不一致")
+            )
+    return items
+
+
+def _rule_based_items(text: str) -> List[Dict[str, str]]:
+    """汇总确定性规则检查结果"""
+    if not text:
+        return []
+    items: List[Dict[str, str]] = []
+    items.extend(_typo_items(text))
+    items.extend(_empty_quote_items(text))
+    items.extend(_qty_items(text))
+    items.extend(_page_number_items(text))
+    return items
+
+
+def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）"""
-    items_raw = result.get("审核内容", [])
+    items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
     items: List[Dict[str, Any]] = []
     if isinstance(items_raw, list):
         for raw in items_raw:
@@ -119,16 +322,34 @@ def _to_contex_payload(result: Dict[str, Any]) -> Dict[str, Any]:
                 type_name = _infer_type(field, summary)
             items.append(
                 {
-                    "aNo": len(items) + 1,
                     "field": field,
                     "match": "不通过",
                     "summary": summary,
                     "type": type_name,
                 }
             )
+    # 合并确定性规则检查结果，按 field+type+summary 去重，避免模型与规则重复报同一问题
+    for raw in extra_items or []:
+        items.append(
+            {
+                "field": str(raw.get("field", "") or "").strip() or "全文",
+                "match": "不通过",
+                "summary": str(raw.get("summary", "") or "").strip(),
+                "type": str(raw.get("type", "") or "").strip() or "其他",
+            }
+        )
+    unique_items: List[Dict[str, Any]] = []
+    seen: set[Tuple[str, str, str]] = set()
+    for item in items:
+        key = (str(item.get("field", "")), str(item.get("type", "")), str(item.get("summary", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        item["aNo"] = len(unique_items) + 1
+        unique_items.append(item)
     return {
-        "non_compliant_items": items,
-        "status": _normalize_status(result.get("status"), len(items)),
+        "non_compliant_items": unique_items,
+        "status": _normalize_status(result.get("status"), len(unique_items)),
     }
 
 
@@ -183,7 +404,10 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         )
 
     result = call_review_llm(ctx, config, {"reportText": report_text, "structured_data": state.reportData})
-    payload = _to_contex_payload(result)
+    rule_items = _rule_based_items(report_text)
+    if rule_items:
+        logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
+    payload = _to_contex_payload(result, rule_items)
     logger.info(
         "文档内容格式审核完成: status=%s, 非合规项=%d",
         payload.get("status"),
