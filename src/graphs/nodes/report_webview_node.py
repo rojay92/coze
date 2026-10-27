@@ -90,7 +90,7 @@ _DIM_GROUPS: List[tuple] = [
             (
                 "文档内容格式审核",
                 ["rptContexAudit", "contexAudit", "rptJudgAudit"],
-                ["contexAudit", "tepAudit"],
+                ["rptContexAudit", "contexAudit", "tepAudit"],
             ),
             ("上下文一致性审核", ["rptContextAudit"], ["rptContextAudit"]),
         ],

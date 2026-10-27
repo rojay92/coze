@@ -12,7 +12,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginFormatAuditInput, OriginFormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes.format_audit_node import _infer_type, _normalize_match
-from graphs.nodes._audit_utils import has_content
+from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ def origin_format_audit_node(
 ) -> OriginFormatAuditOutput:
     """
     title: 原始记录内容格式审核
-    desc: 对原始记录全文审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为无效原始记录（不合规）
+    desc: 对原始记录全文审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为无效原始记录（不合规）；没有原始记录或原始记录全部无效时直接跳过，contexAudit 输出空、InvalidOrg 标记为 0
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -128,17 +128,12 @@ def origin_format_audit_node(
 
     origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
     text_all = "\n\n".join(texts)
-    origin_valid = len(text_all) >= 20 or has_content(origin_data)
+    origin_valid = origin_text_available(texts, origin_data)
 
     if not origin_valid:
-        logger.warning("原始记录未解析出有效内容，无法进行内容格式审核")
+        logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
         return OriginFormatAuditOutput(
-            contexAudit=_payload(
-                file_name,
-                "无法判定",
-                [],
-                "原始记录未解析出有效内容，无法进行内容格式审核",
-            ),
+            contexAudit="",
             InvalidOrg='{"status": "0"}',
         )
 

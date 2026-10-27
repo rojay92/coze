@@ -146,6 +146,25 @@ def build_result(passed: bool, issues: List[str], suggestions: List[str], **extr
     return result
 
 
+ORIGIN_MIN_TEXT_CHARS = 20
+
+
+def origin_text_available(origin_texts: Any, origin_data: Any = None) -> bool:
+    """判断原始记录是否提供了可用内容
+
+    判定口径：原始记录文本累计有效字符数达到 ORIGIN_MIN_TEXT_CHARS，或原始记录结构化数据非空。
+    未达到时视为「没有原始记录 / 原始记录全部无效」，所有依赖原始记录的审核均跳过且不输出结果。
+    """
+    total = 0
+    if isinstance(origin_texts, (list, tuple)):
+        for item in origin_texts:
+            if isinstance(item, str):
+                total += len(item.strip())
+    if total >= ORIGIN_MIN_TEXT_CHARS:
+        return True
+    return has_content(origin_data)
+
+
 def has_content(value: Any) -> bool:
     """递归判断数据中是否存在有效内容（None/空串/空容器/空值均视为无内容）"""
     if value is None:

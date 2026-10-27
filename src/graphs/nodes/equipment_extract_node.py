@@ -7,6 +7,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EquipmentExtractInput, EquipmentExtractOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,11 @@ def equipment_extract_node(
     integrations: 大语言模型
     """
     ctx = runtime.context
+
+    # 没有原始记录 / 原始记录全部无效：不抽取、不输出仪器清单
+    if not origin_text_available(state.originTexts):
+        logger.info("未提供有效原始记录，跳过原始记录仪器清单抽取")
+        return EquipmentExtractOutput()
 
     full_text = "\n\n".join([t for t in (state.originTexts or []) if t and t.strip()])
 

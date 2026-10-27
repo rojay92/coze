@@ -9,6 +9,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordOriginNoExtractInput, RecordOriginNoExtractOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,14 @@ def record_origin_no_extract_node(
     integrations: 大语言模型
     """
     ctx = runtime.context
+
+    # 没有原始记录 / 原始记录全部无效：不抽取原始记录侧编号
+    if not origin_text_available(state.originTexts):
+        logger.info("未提供有效原始记录，跳过原始记录编号抽取")
+        return RecordOriginNoExtractOutput(
+            originNo="",
+            originNoData={},
+        )
 
     origin_text = resolve_document_text(
         ctx,

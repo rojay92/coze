@@ -9,6 +9,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingAuditInput, CodingAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._audit_utils import has_content
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +145,17 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 NoAudit；每侧独立调用 LLM，无规则时两侧均待确认，无编号时该侧通过
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 NoAudit；每侧独立调用 LLM，无规则时该侧待确认，无编号时该侧通过；没有原始记录或原始记录全部无效时原始记录侧不审核、NoAudit 输出空
     integrations: 大语言模型
     """
     ctx = runtime.context
 
+    # 没有原始记录 / 原始记录全部无效：原始记录侧编号审核不执行、不输出结果（报告侧照常）
+    origin_available: bool = has_content(state.originNoData)
+
     rule_text = str(state.codingRulesText or "").strip()
 
-    # 编码规则获取失败 → 两侧均输出待确认
+    # 编码规则获取失败 → 有编号的一侧输出待确认
     if not rule_text:
         rule_status: Dict[str, Any] = state.codingRuleStatus if isinstance(state.codingRuleStatus, dict) else {}
         failed_reasons: Any = rule_status.get("failed_reasons")
@@ -166,16 +170,24 @@ def coding_audit_node(
         pending: Dict[str, Any] = _side_payload([], pending=True)
         return CodingAuditOutput(
             rptNoAudit=_to_json(pending),
-            NoAudit=_to_json(pending),
+            NoAudit=_to_json(pending) if origin_available else "",
         )
 
-    # 分别审核两侧
+    # 分别审核两侧（原始记录侧仅在存在有效原始记录时审核）
     report_payload = _audit_side(ctx, config, rule_text, state.reportNoData, "报告侧")
-    origin_payload = _audit_side(ctx, config, rule_text, state.originNoData, "原始记录侧")
-
     logger.info(
-        f"编码规则审核完成: 报告侧 {len(report_payload['details'])} 项不通过（{report_payload['status']}），"
-        f"原始记录侧 {len(origin_payload['details'])} 项不通过（{origin_payload['status']}）"
+        f"编码规则审核完成: 报告侧 {len(report_payload['details'])} 项不通过（{report_payload['status']}）"
+    )
+    if not origin_available:
+        logger.info("未提供有效原始记录，不输出原始记录编号审核结果")
+        return CodingAuditOutput(
+            rptNoAudit=_to_json(report_payload),
+            NoAudit="",
+        )
+
+    origin_payload = _audit_side(ctx, config, rule_text, state.originNoData, "原始记录侧")
+    logger.info(
+        f"编码规则审核完成: 原始记录侧 {len(origin_payload['details'])} 项不通过（{origin_payload['status']}）"
     )
     return CodingAuditOutput(
         rptNoAudit=_to_json(report_payload),

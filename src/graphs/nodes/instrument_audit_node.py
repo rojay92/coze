@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import InstrumentAuditInput, InstrumentAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -210,10 +211,15 @@ def instrument_audit_node(
 ) -> InstrumentAuditOutput:
     """
     title: 仪器设备审核（原始记录）
-    desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON
+    desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON；没有原始记录或原始记录全部无效时不审核、DevAudit 输出空
     integrations: 大语言模型
     """
     ctx = runtime.context
+
+    # 没有原始记录 / 原始记录全部无效：原始记录侧仪器审核不执行、不输出结果
+    if not origin_text_available(state.originTexts):
+        logger.info("未提供有效原始记录，跳过原始记录仪器审核且不输出结果")
+        return InstrumentAuditOutput(DevAudit="")
 
     origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
