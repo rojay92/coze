@@ -1,4 +1,8 @@
-"""审核节点：报告日期逻辑审核（成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）"""
+"""审核节点：报告日期逻辑审核（成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）
+
+审核规则按报告实际包含的日期动态适配：只有规则两端日期都真实存在的规则才纳入审核，
+报告中未出现的日期（如该报告没有成型日期）对应规则自动跳过，不再产生"无法判定"结论。
+"""
 import json
 import logging
 import re
@@ -84,24 +88,45 @@ def _worst_status(statuses: List[str]) -> str:
     return worst
 
 
-def _build_tsummary(rules: List[Dict[str, Any]], overall: str) -> str:
-    """生成整体结论说明"""
+def _build_tsummary(
+    rules: List[Dict[str, Any]],
+    skipped_ids: List[str],
+    overall: str,
+    present_labels: List[str],
+    absent_labels: List[str],
+) -> str:
+    """生成整体结论说明（跳过的规则只做说明，不作为问题项）"""
+    audited_ids = "、".join(str(r.get("id", "")) for r in rules)
+    if not rules:
+        if present_labels:
+            return (
+                f"报告中仅包含{'、'.join(present_labels)}，不存在可相互比较的日期组合，"
+                "本次不进行日期逻辑审核"
+            )
+        return "报告中未提取到可审核的日期，本次不进行日期逻辑审核"
     if overall == "通过":
-        return "所有日期逻辑关系均符合要求"
-    failed = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "不通过"]
-    unknown = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "无法判定"]
-    parts: List[str] = []
-    if failed:
-        parts.append(f"{'、'.join(failed)} 日期逻辑不成立，需核实相关日期")
-    if unknown:
-        parts.append(f"{'、'.join(unknown)} 因日期缺失无法判定，需补充日期信息")
-    return "；".join(parts) if parts else "日期逻辑审核已完成"
+        base = f"报告实际包含的日期所涉规则（{audited_ids}）先后逻辑均符合要求"
+    else:
+        failed = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "不通过"]
+        unknown = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "无法判定"]
+        parts: List[str] = []
+        if failed:
+            parts.append(f"{'、'.join(failed)} 日期逻辑不成立，需核实相关日期")
+        if unknown:
+            parts.append(f"{'、'.join(unknown)} 因日期缺失无法判定")
+        base = "；".join(parts) if parts else "日期逻辑审核已完成"
+    if skipped_ids:
+        note = f"{'、'.join(skipped_ids)} 未纳入审核"
+        if absent_labels:
+            note = f"{note}（报告未包含{'、'.join(absent_labels)}）"
+        base = f"{base}；{note}"
+    return base
 
 
 def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> DateLogicAuditOutput:
     """
     title: 报告日期逻辑审核
-    desc: 用代码校验报告中成型日期、收样日期、试验日期、报告日期之间的先后逻辑关系（R1-R5 五条规则），结果按固定 JSON 结构输出
+    desc: 先提取报告中实际存在的日期（报告/试验/收样/成型），再按存在的日期动态挑选先后逻辑规则进行审核，报告中缺失的日期对应规则自动跳过，不产生问题项
     """
     ctx = runtime.context
     _ = config
@@ -125,40 +150,56 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         "testDate": test_date,
         "reportDate": report_date,
     }
+    parsed: Dict[str, Optional[date]] = {key: parse_date(value) for key, value in date_value.items()}
+
+    # 报告中真实存在的日期（可解析出有效日期才算存在）
+    present: Dict[str, str] = {
+        key: value for key, value in date_value.items() if parsed.get(key) is not None
+    }
+    audited_dates: Dict[str, str] = {_LABEL[key]: value for key, value in present.items()}
 
     rules: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, str]] = []
+    absent_all: List[str] = []
     suggestions: List[str] = []
-    missing_labels: List[str] = []
     statuses: List[str] = []
 
     for rule_id, rule_name, left_key, right_key, expected in _RULES:
-        left_raw = date_value.get(left_key, "")
-        right_raw = date_value.get(right_key, "")
         left_label = _LABEL.get(left_key, left_key)
         right_label = _LABEL.get(right_key, right_key)
+        left_parsed = parsed.get(left_key)
+        right_parsed = parsed.get(right_key)
 
-        status, note = _judge(parse_date(left_raw), parse_date(right_raw))
+        # 规则两端日期只要有一端在报告中不存在，该规则不适用，直接跳过（不算问题、不影响结论）
+        if left_parsed is None or right_parsed is None:
+            absent_labels: List[str] = []
+            if left_parsed is None:
+                absent_labels.append(left_label)
+            if right_parsed is None and right_label not in absent_labels:
+                absent_labels.append(right_label)
+            skipped.append(
+                {
+                    "id": rule_id,
+                    "name": rule_name,
+                    "reason": f"报告未包含{'、'.join(absent_labels)}",
+                }
+            )
+            for label in absent_labels:
+                if label not in absent_all:
+                    absent_all.append(label)
+            continue
+
+        left_raw = date_value.get(left_key, "")
+        right_raw = date_value.get(right_key, "")
+        status, note = _judge(left_parsed, right_parsed)
         statuses.append(status)
 
-        actual = (
-            f"{left_label}{left_raw if left_raw else '未找到'}，"
-            f"{right_label}{right_raw if right_raw else '未找到'}"
-        )
+        actual = f"{left_label}{left_raw}，{right_label}{right_raw}"
         if status == "不通过":
             summary: Optional[str] = (
                 f"{left_label} {left_raw} 晚于 {right_label} {right_raw}，不符合「{expected}」"
             )
             suggestions.append(f"核实{rule_name}")
-        elif status == "无法判定":
-            missing: List[str] = []
-            if not left_raw:
-                missing.append(left_label)
-            if not right_raw:
-                missing.append(right_label)
-            summary = f"报告中未找到{'、'.join(missing)}，无法判定「{expected}」"
-            for label in missing:
-                if label not in missing_labels:
-                    missing_labels.append(label)
         else:
             summary = note
 
@@ -173,20 +214,32 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
             }
         )
 
-    overall = _worst_status(statuses)
-    if missing_labels:
-        suggestions.append(f"补充报告中缺失的日期信息（{'、'.join(missing_labels)}）")
+    # 无可审核规则时视为"无日期逻辑问题"，不产生问题项
+    overall = _worst_status(statuses) if statuses else "通过"
     unique_suggestions: List[str] = []
     for item in suggestions:
         if item not in unique_suggestions:
             unique_suggestions.append(item)
     payload: Dict[str, Any] = {
-        "rules": rules,
         "status": overall,
+        "audited_dates": audited_dates,
+        "rules": rules,
+        "skipped_rules": skipped,
         "suggestions": "无" if not unique_suggestions else "；".join(unique_suggestions),
-        "tsummary": _build_tsummary(rules, overall),
+        "tsummary": _build_tsummary(
+            rules,
+            [str(item.get("id", "")) for item in skipped],
+            overall,
+            list(audited_dates.keys()),
+            absent_all,
+        ),
     }
 
-    logger.info("报告日期逻辑审核完成：status=%s", overall)
+    logger.info(
+        "报告日期逻辑审核完成：status=%s，审核规则=%s，跳过规则=%s",
+        overall,
+        [r.get("id") for r in rules],
+        [s.get("id") for s in skipped],
+    )
 
     return DateLogicAuditOutput(rptDateAudit=json.dumps(payload, ensure_ascii=False))

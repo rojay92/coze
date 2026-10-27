@@ -394,7 +394,7 @@ class DateLogicAuditInput(BaseModel):
 
 class DateLogicAuditOutput(BaseModel):
     """报告日期逻辑审核节点输出"""
-    rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary）")
+    rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：audited_dates 实际存在的日期 + rules[id,name,expected,actual,status,summary] 已审核规则 + skipped_rules 因日期缺失跳过的规则 + status + suggestions + tsummary）")
 
 
 class InstrumentAuditInput(BaseModel):
