@@ -7,9 +7,9 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import RecordOriginNoExtractInput, RecordOriginNoExtractOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._audit_utils import origin_text_available
+from graphs.nodes._audit_utils import clip_for_llm, origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +96,14 @@ def record_origin_no_extract_node(
             originNoData={key: "" for key in NUMBER_KEYS},
         )
 
-    result = call_review_llm(ctx, config, {"originTexts": origin_text})
+    result, llm_error = safe_call_review_llm(
+        ctx, config,
+        {"originTexts": clip_for_llm(origin_text, title="原始记录全文")},
+    )
+    if llm_error:
+        logger.error("原始记录编号抽取调用大模型失败: %s", llm_error)
     number_data = _normalize_number_data(result)
+
 
     origin_no = _first_number_value(number_data, "originNo")
     origin_no_data = {

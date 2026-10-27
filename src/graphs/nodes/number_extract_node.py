@@ -7,7 +7,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import NumberExtractInput, NumberExtractOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
+from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -87,8 +88,14 @@ def number_extract_node(
             reportNoData={key: "" for key in NUMBER_KEYS},
         )
 
-    result = call_review_llm(ctx, config, {"reportText": report_text})
+    result, llm_error = safe_call_review_llm(
+        ctx, config,
+        {"reportText": clip_for_llm(report_text, title="报告全文")},
+    )
+    if llm_error:
+        logger.error("报告编号抽取调用大模型失败: %s", llm_error)
     number_data = _normalize_number_data(result)
+
 
     rpt_no = _first_number_value(number_data, "reportNo")
     entrust_no = _first_number_value(number_data, "entrustNo")

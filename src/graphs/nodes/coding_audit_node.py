@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingAuditInput, CodingAuditOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import has_content
 
 logger = logging.getLogger(__name__)
@@ -124,10 +124,13 @@ def _audit_side(
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
         return _side_payload([])
 
-    result: Dict[str, Any] = call_review_llm(
+    result, llm_error = safe_call_review_llm(
         ctx, config, {"rule": rule_text, "reportNo": text}
     )
 
+    if llm_error:
+        logger.error(f"编码规则审核({side_name})调用大模型失败: {llm_error}")
+        return _side_payload([], pending=True)
     if not isinstance(result, dict) or result.get("raw"):
         logger.warning(
             f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"

@@ -6,7 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EquipmentExtractInput, EquipmentExtractOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
@@ -147,8 +147,10 @@ def equipment_extract_node(
                 snippets.append(full_text[start:end])
         fallback_text = "\n---\n".join(snippets[:40])[:12000]
         logger.info(f"仪器正则命中不足，启用大模型兜底，兜底输入长度 {len(fallback_text)}")
-        result = call_review_llm(ctx, config, up_params={"originTexts": fallback_text})
-        if isinstance(result, dict) and not result.get("raw"):
+        result, llm_error = safe_call_review_llm(ctx, config, up_params={"originTexts": fallback_text})
+        if llm_error:
+            logger.error("仪器大模型兜底调用失败，仅保留正则结果: %s", llm_error)
+        elif isinstance(result, dict) and not result.get("raw"):
             llm_items = _existing_equipment(result)
             if llm_items:
                 logger.info(f"仪器大模型兜底抽取 {len(llm_items)} 台: {[i['no'] for i in llm_items]}")

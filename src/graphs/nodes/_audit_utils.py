@@ -4,9 +4,30 @@
 供各维度审核节点在无需调用大模型时，基于 LIMS 系统数据(lims_system_data)与抽取的结构化字段做比对判断。
 """
 import json
+import logging
 import re
 from datetime import datetime, date
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+# 单次入模文本字符上限（超长报告裁剪，避免超出模型上下文导致审核失效）
+LLM_TEXT_LIMIT = 24000
+
+
+def clip_for_llm(text: Any, limit: int = LLM_TEXT_LIMIT, title: str = "文本") -> str:
+    """超长文本裁剪：保留头部 60% + 尾部 40%，中间标注省略量并记录告警日志
+
+    仅作用于「送入大模型」的文本；代码规则扫描（错别字、仪器编号配对等）仍使用全文。
+    """
+    raw = text if isinstance(text, str) else ""
+    if len(raw) <= limit:
+        return raw
+    head_len = int(limit * 0.6)
+    tail_len = limit - head_len
+    omitted = len(raw) - head_len - tail_len
+    logger.warning("%s 超长（%d 字符），入模裁剪为头 %d + 尾 %d，省略 %d 字符", title, len(raw), head_len, tail_len, omitted)
+    return raw[:head_len] + f"\n\n……（中间省略 {omitted} 字符，可能未覆盖全文）……\n\n" + raw[-tail_len:]
 
 
 def load_json(text: Any) -> Dict[str, Any]:

@@ -34,6 +34,8 @@ from graphs.nodes.origin_basic_collector_node import origin_basic_collector_node
 from graphs.nodes.rpt_basic_collector_node import rpt_basic_collector_node
 # 多源数据审核分组
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
+from graphs.nodes.entrust_consistency_node import entrust_consistency_node
+from graphs.nodes.record_crosscheck_node import record_crosscheck_node
 from graphs.nodes.multi_group_node import multi_group_node
 # 合规性审核分组
 from graphs.nodes.instrument_audit_node import instrument_audit_node
@@ -106,6 +108,8 @@ builder.add_node("origin_basic_group", origin_basic_group_node)
 builder.add_node("rpt_basic_group", rpt_basic_group_node)
 # 多源数据审核分组
 builder.add_node("date_logic_audit", date_logic_audit_node)
+builder.add_node("entrust_consistency", entrust_consistency_node)
+builder.add_node("record_crosscheck", record_crosscheck_node)
 builder.add_node("multi_group", multi_group_node)
 # 合规性审核分组
 builder.add_node("coding_rule_fetch", coding_rule_fetch_node)
@@ -186,8 +190,10 @@ builder.add_edge("rpt_basic_group", "rpt_context_audit")
 builder.add_edge(["rpt_cover_audit", "rpt_format_audit", "rpt_context_audit"], "rpt_basic_collector")
 builder.add_edge(["origin_basic_collector", "rpt_basic_collector"], "basic_collector")
 
-# 多源数据审核分组：multi_group → 日期逻辑审核（委托单一致性/原始记录一致性暂不做）
+# 多源数据审核分组：multi_group →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）
 builder.add_edge("multi_group", "date_logic_audit")
+builder.add_edge("multi_group", "entrust_consistency")
+builder.add_edge("multi_group", "record_crosscheck")
 
 # 合规性审核分组：compliance_group → 3 条等长 2 节点分支
 builder.add_edge("compliance_group", "coding_rule_fetch")
@@ -205,7 +211,7 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-builder.add_edge(["date_logic_audit"], "multi_collector")
+builder.add_edge(["date_logic_audit", "entrust_consistency", "record_crosscheck"], "multi_collector")
 builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "compliance_collector")
 builder.add_edge(["qualification_audit"], "qualification_collector")
 # 4 个分组收集器单次汇聚 → 汇总（保证 summary/report_webview 只执行一次）

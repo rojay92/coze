@@ -6,9 +6,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import AuxStructuredExtractInput, AuxStructuredExtractOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._audit_utils import origin_text_available
+from graphs.nodes._audit_utils import clip_for_llm, origin_text_available
 
 logger = logging.getLogger(__name__)
 
@@ -43,15 +43,18 @@ def aux_structured_extract_node(
             originBaseData={},
         )
 
-    result = call_review_llm(
+    result, llm_error = safe_call_review_llm(
         ctx, config,
         up_params={
             "reportId": state.reportId,
-            "originTexts": original_record_text,
+            "originTexts": clip_for_llm(original_record_text, title="原始记录全文"),
         },
     )
+    if llm_error:
+        logger.error("原始记录结构化抽取调用大模型失败: %s", llm_error)
 
     if not isinstance(result, dict) or result.get("raw"):
+
         logger.warning(f"原始记录结构化抽取未返回有效JSON: {str(result)[:200]}")
         result = {}
 

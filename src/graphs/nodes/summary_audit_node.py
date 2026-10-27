@@ -127,6 +127,10 @@ def _coding_status(payloads: List[Dict[str, Any]]) -> str:
 
 
 _COVER_OK_MATCHED = {"一致", "匹配", "通过", "相同", "符合"}
+# 未核实的比对项归入「待确认」，不计入问题清单
+_COVER_PENDING_MATCHED = {"", "待确认", "无法判定", "未标注", "无", "未获取"}
+# 非终态结论：既不算通过，也不计入问题数，需人工复核
+PENDING_STATUSES = {"待确认", "需确认", "无法判定", "跳过"}
 
 
 def _parse_cover_audit(raw: Any) -> Dict[str, Any]:
@@ -153,19 +157,35 @@ def _cover_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _cover_issues(payload: Dict[str, Any]) -> List[str]:
-    """封面内容审核问题清单：matched 非一致且非「未执行」的比对项"""
+    """封面内容审核问题清单：只统计已确认不一致的比对项（未核实项归入待确认）"""
     issues: List[str] = []
     for item in _cover_items(payload):
         field_name = str(item.get("field", "") or "").strip()
         if not field_name or field_name.startswith("未执行") or field_name == "无封面":
             continue
         matched = str(item.get("matched", "") or "").strip()
-        if matched in _COVER_OK_MATCHED:
+        if matched in _COVER_OK_MATCHED or matched in _COVER_PENDING_MATCHED:
             continue
         cover = str(item.get("cover", "") or "").strip()
         system = str(item.get("system", "") or "").strip()
         issues.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]不一致（{matched or '未标注'}）")
     return issues
+
+
+def _cover_pending(payload: Dict[str, Any]) -> List[str]:
+    """封面内容审核待确认清单：LIMS 无对应值或无法判定，需人工核对"""
+    pending: List[str] = []
+    for item in _cover_items(payload):
+        field_name = str(item.get("field", "") or "").strip()
+        if not field_name or field_name.startswith("未执行") or field_name == "无封面":
+            continue
+        matched = str(item.get("matched", "") or "").strip()
+        if matched in _COVER_OK_MATCHED or matched not in _COVER_PENDING_MATCHED:
+            continue
+        cover = str(item.get("cover", "") or "").strip()
+        system = str(item.get("system", "") or "").strip()
+        pending.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]需人工核对（{matched or '未标注'}）")
+    return pending
 
 
 def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
@@ -557,6 +577,21 @@ def _dim_status(result: Dict[str, Any]) -> str:
     return "通过"
 
 
+def _pending_list(result: Dict[str, Any], issues: List[str]) -> List[str]:
+    """待确认清单：显式 pending 列表 + 非终态结论的维度摘要（不计入问题数）"""
+    if not isinstance(result, dict) or not result:
+        return []
+    pending: List[str] = []
+    raw_pending = result.get("pending", [])
+    if isinstance(raw_pending, list):
+        pending.extend([str(item).strip() for item in raw_pending if str(item).strip()])
+    status = str(result.get("status", "") or "").strip()
+    if result.get("passed") is not True and not issues and not pending and status in PENDING_STATUSES:
+        summary_text = str(result.get("overall_summary") or result.get("tsummary") or "").strip()
+        pending.append(summary_text or f"该维度结论为{status}，需人工复核")
+    return pending
+
+
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
@@ -581,9 +616,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 封面内容审核结果（结构化 JSON）：派生问题清单
     cover_payload = _parse_cover_audit(state.rptCoverAudit)
     cover_issues = _cover_issues(cover_payload)
+    cover_pending = _cover_pending(cover_payload)
     cover_status = _cover_status(cover_payload, cover_issues)
     cover_dim: Dict[str, Any] = (
-        {"passed": cover_status == "通过", "status": cover_status, "issues": cover_issues}
+        {"passed": cover_status == "通过", "status": cover_status, "issues": cover_issues, "pending": cover_pending}
         if str(state.rptCoverAudit or "").strip()
         else {}
     )
@@ -614,7 +650,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
-        # 委托单一致性审核/原始记录一致性审核 暂不输出
+        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit)),
+        ("多源数据审核", DIM_RECORD, _parse_crosscheck_audit(state.originRecordAudit)),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
@@ -622,54 +659,98 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("资质审核", DIM_QUALIFICATION, state.qualificationAudit),
     ]
 
-    # 按类别聚合
+    # 按类别聚合（三态：通过 / 需确认 / 不通过）
     cat_summaries: Dict[str, Any] = {}
     sub_details_all: Dict[str, Any] = {}
     total_issues: list = []
+    pending_items: list = []
 
     for cat_name, dim_name, dim_result in dim_specs:
         if cat_name not in cat_summaries:
-            cat_summaries[cat_name] = {"passed": True, "issues": [], "sub_dimensions": {}, "sub_details": {}}
-        
-        # 提取该维度的 issues
+            cat_summaries[cat_name] = {
+                "passed": True,
+                "status": "通过",
+                "issues": [],
+                "pending": [],
+                "sub_dimensions": {},
+                "sub_details": {},
+            }
+
+        # 已确认问题
         dim_issues = _extract_issues(dim_result)
         cat_summaries[cat_name]["issues"].extend(dim_issues)
         for issue in dim_issues:
             total_issues.append(f"[{cat_name}] {issue}")
-        
-        # 判断该维度是否通过
-        dim_passed = dim_result.get("passed") is True if isinstance(dim_result, dict) else False
+
+        # 待确认项（未核实、无法判定、跳过等非终态结论）
+        dim_pending = _pending_list(dim_result, dim_issues)
+        cat_summaries[cat_name]["pending"].extend(dim_pending)
+        for item in dim_pending:
+            pending_items.append(f"[{cat_name}] {item}")
+
         cat_summaries[cat_name]["sub_dimensions"][dim_name] = _dim_status(dim_result)
         cat_summaries[cat_name]["sub_details"][dim_name] = dim_result
-        
-        # 如果任一维度不通过，整个类别不通过
-        if not dim_passed:
+
+        if dim_issues:
+            # 有已确认问题 → 该维度不通过
             cat_summaries[cat_name]["passed"] = False
-        
+            cat_summaries[cat_name]["status"] = "不通过"
+        elif dim_pending and cat_summaries[cat_name]["status"] == "通过":
+            cat_summaries[cat_name]["status"] = "需确认"
+
         # 存储到全局 sub_details
         sub_details_all[dim_name] = dim_result
 
-    all_passed = all(s["passed"] is True for s in cat_summaries.values())
-    conclusion = "四类审核全部通过" if all_passed else "存在不通过项，需整改后重新审核"
+    failed_cats = [name for name, s in cat_summaries.items() if s["status"] == "不通过"]
+    pending_cats = [name for name, s in cat_summaries.items() if s["status"] == "需确认"]
+    all_passed = not failed_cats and not pending_cats
+    if failed_cats:
+        conclusion = "存在不通过项，需整改后重新审核"
+    elif pending_cats:
+        conclusion = "存在需人工确认项，请复核后出具结论"
+    else:
+        conclusion = "四类审核全部通过"
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
-    context_r = _dim_result(sub_details_all, DIM_CONTEXT)
     date_r = _dim_result(sub_details_all, DIM_DATE)
-    instrument_r = _dim_result(sub_details_all, DIM_INSTRUMENT)
-    standard_r = _dim_result(sub_details_all, DIM_STANDARD)
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
+    entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
+    record_r = _dim_result(sub_details_all, DIM_RECORD)
 
-    rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）" if conclusion else f"共 {len(total_issues)} 项问题"
+    # 数据一致性审核（委托单一致性 / 原始记录一致性）：结论文本与问题清单由两个子维度真实审核结果派生
+    data_issues: List[str] = _extract_issues(entrust_r) + _extract_issues(record_r)
+    data_text_parts: List[str] = []
+    for data_label, data_result in (("委托单一致性审核", entrust_r), ("原始记录一致性审核", record_r)):
+        if not data_result:
+            continue
+        data_text_parts.append(f"{data_label}：{_dim_text(data_result)}")
+    rpt_data_audit: str = (
+        "；".join(data_text_parts)
+        if data_text_parts
+        else "待确认：委托单一致性与原始记录一致性审核未获取到有效审核结果"
+    )
 
-    logger.info(f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}")
+    if pending_items and failed_cats:
+        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题，另有 {len(pending_items)} 项待确认）"
+    elif failed_cats:
+        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
+    elif pending_cats:
+        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题，{len(pending_items)} 项待确认）"
+    else:
+        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
+
+    logger.info(
+        f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}, "
+        f"pending_items={len(pending_items)}, failed_cats={failed_cats}, pending_cats={pending_cats}"
+    )
     return SummaryAuditOutput(
         rptResult=rpt_result,
         rptCoverAudit=str(state.rptCoverAudit or ""),
         rptNoAudit=str(state.rptNoAudit or ""),
         NoAudit=str(state.NoAudit or ""),
-        # 委托单一致性/原始记录一致性审核暂不输出
-        rptDataAudit="",
-        DataAudit=[],
+        # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
+        rptDataAudit=rpt_data_audit,
+        DataAudit=data_issues,
         rptStdAudit=str(state.rptStdAudit or ""),
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=str(state.rptDateAudit or ""),
@@ -680,6 +761,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
         tepAudit=lang_issues,
+        InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),
     )

@@ -36,8 +36,6 @@ class GlobalState(BaseModel):
     taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出）")
     sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出）")
     originNo: str = Field(default="", description="原始记录编号（由原始记录编号抽取节点统一产出）")
-    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     # ---- 编码规则 ----
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
@@ -65,16 +63,6 @@ class GlobalState(BaseModel):
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
     qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
-    # ---- 四类审核分组汇聚 ----
-    basicGroupResult: dict = Field(default={}, description="基础信息审核分组汇总结果")
-    multiGroupResult: dict = Field(default={}, description="多源数据审核分组汇总结果")
-    complianceGroupResult: dict = Field(default={}, description="合规性审核分组汇总结果")
-    qualificationGroupResult: dict = Field(default={}, description="资质审核分组汇总结果")
-    # ---- 分组汇聚完成标记（透传收集器用，避免空返回） ----
-    basicGroupDone: str = Field(default="", description="基础信息审核分组汇聚完成标记")
-    multiGroupDone: str = Field(default="", description="多源数据审核分组汇聚完成标记")
-    complianceGroupDone: str = Field(default="", description="合规性审核分组汇聚完成标记")
-    qualificationGroupDone: str = Field(default="", description="资质审核分组汇聚完成标记")
     # ---- 最终汇总 ----
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
@@ -82,8 +70,6 @@ class GlobalState(BaseModel):
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
-    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     DataAudit: List[str] = Field(default=[], description="数据一致性审核问题清单(委托单/原始记录)")
     rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串）")
@@ -518,7 +504,6 @@ class BasicGroupInput(BaseModel):
     """基础信息审核分组节点输入"""
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
-    rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串）")
 
 

@@ -10,7 +10,8 @@ from storage.database.supabase_client import get_supabase_client
 
 from graphs.state import StructuredExtractInput, StructuredExtractOutput
 from graphs.nodes._input_extract_helper import build_report_id
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
+from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -167,14 +168,16 @@ def structured_extract_node(
         title="报告",
     )
 
-    # 按提示词输入（reportText）调用大模型
+    # 按提示词输入（reportText）调用大模型（超长文本裁剪，失败降级不中断）
     result: dict = {}
     if report_text and report_text.strip():
-        raw = call_review_llm(
+        raw, llm_error = safe_call_review_llm(
             ctx, config,
-            {"reportText": report_text},
+            {"reportText": clip_for_llm(report_text, title="报告全文")},
         )
-        if isinstance(raw, dict) and not raw.get("raw"):
+        if llm_error:
+            logger.error("报告结构化抽取调用大模型失败: %s", llm_error)
+        elif isinstance(raw, dict) and not raw.get("raw"):
             result = dict(raw)
         else:
             logger.warning(f"报告结构化抽取未返回有效JSON: {str(raw)[:200]}")

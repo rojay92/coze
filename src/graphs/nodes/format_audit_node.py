@@ -9,7 +9,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import FormatAuditInput, FormatAuditOutput
-from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
+from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -533,11 +534,21 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             InvalidRpt=invalid_flag,
         )
 
-    result = call_review_llm(ctx, config, {"reportText": report_text, "structured_data": state.reportData})
+    result, llm_error = safe_call_review_llm(
+        ctx, config,
+        {"reportText": clip_for_llm(report_text, title="报告全文"), "structured_data": state.reportData},
+    )
     rule_items = _rule_based_items(report_text)
     if rule_items:
         logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
+    if llm_error:
+        logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
     payload = _to_contex_payload(result, rule_items)
+    if llm_error and payload.get("status") == "通过":
+        # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
+        payload["status"] = "待确认"
+        payload["error"] = f"大模型调用失败：{llm_error}"
+
     logger.info(
         "文档内容格式审核完成: status=%s, 非合规项=%d",
         payload.get("status"),

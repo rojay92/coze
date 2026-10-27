@@ -10,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
-from graphs.nodes._audit_utils import build_result
+from graphs.nodes._audit_utils import build_result, clip_for_llm
 
 logger = logging.getLogger(__name__)
 
@@ -357,12 +357,12 @@ def context_audit_node(
         result = call_review_llm(
             ctx,
             config,
-            {"reportText": report_text, "reportData": report_data},
+            {"reportText": clip_for_llm(report_text, title="报告全文"), "reportData": report_data},
         )
     except Exception as exc:
         logger.exception("上下文一致性审核调用大模型失败")
         if not code_items:
-            payload = {"status": "待确认"}
+            payload = {"status": "待确认", "error": f"大模型调用失败：{exc}"}
             return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
         result = {}
 
