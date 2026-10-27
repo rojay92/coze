@@ -29,6 +29,134 @@ _STD_PATTERN = re.compile(
 )
 
 
+_CODE_KEYS: List[str] = ["编号", "标准编号", "标准号", "stdCode", "code"]
+_STATUS_KEYS: List[str] = ["状态", "标准状态", "stdStatus", "status", "时效性"]
+_REPLACE_KEYS: List[str] = ["替代", "替代标准", "被替代", "replace", "replaceStd"]
+
+# 已知标准版本更新兜底表：标准号前缀 -> 现行有效版本
+# 仅作为 LIMS 数据缺失时的兜底，可持续补充高频标准
+_KNOWN_VERSION_UPDATES: Dict[str, str] = {
+    "GB/T50344": "GB/T 50344-2019",
+}
+
+
+def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
+    """从记录中按候选键取首个非空字符串"""
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if isinstance(value, (int, float)):
+            return str(value)
+    return ""
+
+
+def _std_base(code: str) -> str:
+    """提取标准号前缀（不含年份），如 GB/T 50344-2004 -> GB/T50344"""
+    text = _normalize_code(code)
+    match = re.match(r"^([A-Z]+(?:/[A-Z]+)?\d+)-\d{4}$", text)
+    return match.group(1) if match else ""
+
+
+def _std_year(code: str) -> str:
+    """提取标准年份，如 GB/T 50344-2004 -> 2004"""
+    text = _normalize_code(code)
+    match = re.search(r"-(\d{4})$", text)
+    return match.group(1) if match else ""
+
+
+def _lims_standard_lines(standards: Any) -> List[str]:
+    """把 LIMS 标准记录整理为可读文本行"""
+    lines: List[str] = []
+    if not isinstance(standards, list):
+        return lines
+    for idx, raw in enumerate(standards, start=1):
+        if not isinstance(raw, dict):
+            continue
+        code = _first_value(raw, _CODE_KEYS)
+        status = _first_value(raw, _STATUS_KEYS)
+        replace = _first_value(raw, _REPLACE_KEYS)
+        if not code:
+            continue
+        parts: List[str] = [f"{idx}. 标准编号：{code}"]
+        if status:
+            parts.append(f"状态：{status}")
+        if replace:
+            parts.append(f"替代标准：{replace}")
+        lines.append("；".join(parts))
+    return lines
+
+
+def _version_notes(rpt_std: List[str], lims_standards: Any) -> List[str]:
+    """核对报告引用标准版本，返回版本错误说明列表"""
+    notes: List[str] = []
+    rpt_map: Dict[str, str] = {_normalize_code(code): code for code in rpt_std}
+    lims_map: Dict[str, Dict[str, Any]] = {}
+    if isinstance(lims_standards, list):
+        for raw in lims_standards:
+            if not isinstance(raw, dict):
+                continue
+            code = _first_value(raw, _CODE_KEYS)
+            if code:
+                lims_map[_normalize_code(code)] = raw
+
+    flagged_bases: set = set()
+    for norm_code, raw_code in rpt_map.items():
+        base = _std_base(raw_code)
+        # 1) LIMS 明确状态为废止/作废/失效
+        record = lims_map.get(norm_code)
+        if isinstance(record, dict):
+            status = _first_value(record, _STATUS_KEYS)
+            replace = _first_value(record, _REPLACE_KEYS)
+            if status and any(key in status for key in ("废止", "作废", "失效")):
+                notes.append(f"报告引用标准 {raw_code}，LIMS 标准状态为“{status}”")
+                if base:
+                    flagged_bases.add(base)
+            if replace and _normalize_code(replace) != norm_code:
+                notes.append(f"报告引用标准 {raw_code}，LIMS 显示已被 {replace} 替代")
+                if base:
+                    flagged_bases.add(base)
+
+        # 2) 已知版本更新兜底（同一标准号已被 LIMS 标错时不再重复）
+        if base and base in flagged_bases:
+            continue
+        current = _KNOWN_VERSION_UPDATES.get(base)
+        if current:
+            current_year = _std_year(current)
+            report_year = _std_year(raw_code)
+            if current_year and report_year and report_year < current_year:
+                note = f"报告引用标准 {raw_code} 为旧版本，现行有效版本为 {current}"
+                if note not in notes:
+                    notes.append(note)
+
+    # 去重并保持顺序
+    seen: set = set()
+    unique: List[str] = []
+    for note in notes:
+        if note not in seen:
+            seen.add(note)
+            unique.append(note)
+    return unique
+
+
+def _version_details(notes: List[str], rpt_std: List[str], report_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """把版本错误说明转换为全量模式 details 结构"""
+    details: List[Dict[str, Any]] = []
+    sample = str(report_data.get("sampleNo", "") or "").strip()
+    test_item = str(report_data.get("testName", "") or "").strip()
+    for note in notes:
+        details.append(
+            {
+                "sample": sample or "未提供",
+                "testItem": test_item or "未提供",
+                "rptResult": "、".join(rpt_std) if rpt_std else note,
+                "match": False,
+                "note": note,
+            }
+        )
+    return details
+
+
 def _normalize_code(value: str) -> str:
     """归一化标准编号：去空白、统一破折号、大写"""
     text = str(value or "").strip().upper()
@@ -158,6 +286,55 @@ def _normalize_details(items: Any) -> List[Dict[str, Any]]:
     return details
 
 
+def _merge_details(primary: List[Dict[str, Any]], secondary: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """合并 details，按 note+rptResult 去重，保留先出现者"""
+    merged: List[Dict[str, Any]] = []
+    seen: set = set()
+    for item in primary + secondary:
+        key = (str(item.get("note", "")), str(item.get("rptResult", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged
+
+
+def _apply_version_notes(
+    payload: Dict[str, Any],
+    version_notes: List[str],
+    rpt_std: List[str],
+    report_data: Dict[str, Any],
+) -> Dict[str, Any]:
+    """把标准版本错误合并进审核结果，版本错误直接判不通过"""
+    if not version_notes:
+        return payload
+    payload["status"] = _STATUS_FAIL
+    version_summary = "；".join(version_notes)
+    existing = str(payload.get("summary", "") or "").strip()
+    payload["summary"] = f"{existing}；{version_summary}" if existing else version_summary
+    if "details" in payload:
+        old_details = payload.get("details", [])
+        if not isinstance(old_details, list):
+            old_details = []
+        flagged = {
+            _normalize_code(code)
+            for code in rpt_std
+            if any(code in note for note in version_notes)
+        }
+        filtered = [
+            item
+            for item in old_details
+            if not (
+                item.get("match") is True
+                and _normalize_code(str(item.get("rptResult", ""))) in flagged
+            )
+        ]
+        payload["details"] = _merge_details(_version_details(version_notes, rpt_std, report_data), filtered)
+    else:
+        payload["versionIssues"] = version_notes
+    return payload
+
+
 def _dump(payload: Dict[str, Any]) -> str:
     """序列化为 JSON 字符串"""
     return json.dumps(payload, ensure_ascii=False)
@@ -209,6 +386,9 @@ def rpt_standard_audit_node(
 
     rpt_std: List[str] = _report_standards(report_data, report_text)
     org_std: List[str] = _org_standards(std_audit)
+    lims_std: Any = state.limsStandardData.get("standards", []) if isinstance(state.limsStandardData, dict) else []
+    lims_lines: List[str] = _lims_standard_lines(lims_std)
+    version_notes: List[str] = _version_notes(rpt_std, lims_std)
 
     if not rpt_std and not org_std:
         payload = {
@@ -229,6 +409,7 @@ def rpt_standard_audit_node(
     up_params: Dict[str, Any] = {
         "orgStdData": "、".join(org_std) if org_std else "无",
         "rptStdData": "、".join(rpt_std) if rpt_std else "无",
+        "limsStdData": "\n".join(lims_lines) if lims_lines else "无",
         "fileValid": _file_valid(std_audit),
         "testInfo": test_info,
     }
@@ -247,6 +428,7 @@ def rpt_standard_audit_node(
             }
         else:
             payload = _full_mode_payload(report_data, rpt_std, f"报告标准审核调用大模型失败：{exc}")
+        payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
         return RptStandardAuditOutput(rptStdAudit=_dump(payload))
 
     if org_std:
@@ -277,7 +459,8 @@ def rpt_standard_audit_node(
             "rptStd": rpt_from_model,
             "summary": summary,
         }
-        logger.info(f"报告标准审核（一致性模式）完成: status={status}, matched={matched}")
+        payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
+        logger.info(f"报告标准审核（一致性模式）完成: status={payload.get('status')}, matched={matched}")
         return RptStandardAuditOutput(rptStdAudit=_dump(payload))
 
     details = _normalize_details(result.get("details"))
@@ -288,5 +471,6 @@ def rpt_standard_audit_node(
     if not summary:
         summary = "报告检测标准全部现行有效且适配" if status == _STATUS_PASS else "报告存在不可用或不适配的检测标准"
     payload = {"status": status, "summary": summary, "details": details}
-    logger.info(f"报告标准审核（全量模式）完成: status={status}, 明细数={len(details)}")
+    payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
+    logger.info(f"报告标准审核（全量模式）完成: status={payload.get('status')}, 明细数={len(payload.get('details', []))}")
     return RptStandardAuditOutput(rptStdAudit=_dump(payload))

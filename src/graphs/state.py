@@ -450,6 +450,7 @@ class RptStandardAuditInput(BaseModel):
     reportData: dict = Field(default={}, description="报告结构化数据（detectionStandards 等检测依据标准）")
     reportText: str = Field(default="", description="报告全文文本（标准编号正则兜底）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串），有 standard_review 时报告侧只做一致性比对")
+    limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards 列表，含现行/废止/替代标准），用于版本号核对")
     lyName: Optional[str] = Field(default=None, description="领域名称（判断标准适配性的样品类型依据）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（判断标准适配性的依据）")
 
