@@ -1,6 +1,7 @@
 """审核节点：上下文一致性审核（大模型实现，核查报告抽取的关键数据在全文重复出现时是否一致）"""
 import json
 import logging
+import re
 from typing import Any, Dict, List, Tuple
 
 from langchain_core.runnables import RunnableConfig
@@ -61,6 +62,230 @@ def _infer_type(field: str, summary: str) -> str:
     if any(word in text for word in ("等级", "数值", "强度", "抗渗", "尺寸", "数量", "规格")):
         return "数值不一致"
     return "字段不一致"
+
+
+# ===================== 仪器设备「名称—编号」配对确定性核查 =====================
+# 背景：reportData.equipment 是列表型字段，大模型容易整段忽略，
+# 导致正文中「全站仪（5M，ZDJC-F2771）」这类"编号实际属于另一台仪器"的上下文不一致漏检。
+# 因此用代码做确定性兜底，再与大模型结果合并。
+_STANDARD_PREFIXES: Tuple[str, ...] = (
+    "GB", "JGJ", "DBJ", "DB", "CECS", "CJJ", "JTG", "TB", "SL", "DL", "HG", "SH",
+    "ISO", "ASTM", "EN", "BS", "JIS", "JB", "QB", "YB", "FZ", "QX", "HJ", "WS",
+)
+# 仪器编号样式：字母前缀 + 分隔符 + 数字，如 ZDJC-F2771 / ZDJC-2966
+_CODE_TOKEN_RE = re.compile(r"[A-Za-z]{1,10}[A-Za-z0-9]*(?:[-—_－/][A-Za-z0-9]+)+")
+# 名称后紧跟的括号内容，如 全站仪（5M，ZDJC-F2771）
+_PAREN_TAIL_RE = re.compile(r"^\s*[（(]([^）)]{0,80})[）)]")
+_NAME_KEYS: Tuple[str, ...] = ("name", "equipName", "equipmentName", "instrumentName", "仪器名称")
+_NO_KEYS: Tuple[str, ...] = ("no", "number", "code", "equipNo", "instrumentNo", "编号")
+# 括号内出现这些词说明不是仪器编号（如检定证书编号、有效期），不纳入配对核查
+_NON_EQUIP_KEYWORDS: Tuple[str, ...] = (
+    "证书", "检定", "校准", "有效期", "电话", "合同", "资质", "报告编号", "委托编号", "任务编号", "样品编号",
+)
+
+
+def _norm_code(code: Any) -> str:
+    """编号归一：去分隔符与空白并转大写，用于配对比较"""
+    return re.sub(r"[\s\-—_－/]", "", str(code or "")).upper()
+
+
+def _code_head(token: str) -> str:
+    match = re.match(r"[A-Za-z]+", token or "")
+    return match.group(0).upper() if match else ""
+
+
+def _is_equipment_code(token: str) -> bool:
+    """判断 token 是否像仪器编号：排除标准编号（GB/JGJ…）与纯型号（5M）"""
+    if not any(ch.isdigit() for ch in token):
+        return False
+    if _code_head(token) in _STANDARD_PREFIXES:
+        return False
+    digits = sum(1 for ch in token if ch.isdigit())
+    letters = sum(1 for ch in token if ch.isalpha())
+    return letters >= 2 and digits >= 2 and len(_norm_code(token)) >= 5
+
+
+def _extract_codes(text: str) -> List[str]:
+    """从文本片段中提取仪器编号（去重保序）"""
+    codes: List[str] = []
+    seen: set = set()
+    for match in _CODE_TOKEN_RE.finditer(text or ""):
+        token = match.group(0)
+        if not _is_equipment_code(token):
+            continue
+        key = _norm_code(token)
+        if key in seen:
+            continue
+        seen.add(key)
+        codes.append(token)
+    return codes
+
+
+def _equipment_pairs(report_data: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """从 reportData.equipment 解析 (仪器名称, 仪器编号) 列表，兼容 list/dict 两种结构"""
+    raw: Any = report_data.get("equipment")
+    pairs: List[Tuple[str, str]] = []
+    if isinstance(raw, dict):
+        for name, number in raw.items():
+            pairs.append((str(name).strip(), str(number).strip()))
+        return pairs
+    if not isinstance(raw, list):
+        return pairs
+
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = ""
+        for key in _NAME_KEYS:
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                name = value.strip()
+                break
+        number = ""
+        for key in _NO_KEYS:
+            value = item.get(key)
+            if isinstance(value, str) and value.strip():
+                number = value.strip()
+                break
+        if name:
+            pairs.append((name, number))
+    return pairs
+
+
+def _snippet(text: str, start: int, end: int) -> str:
+    """截取用于 summary 定位的原文片段"""
+    raw = text[start:end].replace("\n", " ").strip()
+    return raw[:60]
+
+
+def _check_equipment_consistency(report_text: str, report_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """仪器设备名称与编号配对一致性核查（确定性规则，不依赖大模型）
+
+    核查两类问题：
+    1. 正文中「仪器名称（规格，编号）」括号内的编号与该名称在 reportData 中的编号不一致；
+    2. 表格/行内同一行只出现一台仪器名称，但该行编号属于另一台仪器。
+    """
+    pairs = _equipment_pairs(report_data)
+    if not pairs or not report_text.strip():
+        return []
+
+    code_owner: Dict[str, str] = {}
+    name_to_no: Dict[str, str] = {}
+    for name, number in pairs:
+        name_to_no.setdefault(_norm_code_name(name), number)
+        if number:
+            code_owner.setdefault(_norm_code(number), name)
+
+    findings: List[Dict[str, Any]] = []
+    seen_keys: set = set()
+
+    def _append(name: str, expected: str, wrong_code: str, owner: str, snippet: str, match: str = "不通过") -> None:
+        dedup_key = f"{_norm_code_name(name)}|{_norm_code(wrong_code)}"
+        if dedup_key in seen_keys:
+            return
+        seen_keys.add(dedup_key)
+        if owner and _norm_code_name(owner) != _norm_code_name(name):
+            detail = (
+                f"正文「{snippet}」处将编号 {wrong_code} 标注给「{name}」，"
+                f"而报告结构化数据中该编号登记为「{owner}」的编号"
+            )
+        else:
+            detail = f"正文「{snippet}」处的编号 {wrong_code} 与「{name}」的编号不一致"
+        if expected:
+            detail = f"{detail}；「{name}」的编号应为 {expected}"
+        findings.append({
+            "aNo": len(findings) + 1,
+            "field": f"仪器设备-{name}",
+            "match": match,
+            "type": "编号不一致",
+            "summary": detail,
+        })
+
+    # 规则 1：名称后紧跟括号，括号内含仪器编号
+    # 仅在高置信场景判定不通过：编号实际属于另一台仪器，或括号内明确标注为「编号」且与登记编号冲突
+    for name, number in pairs:
+        expected_code = _norm_code(number)
+        for match in re.finditer(re.escape(name), report_text):
+            tail = report_text[match.end(): match.end() + 80]
+            paren = _PAREN_TAIL_RE.match(tail)
+            if not paren:
+                continue
+            paren_text = paren.group(1)
+            codes = _extract_codes(paren_text)
+            if not codes:
+                continue
+            hit_end = match.end() + len(paren.group(0))
+            snippet = _snippet(report_text, match.start(), hit_end)
+            for code in codes:
+                key = _norm_code(code)
+                if expected_code and key == expected_code:
+                    break
+                owner = code_owner.get(key, "")
+                if owner and _norm_code_name(owner) != _norm_code_name(name):
+                    _append(name, number, code, owner, snippet)
+                    break
+                if expected_code and "编号" in paren_text and not any(
+                    word in paren_text for word in _NON_EQUIP_KEYWORDS
+                ):
+                    _append(name, number, code, "", snippet)
+                    break
+
+    # 规则 2：行内只出现一台仪器名称，但该行编号属于另一台仪器
+    known_names = [name for name, _ in pairs if name]
+    for line in report_text.splitlines():
+        stripped = line.strip()
+        if not stripped or len(stripped) > 300:
+            continue
+        line_names = [name for name in known_names if name in stripped]
+        if len(line_names) != 1:
+            continue
+        name = line_names[0]
+        number = name_to_no.get(_norm_code_name(name), "")
+        expected_code = _norm_code(number)
+        if not expected_code:
+            continue
+        codes = _extract_codes(stripped)
+        if not codes:
+            continue
+        if expected_code in [_norm_code(code) for code in codes]:
+            continue
+        for code in codes:
+            key = _norm_code(code)
+            owner = code_owner.get(key, "")
+            if owner and _norm_code_name(owner) != _norm_code_name(name):
+                _append(name, number, code, owner, stripped[:60])
+                break
+
+    return findings
+
+
+def _norm_code_name(name: str) -> str:
+    """仪器名称归一：去空白与括号补充说明，便于配对比较"""
+    text = re.sub(r"[\s　]+", "", str(name or ""))
+    text = re.sub(r"[（(].*?[)）]", "", text)
+    return text
+
+
+def _merge_items(
+    code_items: List[Dict[str, Any]], llm_items: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """合并代码核查项与大模型审核项：代码结论优先，避免同一问题重复上报"""
+    merged: List[Dict[str, Any]] = list(code_items)
+    flagged_names: List[str] = []
+    for item in code_items:
+        field = str(item.get("field", ""))
+        flagged_names.append(_norm_code_name(field.replace("仪器设备-", "")))
+
+    for item in llm_items:
+        field = str(item.get("field", ""))
+        hit = any(name and name in _norm_code_name(field) for name in flagged_names)
+        if hit:
+            continue
+        merged.append(item)
+
+    for idx, item in enumerate(merged, start=1):
+        item["aNo"] = idx
+    return merged
 
 
 def _parse_items(result: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -125,6 +350,9 @@ def context_audit_node(
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
+    # 先做仪器设备「名称—编号」配对的确定性核查（大模型对列表型字段易漏检，代码兜底）
+    code_items = _check_equipment_consistency(report_text, report_data)
+
     try:
         result = call_review_llm(
             ctx,
@@ -133,10 +361,13 @@ def context_audit_node(
         )
     except Exception as exc:
         logger.exception("上下文一致性审核调用大模型失败")
-        payload = {"status": "待确认"}
-        return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
+        if not code_items:
+            payload = {"status": "待确认"}
+            return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
+        result = {}
 
-    items, flat_issues = _parse_items(result)
+    llm_items, flat_issues = _parse_items(result)
+    items = _merge_items(code_items, llm_items)
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")
@@ -152,9 +383,10 @@ def context_audit_node(
     if items:
         payload["non_compliant_items"] = items
     logger.info(
-        "上下文一致性审核完成: status=%s, 不一致项=%d, 待确认项=%d",
+        "上下文一致性审核完成: status=%s, 不一致项=%d, 待确认项=%d, 其中仪器配对代码核查项=%d",
         status,
         fail_count,
         pending_count,
+        len(code_items),
     )
     return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
