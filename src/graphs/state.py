@@ -41,6 +41,7 @@ class GlobalState(BaseModel):
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
+    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}，用于区分接口失败与委托单缺失")
     originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
     standardCodes: list = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点从 detectionStandards 映射产出），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
@@ -59,6 +60,7 @@ class GlobalState(BaseModel):
     limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_test type=3 获取并字段化）")
     coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
     limsSealData: List[str] = Field(default=[], description="报告印章文本列表（经 dzm_lims_http_request_test type=6 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
+    limsSealStatus: dict = Field(default={}, description="LIMS 报告印章取数状态：{status: ok|empty|error, message, count, elapsedMs}，用于区分接口失败与无印章")
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
@@ -249,8 +251,7 @@ class CoverExtractOutput(BaseModel):
 
 class CoverLimsFetchInput(BaseModel):
     """LIMS 封面获取节点输入"""
-    reportCode: str = Field(default="", description="提取到的报告编号（LIMS 请求体 reportCode 取值，为空时由 reportNo 映射生成）")
-    reportNo: str = Field(default="", description="报告编号（映射源，来自上游编号抽取节点 number_extract）")
+    reportNo: str = Field(default="", description="报告编号（来自上游编号抽取节点 number_extract，节点内映射为 LIMS 请求体 reportCode）")
 
 
 class CoverLimsFetchOutput(BaseModel):
@@ -267,6 +268,7 @@ class ReportSealFetchInput(BaseModel):
 class ReportSealFetchOutput(BaseModel):
     """报告印章获取(LIMS)节点输出"""
     limsSealData: List[str] = Field(..., description="报告印章文本列表，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]")
+    limsSealStatus: dict = Field(default={}, description="印章取数状态：{status: ok|empty|error, message, count, elapsedMs}；error 表示接口失败，empty 表示接口正常但无印章数据")
 
 
 class AuxStructuredExtractInput(BaseModel):
@@ -351,6 +353,7 @@ class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
+    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}；error/empty 时审核降级为待确认")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据")
 
 
@@ -489,6 +492,7 @@ class QualificationAuditInput(BaseModel):
     lyName: str = Field(default="", description="领域名称")
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围获取节点）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
+    limsSealStatus: dict = Field(default={}, description="LIMS 印章取数状态：{status: ok|empty|error, message}；error/empty 时资质审核降级为待确认")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
     coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测依据/检测日期兜底取值）")
@@ -763,3 +767,4 @@ class EntrustFetchInput(BaseModel):
 class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
+    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}；error 表示接口调用失败，empty 表示接口正常但无委托单数据")

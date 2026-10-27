@@ -14,7 +14,6 @@ from graphs.nodes._crosscheck_utils import (
     MATCH_PENDING,
     MATCH_SAME,
     SIDE_ORIGIN,
-    STATUS_INVALID,
     build_payload,
     compare_dimension,
     first_values,
@@ -139,7 +138,7 @@ def _date_dimension(sd: Dict[str, Any], osd: Dict[str, Any], esd: Dict[str, Any]
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单一致性审核
-    desc: 先判断委托单是否存在（LIMS 委托单结构化数据是否有有效内容），缺失时直接判定不合规；存在时对委托单（entrustData）、原始记录（originRecordData）、报告（reportData）三方做交叉比对，重点审核工程信息、委托单位、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
+    desc: 先读取 LIMS 委托单取数状态，取数失败或无委托单数据时降级为待确认并说明原因（不直接判定不合规）；取到委托单时对委托单（entrustData）、原始记录（originRecordData）、报告（reportData）三方做交叉比对，重点审核工程信息、委托单位、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
     integrations: LIMS系统数据获取
     """
     ctx = runtime.context
@@ -149,26 +148,37 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
     osd: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    fetch_status: Dict[str, Any] = state.entrustFetchStatus if isinstance(state.entrustFetchStatus, dict) else {}
+    fetch_state: str = str(fetch_status.get("status") or "").strip()
+    fetch_message: str = str(fetch_status.get("message") or "").strip()
+    fetch_report_no: str = str(fetch_status.get("reportNo") or "").strip()
 
-    # 委托单缺失（结构化数据为空）：直接判定不合规，无法完成三方比对
+    # 委托单缺失（结构化数据为空）：区分「接口取数失败」与「接口正常但无委托单数据」，统一降级为待确认
     if not has_content(esd):
+        if fetch_state == "error":
+            reason_text: str = f"LIMS 委托单接口取数失败（{fetch_message or '未知错误'}）"
+        else:
+            reason_text = (
+                f"LIMS 未返回委托单数据（报告编号 {fetch_report_no or '未知'}）"
+                "，可能是报告编号不在 LIMS 系统中或委托单尚未录入"
+            )
         payload: Dict[str, Any] = {
-            "status": STATUS_INVALID,
-            "matched": "无委托单文件",
-            "summary": "未取到委托单结构化数据，无法对委托单、原始记录、报告三方信息做交叉比对，判定为不合规",
+            "status": MATCH_PENDING,
+            "matched": MATCH_PENDING,
+            "summary": f"{reason_text}，无法对委托单、原始记录、报告三方信息做交叉比对，本次判定为待确认",
             "comparisons": [
                 {
                     "dimension": "委托单",
-                    "matched": "无委托单文件",
+                    "matched": MATCH_PENDING,
                     "orgValue": ["未提取到"] if not has_content(osd) else [first_str(osd.get("recordNo")) or "已提取"],
                     "rptValue": ["未提取到"] if not has_content(sd) else [first_str(sd.get("reportNo")) or "已提取"],
-                    "entrustValue": "无委托单文件",
-                    "status": MATCH_DIFF,
-                    "summary": "委托单结构化数据缺失，三方一致性审核无法开展",
+                    "entrustValue": "未取到",
+                    "status": MATCH_PENDING,
+                    "summary": reason_text,
                 }
             ],
         }
-        logger.info("委托单一致性审核：委托单结构化数据缺失，判定不合规")
+        logger.warning("委托单一致性审核：%s，判定为待确认（fetchState=%s）", reason_text, fetch_state)
         return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))
 
     comparisons: List[Dict[str, Any]] = []

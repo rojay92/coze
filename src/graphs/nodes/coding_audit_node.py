@@ -99,10 +99,13 @@ def _filter_failures(details: Any) -> List[Dict[str, str]]:
     return items
 
 
-def _side_payload(items: List[Dict[str, str]], pending: bool = False) -> Dict[str, Any]:
-    """组装单侧结果：{details, status}"""
+def _side_payload(items: List[Dict[str, str]], pending: bool = False, reason: str = "") -> Dict[str, Any]:
+    """组装单侧结果：{details, status[, reason]}"""
     if pending:
-        return {"details": [], "status": "待确认"}
+        payload: Dict[str, Any] = {"details": [], "status": "待确认"}
+        if reason:
+            payload["reason"] = reason
+        return payload
     return {"details": items, "status": "不通过" if items else "通过"}
 
 
@@ -130,12 +133,12 @@ def _audit_side(
 
     if llm_error:
         logger.error(f"编码规则审核({side_name})调用大模型失败: {llm_error}")
-        return _side_payload([], pending=True)
+        return _side_payload([], pending=True, reason=f"大模型调用失败：{llm_error}")
     if not isinstance(result, dict) or result.get("raw"):
         logger.warning(
             f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"
         )
-        return _side_payload([], pending=True)
+        return _side_payload([], pending=True, reason="大模型未返回有效 JSON，无法判定编码合规性")
 
     items = _filter_failures(result.get("details"))
     return _side_payload(items)
@@ -170,7 +173,7 @@ def coding_audit_node(
         if business_type:
             reason += f"（领域名称lyName: {business_type}）"
         logger.warning(f"编码规则审核跳过: {reason}")
-        pending: Dict[str, Any] = _side_payload([], pending=True)
+        pending: Dict[str, Any] = _side_payload([], pending=True, reason=reason)
         return CodingAuditOutput(
             rptNoAudit=_to_json(pending),
             NoAudit=_to_json(pending) if origin_available else "",

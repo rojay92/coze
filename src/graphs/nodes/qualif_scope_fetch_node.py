@@ -16,9 +16,9 @@ from graphs.state import QualifScopeFetchInput, QualifScopeFetchOutput
 logger = logging.getLogger(__name__)
 
 # 资源库工作流：领域映射（mapping_tbl，入参 lyName → 出参 output）
-_WF_LYNAME_MAPPING: str = "7699753218885156899"
+_WF_LYNAME_MAPPING: str = os.getenv("QUALIF_LYNAME_MAPPING_WORKFLOW_ID", "7699753218885156899")
 # 资源库工作流：资质范围检索（入参 domain → 出参 output 数组）
-_WF_QUALIFICATION: str = "7698428027038056498"
+_WF_QUALIFICATION: str = os.getenv("QUALIF_SCOPE_WORKFLOW_ID", "7698428027038056498")
 
 _MAPPING_TIMEOUT: int = 60
 _QUALIFICATION_TIMEOUT: int = 60

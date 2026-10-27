@@ -61,7 +61,7 @@ def cover_lims_fetch_node(
     del ctx, config  # 本节点为纯代码节点，不使用上下文与模型配置
 
     started_at: float = time.time()
-    mapped_code: str = _to_report_code(state.reportCode) or _to_report_code(state.reportNo)
+    mapped_code: str = _to_report_code(state.reportNo)
     report_no: str = str(state.reportNo or "").strip()
 
     logger.info(f"LIMS 封面获取开始, reportNo={report_no}, reportCode={mapped_code}")
@@ -75,7 +75,8 @@ def cover_lims_fetch_node(
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")
-    fields: Dict[str, Any] = result.get("fields") if isinstance(result.get("fields"), dict) else {}
+    fields_raw: Any = result.get("fields")
+    fields: Dict[str, Any] = fields_raw if isinstance(fields_raw, dict) else {}
     message: str = str(result.get("message") or "")
     cover_text: str = str(result.get("text") or "")
 

@@ -228,8 +228,13 @@ def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
         logger.info(f"{title}文本为空，跳过知识库存入")
         return doc_ids
     client = KnowledgeClient(config=Config(), ctx=ctx)
-    doc = KnowledgeDocument(source=DataSourceType.TEXT, raw_data=str(text).strip())
-    chunk_config = ChunkConfig(separator="\n", max_tokens=2000, remove_extra_spaces=False)
+    doc = KnowledgeDocument(source=DataSourceType.TEXT, raw_data=str(text).strip(), uri=None, url=None)
+    chunk_config = ChunkConfig(
+        separator="\n",
+        max_tokens=2000,
+        remove_extra_spaces=False,
+        remove_urls_emails=False,
+    )
     response = client.add_documents(documents=[doc], table_name="coze_doc_knowledge", chunk_config=chunk_config)
     if response is None or getattr(response, "code", None) not in (0, None):
         msg = getattr(response, "msg", "未知错误")

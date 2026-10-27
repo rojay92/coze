@@ -106,7 +106,7 @@ def _normalize_equipment(result: dict) -> List[dict]:
 
 
 def _pick_number(unified: str, raw_val: Any) -> str:
-    """编号取值：优先使用编号抽取节点产出的统一变量，其次大模型输出兜底"""
+    """编号取值：优先使用编号抽取节点产出的统一变量，其次大模型输出兜底；空容器/脏值统一归一为空串"""
     if unified and unified.strip():
         return unified.strip()
     if isinstance(raw_val, list):
@@ -117,7 +117,13 @@ def _pick_number(unified: str, raw_val: Any) -> str:
                 s = _first_str(it.get("value"))
                 if s:
                     return s
-    return _safe_str(raw_val).strip()
+        return ""
+    if isinstance(raw_val, dict):
+        return _first_str(raw_val.get("value"), raw_val.get("reportNo"), raw_val.get("no"))
+    text: str = _safe_str(raw_val).strip()
+    if text in ("[]", "{}", "None", "null", "-"):
+        return ""
+    return text
 
 
 def _write_row(client, table_name: str, row: Dict[str, Any], conflict_col: str) -> Dict[str, Any]:

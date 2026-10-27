@@ -1,0 +1,184 @@
+"""工作流契约测试（离线，不调用任何外部服务）。
+
+覆盖：
+1. 主图可加载且为 DAG；
+2. 节点函数签名符合平台规范（3 参数、Runtime[Context]、入参/出参为独立 BaseModel）；
+3. 并行分支输出字段无冲突（避免 LangGraph 并行写同一状态键）；
+4. 大模型配置文件合法（config.model / sp / up / tools）；
+5. GraphOutput 中审核结论字段均有节点产出。
+"""
+
+import ast
+import glob
+import json
+import os
+import re
+import sys
+from typing import Dict, List, Set
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+
+def _import_graph():
+    import graphs.graph as graph_module
+
+    return graph_module
+
+
+def _state_classes() -> Dict[str, List[str]]:
+    state_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "state.py")
+    with open(state_path, encoding="utf-8") as fd:
+        tree = ast.parse(fd.read())
+    classes: Dict[str, List[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            classes[node.name] = [
+                stmt.target.id
+                for stmt in node.body
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            ]
+    return classes
+
+
+def _node_functions() -> Dict[str, ast.FunctionDef]:
+    pattern = os.path.join(os.path.dirname(__file__), "..", "graphs", "nodes", "*.py")
+    functions: Dict[str, ast.FunctionDef] = {}
+    for path in glob.glob(pattern):
+        with open(path, encoding="utf-8") as fd:
+            tree = ast.parse(fd.read())
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name.endswith("_node"):
+                functions[node.name] = node
+    return functions
+
+
+def test_main_graph_is_dag() -> None:
+    graph_module = _import_graph()
+    assert len(graph_module.main_graph.nodes) > 0
+    builder = graph_module.builder
+    edges = [(u, v) for u, v in builder.edges if isinstance(u, str) and isinstance(v, str)]
+    adjacency: Dict[str, Set[str]] = {}
+    for src, dst in edges:
+        adjacency.setdefault(src, set()).add(dst)
+
+    state: Dict[str, int] = {}
+
+    def visit(node: str) -> None:
+        state[node] = 1
+        for nxt in adjacency.get(node, set()):
+            assert state.get(nxt, 0) != 1, f"主图存在环: {node} -> {nxt}"
+            if state.get(nxt, 0) == 0:
+                visit(nxt)
+        state[node] = 2
+
+    for start in list(adjacency.keys()):
+        if state.get(start, 0) == 0:
+            visit(start)
+
+
+def test_node_signatures() -> None:
+    functions = _node_functions()
+    assert functions, "未发现节点函数"
+    for name, func in functions.items():
+        args = [arg.arg for arg in func.args.args]
+        assert args[:3] == ["state", "config", "runtime"], f"{name} 参数应为 (state, config, runtime)"
+        annotations = [ast.unparse(arg.annotation) if arg.annotation else None for arg in func.args.args]
+        assert annotations[2] == "Runtime[Context]", f"{name} runtime 应标注 Runtime[Context]"
+        assert annotations[0] not in (None, "GlobalState", "dict", "str"), f"{name} 入参需为独立 Input 类型"
+        assert func.returns is not None, f"{name} 缺少返回类型"
+        returns = ast.unparse(func.returns)
+        assert returns not in ("GlobalState", "dict", "str", "list"), f"{name} 出参需为独立 Output 类型"
+        assert returns != annotations[0], f"{name} 入参与出参类型不能相同"
+
+
+def test_state_types_exist() -> None:
+    classes = _state_classes()
+    for name, func in _node_functions().items():
+        input_type = ast.unparse(func.args.args[0].annotation)
+        output_type = ast.unparse(func.returns)
+        assert input_type in classes, f"{name} 入参类型 {input_type} 未在 state.py 定义"
+        assert output_type in classes, f"{name} 出参类型 {output_type} 未在 state.py 定义"
+
+
+def test_parallel_branch_outputs_do_not_conflict() -> None:
+    graph_module = _import_graph()
+    classes = _state_classes()
+    graph_source_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "graph.py")
+    with open(graph_source_path, encoding="utf-8") as fd:
+        graph_source = fd.read()
+    node_to_func = dict(re.findall(r'add_node\("([^"]+)",\s*([A-Za-z_0-9]+)', graph_source))
+    node_returns = {
+        name: ast.unparse(func.returns) for name, func in _node_functions().items()
+    }
+
+    def outputs(node_name: str) -> Set[str]:
+        func_name = node_to_func.get(node_name)
+        if not func_name or func_name not in node_returns:
+            return set()
+        return set(classes.get(node_returns[func_name], []))
+
+    builders: Dict[str, List[str]] = {}
+    for src, dst in graph_module.builder.edges:
+        if isinstance(src, str) and isinstance(dst, str) and src != "__start__":
+            builders.setdefault(src, []).append(dst)
+
+    for parent, children in builders.items():
+        if len(children) < 2:
+            continue
+        owner: Dict[str, str] = {}
+        for child in children:
+            for field in outputs(child):
+                assert field not in owner, (
+                    f"并行写冲突：{parent} 的子节点 {owner[field]} 与 {child} 都会写字段 {field}"
+                )
+                owner[field] = child
+
+
+def test_llm_configs_valid() -> None:
+    config_dir = os.path.join(os.path.dirname(__file__), "..", "..", "config")
+    files = sorted(glob.glob(os.path.join(config_dir, "*.json")))
+    assert files, "未找到任何大模型配置文件"
+    for path in files:
+        with open(path, encoding="utf-8") as fd:
+            cfg = json.load(fd)
+        name = os.path.basename(path)
+        assert isinstance(cfg.get("config"), dict), f"{name} 缺少 config 对象"
+        assert cfg["config"].get("model"), f"{name} 缺少 model"
+        assert isinstance(cfg.get("sp"), str) and cfg["sp"].strip(), f"{name} sp 为空"
+        assert isinstance(cfg.get("up"), str) and cfg["up"].strip(), f"{name} up 为空"
+        assert isinstance(cfg.get("tools", []), list), f"{name} tools 必须为数组"
+
+
+def test_graph_output_fields_have_producer() -> None:
+    graph_module = _import_graph()
+    output_fields = set(graph_module.GraphOutput.model_fields.keys())
+    nodes = set(graph_module.main_graph.nodes.keys())
+    assert "summary" in nodes
+    # 汇总节点负责产出绝大多数审核结论字段
+    produced = {
+        "rptResult",
+        "rptCoverAudit",
+        "rptNoAudit",
+        "NoAudit",
+        "rptDataAudit",
+        "DataAudit",
+        "rptStdAudit",
+        "StdAudit",
+        "rptDateAudit",
+        "DateAudit",
+        "rptContexAudit",
+        "contexAudit",
+        "rptDevAudit",
+        "DevAudit",
+        "rptJudgAudit",
+        "tepAudit",
+        "InvalidQual",
+        "InvalidOrg",
+        "InvalidRpt",
+        "reportUrl",
+        "inputError",
+        "reportNoData",
+        "originNoData",
+    }
+    missing = output_fields - produced
+    assert not missing, f"GraphOutput 存在无节点产出的字段: {sorted(missing)}"

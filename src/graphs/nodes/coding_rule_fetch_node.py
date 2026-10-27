@@ -20,7 +20,7 @@ from graphs.state import CodingRuleFetchInput, CodingRuleFetchOutput
 logger = logging.getLogger(__name__)
 
 # 资源库编码规则检索工作流（dzm_number_rules_search：入参 lyName 领域名称，出参 output）
-CODING_RULE_WORKFLOW_ID: str = "7696039798683680819"
+CODING_RULE_WORKFLOW_ID: str = os.getenv("CODING_RULE_WORKFLOW_ID", "7696039798683680819")
 
 # 工作区知识库编码规则数据集名称
 CODING_RULES_TABLE: str = "coding_rules"

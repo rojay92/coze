@@ -143,10 +143,11 @@ def validate_code(rule: str, value: str) -> tuple:
     prefix = prefix_match.group(1).lower() if prefix_match else ""
     # 提取示例编号中的纯字母前缀 + 数字段位宽
     example_match = re.search(r"如\s*([A-Za-z]{1,4}\d[\w]*)", rule)
-    expected_prefix = None
+    expected_prefix: Optional[str] = None
     if example_match:
         ex = example_match.group(1)
-        expected_prefix = re.match(r"[A-Za-z]+", ex).group(0).lower() if re.match(r"[A-Za-z]+", ex) else None
+        ex_prefix_match = re.match(r"[A-Za-z]+", ex)
+        expected_prefix = ex_prefix_match.group(0).lower() if ex_prefix_match else None
     if expected_prefix:
         if not val.lower().startswith(expected_prefix):
             return False, f"编号前缀应为 {expected_prefix.upper()}，实际为 {val}"

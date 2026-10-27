@@ -484,16 +484,19 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
         file_name="audit_report.html",
         content_type="text/html; charset=utf-8",
     )
-    url = storage.generate_presigned_url(key=key, expire_time=86400)
-    logger.info(f"审核结果网页已上传，key={key}")
+    url = storage.generate_presigned_url(key=key, expire_time=604800)
+    logger.info(f"审核结果网页已上传，key={key}（预签名有效期 7 天，过期后可用 report_key 重新签发）")
 
-    # 回填 report_records.report_url（失败仅告警，不阻断）
+    # 回填 report_records.report_url / report_key（失败仅告警，不阻断）
+    # report_key 用于预签名 URL 过期后重新签发访问链接
     report_id = (state.reportId or "").strip()
     if report_id:
         try:
             client = get_supabase_client()
-            client.table("report_records").update({"report_url": url}).eq("report_id", report_id).execute()
-            logger.info(f"已回填 report_records.report_url, report_id={report_id}")
+            client.table("report_records").update(
+                {"report_url": url, "report_key": key}
+            ).eq("report_id", report_id).execute()
+            logger.info(f"已回填 report_records.report_url / report_key, report_id={report_id}")
         except Exception as e:
             logger.warning(f"回填 report_records.report_url 失败（不阻断）: {e}")
 

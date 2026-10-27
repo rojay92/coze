@@ -188,37 +188,44 @@ def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
     return standards
 
 
-def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
-    """获取委托单结构化数据（LIMS 系统接口 type=5，按报告编号查询）
+def fetch_entrust_detail(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
+    """获取委托单结构化数据并返回取数状态（LIMS 系统接口 type=5，按报告编号查询）
 
     调用 LIMS 测试环境工作流 dzm_lims_http_request_test（_LIMS_TEST_WORKFLOW_ID，type=5）。
     请求体固定为 `{"reportCode": 报告编号}`（reportCode 由报告编号 reportNo 映射）。
-    出参为 `entrustInfo`（JSON 字符串，形如
-    `{"code":"00000","data":{...},"msg":"..."}`），
-    本函数会剥离外层包装，返回 `data` 内的业务字段；接口异常/无数据时返回 {}。
+    出参为 `entrustInfo`（JSON 字符串，形如 `{"code":"00000","data":{...},"msg":"..."}`）。
+
+    返回 {"status": ok|empty|error, "message": str, "data": dict}：
+    - ok：取到委托单业务字段；
+    - empty：编号缺失或接口正常但无委托单数据；
+    - error：接口调用失败或返回非 00000 错误码。
     """
     report_code_text: str = (report_no or "").strip()
     if not report_code_text:
-        return {}
+        return {"status": "empty", "message": "缺少报告编号，无法向 LIMS 查询委托单", "data": {}}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
     target_workflow: str = workflow_id or _LIMS_TEST_WORKFLOW_ID
     data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=target_workflow)
     if data is None:
         logger.warning("LIMS 委托单接口调用失败(type=%s, reportCode=%s)", LIMS_TYPE_ENTRUST, report_code_text)
-        return {}
+        return {"status": "error", "message": "LIMS 委托单接口调用失败（网络异常或返回错误码）", "data": {}}
 
     payload: Dict[str, Any] = _parse_dict_field(data, LIMS_FIELD_ENTRUST)
     if not payload:
         payload = _parse_dict_field(data, "entrust")
     if not payload:
-        return {}
+        return {"status": "empty", "message": "LIMS 委托单接口未返回 entrustInfo 字段", "data": {}}
 
     rpc_code: str = str(payload.get("code", "") or "").strip()
     rpc_msg: str = str(payload.get("msg", "") or "").strip()
     if rpc_code and rpc_code != "00000":
         logger.warning("LIMS 委托单接口返回异常: code=%s, msg=%s", rpc_code, rpc_msg)
-        return {}
+        return {
+            "status": "error",
+            "message": f"LIMS 委托单接口返回异常: code={rpc_code}, msg={rpc_msg}",
+            "data": {},
+        }
 
     inner: Any = payload.get("data")
     if isinstance(inner, str):
@@ -227,13 +234,27 @@ def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = 
         except Exception:
             inner = None
     if isinstance(inner, dict):
-        return inner
+        if not inner:
+            return {"status": "empty", "message": "LIMS 委托单接口返回空数据", "data": {}}
+        return {"status": "ok", "message": "", "data": inner}
     if isinstance(inner, list) and inner and isinstance(inner[0], dict):
         first_item = inner[0]
-        return first_item if isinstance(first_item, dict) else {}
+        if isinstance(first_item, dict) and first_item:
+            return {"status": "ok", "message": "", "data": first_item}
+        return {"status": "empty", "message": "LIMS 委托单接口返回空数据", "data": {}}
 
     noise_keys: List[str] = ["requestId", "code", "msg", "errno", "data", "success"]
-    return {k: v for k, v in payload.items() if k not in noise_keys}
+    fallback: Dict[str, Any] = {k: v for k, v in payload.items() if k not in noise_keys}
+    if not fallback:
+        return {"status": "empty", "message": "LIMS 委托单接口未返回业务字段", "data": {}}
+    return {"status": "ok", "message": "", "data": fallback}
+
+
+def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
+    """获取委托单结构化数据（兼容接口，仅返回业务数据，不返回状态）；接口异常/无数据时返回 {}"""
+    detail: Dict[str, Any] = fetch_entrust_detail(report_no, workflow_id)
+    data: Any = detail.get("data")
+    return data if isinstance(data, dict) else {}
 
 
 def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:

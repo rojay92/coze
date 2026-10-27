@@ -57,15 +57,46 @@ def qualification_audit_node(
     cover_data: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
     scope_data: Dict[str, Any] = state.qualifScopeData if isinstance(state.qualifScopeData, dict) else {}
     scope_status: Dict[str, Any] = state.qualifScopeStatus if isinstance(state.qualifScopeStatus, dict) else {}
+    seal_status: Dict[str, Any] = state.limsSealStatus if isinstance(state.limsSealStatus, dict) else {}
+    seal_state: str = str(seal_status.get("status") or "").strip()
+    seal_message: str = str(seal_status.get("message") or "").strip()
 
     domain_rows: Dict[str, List[Dict[str, Any]]] = _domain_rows(scope_data)
     domains: List[str] = _resolve_domains(scope_data, domain_rows, state.lyName)
     seal_ctx: Dict[str, Any] = _seal_context(scope_data, domains)
     combo: str = str(seal_ctx.get("comboRule") or "M27")
 
+    # 印章取数失败：印章数据不可信，任何印章组合判定都不成立，直接降级为待确认
+    if seal_state == "error":
+        check: Dict[str, Any] = {
+            "领域名称": "、".join(domains) or "无",
+            "检测参数": "全部",
+            "印章组合": "取数失败",
+            "参数关系": "无法判定",
+            "领域资质申请状态": "无法判定",
+            "CMA覆盖": "无法判定",
+            "标准一致性": "无法判定",
+            "有效期判定": "无法判定",
+            "判定": "待确认",
+            "决策编号": "LIMSError",
+            "原因": f"LIMS 报告印章取数失败（{seal_message or '未知错误'}），无法判定印章组合与资质范围",
+        }
+        return _build_output(
+            passed=False, status="待确认", decision_status="待确认", combo=combo,
+            seal_ctx=seal_ctx, domains=domains, params=[], checks=[check], issues=[],
+            suggestions=["LIMS 报告印章取数失败，本次未做资质范围判定，建议排查 LIMS 后重审"],
+            reminders=[],
+        )
+
     # M27：无任何有效印章，决策表定义为“规则未定义”
     if combo == "M27":
-        check: Dict[str, Any] = {
+        if seal_state == "empty":
+            m27_reason: str = "LIMS 未返回报告印章数据（可能是报告编号不在系统中或报告未盖章），按决策表 M27 需人工确认"
+            m27_suggestion: str = "确认报告是否已盖章并在 LIMS 中登记印章信息，人工复核资质范围"
+        else:
+            m27_reason = "未识别到任何有效印章，按决策表 M27 需人工确认印章或参数异常"
+            m27_suggestion = "确认报告是否漏盖印章或印章名称未被识别，人工复核资质范围"
+        check = {
             "领域名称": "、".join(domains) or "无",
             "检测参数": "全部",
             "印章组合": str(seal_ctx.get("comboLabel") or "无章"),
@@ -76,12 +107,12 @@ def qualification_audit_node(
             "有效期判定": "无法判定",
             "判定": "待确认",
             "决策编号": "M27",
-            "原因": "未识别到任何有效印章，按决策表 M27 需人工确认印章或参数异常",
+            "原因": m27_reason,
         }
         return _build_output(
             passed=False, status="待确认", decision_status="规则未定义", combo=combo,
             seal_ctx=seal_ctx, domains=domains, params=[], checks=[check], issues=[],
-            suggestions=["确认报告是否漏盖印章或印章名称未被识别，人工复核资质范围"],
+            suggestions=[m27_suggestion],
             reminders=[],
         )
 
@@ -149,7 +180,8 @@ def _seal_context(scope_data: Dict[str, Any], domains: List[str]) -> Dict[str, A
     has_cnas: bool = any(_group_of(item) == _GROUP_CNAS for item in domains)
     has_domain: bool = any(_group_of(item) in (_GROUP_HIGHWAY, _GROUP_WATERWAY) for item in domains)
 
-    seal_source: Dict[str, Any] = scope_data.get("sealSource") if isinstance(scope_data.get("sealSource"), dict) else {}
+    seal_source_raw: Any = scope_data.get("sealSource")
+    seal_source: Dict[str, Any] = seal_source_raw if isinstance(seal_source_raw, dict) else {}
     fallback: bool = any(
         "fallback:lyName" in [str(value) for value in values]
         for values in seal_source.values() if isinstance(values, list)
@@ -208,8 +240,10 @@ def _reference_rows(scope_data: Dict[str, Any], domain_rows: Dict[str, List[Dict
     ref_rows: Dict[str, List[Dict[str, Any]]] = {"cma": [], "cnas": []}
     ref_status: Dict[str, str] = {}
 
-    raw_rows: Dict[str, Any] = scope_data.get("referenceSource") if isinstance(scope_data.get("referenceSource"), dict) else {}
-    raw_status: Dict[str, Any] = scope_data.get("referenceStatus") if isinstance(scope_data.get("referenceStatus"), dict) else {}
+    raw_rows_data: Any = scope_data.get("referenceSource")
+    raw_rows: Dict[str, Any] = raw_rows_data if isinstance(raw_rows_data, dict) else {}
+    raw_status_data: Any = scope_data.get("referenceStatus")
+    raw_status: Dict[str, Any] = raw_status_data if isinstance(raw_status_data, dict) else {}
 
     for domain, key in (("CMA资质认定", "cma"), ("CNAS实验室", "cnas")):
         rows: List[Dict[str, Any]] = []

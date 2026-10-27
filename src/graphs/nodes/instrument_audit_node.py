@@ -226,8 +226,9 @@ def instrument_audit_node(
     lims_data: Dict[str, Any] = state.limsEquipmentData if isinstance(state.limsEquipmentData, dict) else {}
 
     org_equipment: List[Any] = []
-    if isinstance(origin_data.get("equipment"), list):
-        org_equipment.extend(origin_data.get("equipment"))
+    origin_equipment: Any = origin_data.get("equipment")
+    if isinstance(origin_equipment, list):
+        org_equipment.extend(origin_equipment)
     if isinstance(state.equipmentList, list):
         org_equipment.extend(state.equipmentList)
     org_lines: List[str] = _device_lines(org_equipment)

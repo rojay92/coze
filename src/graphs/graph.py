@@ -7,6 +7,7 @@ from graphs.state import (
     GlobalState,
     GraphInput,
     GraphOutput,
+    InputValidateOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
 from graphs.nodes.source_data_extract_node import source_data_extract_node
@@ -61,7 +62,7 @@ from graphs.nodes.compliance_collector_node import compliance_collector_node
 from graphs.nodes.qualification_collector_node import qualification_collector_node
 
 
-def route_after_input_validate(state: GlobalState) -> str:
+def route_after_input_validate(state: InputValidateOutput) -> str:
     """
     title: 入参校验结果分流
     desc: 若 inputValid 为 True（必填项齐全），则继续进入源数据提取节点；否则直接结束工作流，不再执行后续审核节点。
@@ -154,17 +155,18 @@ builder.add_conditional_edges(
 # ---- 两侧并行：报告数据提取 || 原始记录数据提取（从源数据提取正方形节点并行分出） ----
 builder.add_edge("source_data_extract", "extract_inputs")
 builder.add_edge("source_data_extract", "origin_input_extract")
-# 报告侧：报告数据提取 → （基础数据抽取 / 编号抽取 / 封面抽取 三并列）
-builder.add_edge("extract_inputs", "structured_extract")
+# 报告侧：编号抽取先执行（产出 reportNo/entrustNo/taskNo/sampleNo），再并行做基础数据抽取 / 封面抽取
+# 关键：structured_extract 需要复用编号抽取产物，必须串行在 number_extract 之后，不能与之并行
 builder.add_edge("extract_inputs", "number_extract")
-builder.add_edge("extract_inputs", "cover_extract")
+builder.add_edge("number_extract", "structured_extract")
+builder.add_edge("number_extract", "cover_extract")
 # 原始记录侧：原始记录数据提取 → （基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列，基础数据在最左）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("origin_input_extract", "equipment_extract")
 builder.add_edge("origin_input_extract", "record_origin_no_extract")
 builder.add_edge(["aux_structured_extract", "equipment_extract", "record_origin_no_extract"], "record_extract_group")
-# 报告侧三条并行分支（基础数据抽取/编号抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
-builder.add_edge(["structured_extract", "number_extract", "cover_extract"], "report_extract_group")
+# 报告侧两条并行分支（基础数据抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
+builder.add_edge(["structured_extract", "cover_extract"], "report_extract_group")
 # 两侧抽取汇聚后分别连边到委托单获取（不同父节点可各自独立连边到同一目标）
 builder.add_edge("report_extract_group", "entrust_fetch")
 builder.add_edge("record_extract_group", "entrust_fetch")

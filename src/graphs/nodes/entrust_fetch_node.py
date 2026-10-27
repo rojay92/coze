@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import EntrustFetchInput, EntrustFetchOutput
-from graphs.nodes._lims_system_helper import fetch_entrust
+from graphs.nodes._lims_system_helper import fetch_entrust_detail
 
 logger = logging.getLogger(__name__)
 
@@ -117,17 +117,33 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
     _ = runtime.context
 
     report_no: str = state.reportNo or ""
-    raw: Dict[str, Any] = fetch_entrust(report_no or None)
-    if not isinstance(raw, dict):
-        raw = {}
-    if not raw:
-        logger.warning("委托单获取(LIMS)未返回结构化数据，reportNo=%s", report_no)
+    detail: Dict[str, Any] = fetch_entrust_detail(report_no or None)
+    raw_obj: Any = detail.get("data")
+    raw: Dict[str, Any] = raw_obj if isinstance(raw_obj, dict) else {}
+    fetch_status: str = str(detail.get("status") or "error")
+    fetch_message: str = str(detail.get("message") or "")
+
+    if fetch_status != "ok" or not raw:
+        logger.warning(
+            "委托单获取(LIMS)未返回结构化数据，status=%s, message=%s, reportNo=%s",
+            fetch_status,
+            fetch_message,
+            report_no,
+        )
 
     merged: Dict[str, Any] = _to_english_keys(raw)
-    entrust_data: Dict[str, Any] = _normalize_entrust(merged)
+    entrust_data: Dict[str, Any] = _normalize_entrust(merged) if raw else {}
     logger.info(
-        "委托单获取(LIMS)完成: reportNo=%s, 非空字段=%s",
+        "委托单获取(LIMS)完成: reportNo=%s, status=%s, 非空字段=%s",
         report_no,
+        fetch_status,
         [k for k, v in entrust_data.items() if _to_text(v)],
     )
-    return EntrustFetchOutput(entrustData=entrust_data)
+    return EntrustFetchOutput(
+        entrustData=entrust_data,
+        entrustFetchStatus={
+            "status": fetch_status,
+            "message": fetch_message,
+            "reportNo": report_no,
+        },
+    )
