@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Tuple
 from jinja2 import Template
 from langchain_core.runnables import RunnableConfig
@@ -15,6 +17,10 @@ logger = logging.getLogger(__name__)
 # 大模型调用最大尝试次数与退避基数（秒）
 LLM_MAX_ATTEMPTS = 3
 LLM_RETRY_BACKOFF_SECONDS = 1.5
+# 单次调用硬超时（秒），避免长文本调用挂死拖垮整条工作流
+LLM_CALL_TIMEOUT_SECONDS = float(os.getenv("LLM_CALL_TIMEOUT_SECONDS", "180"))
+# 单节点内所有重试的总耗时预算（秒）
+LLM_TOTAL_BUDGET_SECONDS = float(os.getenv("LLM_TOTAL_BUDGET_SECONDS", "420"))
 
 
 class LLMInvokeError(RuntimeError):
@@ -62,6 +68,57 @@ def _fix_bare_quotes(text: str) -> str:
     return ''.join(result)
 
 
+def _close_brackets(candidate: str) -> str:
+    """为被截断的 JSON 片段补齐未闭合的 } / ]（字符串内的括号不计数）"""
+    stack: List[str] = []
+    in_string = False
+    escaped = False
+    for ch in candidate:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+    closers: List[str] = []
+    for opener in reversed(stack):
+        closers.append("}" if opener == "{" else "]")
+    return candidate + "".join(closers)
+
+
+def _repair_truncated_json(text: str) -> Dict[str, Any]:
+    """模型输出被 max_completion_tokens 截断时，尽可能恢复已完整的部分
+
+    做法：定位首个 '{'，从后往前逐个尝试以 '}' 截断并补齐括号后再解析，命中即返回，
+    使「条目多导致输出被截断」时仍能保留已生成的部分条目，而不是整体丢失。
+    """
+    start = text.find("{")
+    if start == -1:
+        return {}
+    body = text[start:]
+    positions = [idx for idx, ch in enumerate(body) if ch == "}"]
+    for pos in reversed(positions[-80:]):
+        candidate = body[: pos + 1]
+        for attempt in (candidate, _close_brackets(candidate)):
+            try:
+                data = json.loads(attempt)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                logger.warning("模型输出疑似被截断，已恢复前 %d 字符的可用 JSON", len(candidate))
+                return data
+    return {}
+
+
 def extract_json(text: str) -> Dict[str, Any]:
     """从 LLM 输出文本中提取 JSON 对象并解析"""
     text = text.strip()
@@ -94,8 +151,14 @@ def extract_json(text: str) -> Dict[str, Any]:
                         return data
                     return {"result": data}
                 except json.JSONDecodeError:
+                    recovered = _repair_truncated_json(text)
+                    if recovered:
+                        return recovered
                     logger.warning("模型输出 JSON 解析失败（裸引号修复后仍失败），长度 %d", len(text))
                     return {"raw": text}
+        recovered = _repair_truncated_json(text)
+        if recovered:
+            return recovered
         logger.warning("模型输出未找到 JSON 对象，长度 %d", len(text))
         return {"raw": text}
 
@@ -117,6 +180,22 @@ def _load_llm_cfg(config: RunnableConfig) -> Dict[str, Any]:
     if not isinstance(loaded, dict):
         raise LLMInvokeError(f"模型配置格式非法({cfg_file})")
     return loaded
+
+
+def _invoke_with_timeout(
+    client: LLMClient,
+    messages: List[Any],
+    model: str,
+    llm_config: Dict[str, Any],
+    timeout: float,
+) -> Any:
+    """带硬超时的模型调用（SDK 未暴露 timeout 参数，用线程 future 兜底）"""
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(client.invoke, messages=messages, model=model, **llm_config)
+    try:
+        return future.result(timeout=timeout)
+    finally:
+        executor.shutdown(wait=False)
 
 
 def call_review_llm(
@@ -146,20 +225,38 @@ def call_review_llm(
 
     last_error = ""
     attempts = max(1, int(max_attempts))
+    deadline = time.monotonic() + LLM_TOTAL_BUDGET_SECONDS
     for attempt in range(1, attempts + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            last_error = last_error or "节点调用总耗时预算耗尽"
+            break
+        call_timeout = max(10.0, min(LLM_CALL_TIMEOUT_SECONDS, remaining))
         try:
             client = LLMClient(ctx=ctx)
-            response = client.invoke(messages=messages, model=model, **llm_config)
+            response = _invoke_with_timeout(client, messages, model, llm_config, call_timeout)
+            meta: Any = getattr(response, "response_metadata", None)
+            finish_reason = ""
+            if isinstance(meta, dict):
+                finish_reason = str(meta.get("finish_reason") or meta.get("stop_reason") or "")
+            if finish_reason.lower() in ("length", "max_tokens", "length_limit"):
+                logger.warning(
+                    "模型输出达到 token 上限被截断（finish_reason=%s），将尝试恢复已生成部分",
+                    finish_reason,
+                )
             text = get_text_content(response.content)
             payload = extract_json(text)
             if isinstance(payload, dict) and set(payload.keys()) == {"raw"}:
                 raise ValueError("模型输出无法解析为合法 JSON")
             return payload
+        except FuturesTimeoutError:
+            last_error = f"TimeoutError: 单次调用超过 {call_timeout:.0f} 秒"
+            logger.warning("大模型调用超时（第 %d/%d 次，限时 %.0f 秒）", attempt, attempts, call_timeout)
         except Exception as exc:  # noqa: BLE001
             last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("大模型调用失败（第 %d/%d 次）：%s", attempt, attempts, last_error)
-            if attempt < attempts:
-                time.sleep(LLM_RETRY_BACKOFF_SECONDS * attempt)
+        if attempt < attempts:
+            time.sleep(LLM_RETRY_BACKOFF_SECONDS * attempt)
     raise LLMInvokeError(f"大模型调用失败（已重试 {attempts} 次）：{last_error}")
 
 

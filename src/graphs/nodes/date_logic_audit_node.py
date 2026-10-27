@@ -214,8 +214,13 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
             }
         )
 
-    # 无可审核规则时视为"无日期逻辑问题"，不产生问题项
-    overall = _worst_status(statuses) if statuses else "通过"
+    # 无可审核规则时不产生问题项，但也不能判定为"通过"（应提示待确认，避免"未审核=合规"的误读）
+    if statuses:
+        overall = _worst_status(statuses)
+        if overall == "无法判定":
+            overall = "待确认"
+    else:
+        overall = "待确认"
     unique_suggestions: List[str] = []
     for item in suggestions:
         if item not in unique_suggestions:

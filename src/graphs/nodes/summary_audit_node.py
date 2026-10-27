@@ -67,7 +67,11 @@ def _dim_text(result: Dict[str, Any]) -> str:
     # 待确认 / 跳过 / 规则未定义：按状态输出，避免被误呈现为「不通过」
     if not issues and status in ("待确认", "需确认", "跳过", "规则未定义"):
         label: str = "跳过" if status == "跳过" else "待确认"
-        detail: str = overall or str(result.get("reason", "") or "").strip()
+        detail: str = (
+            overall
+            or str(result.get("reason", "") or "").strip()
+            or str(result.get("tsummary", "") or "").strip()
+        )
         status_text: str = f"{label}：{detail}" if detail else label
         if suggestion_texts:
             status_text += "（建议：" + "；".join(suggestion_texts) + "）"
@@ -87,6 +91,17 @@ def _dim_text(result: Dict[str, Any]) -> str:
         if sug:
             parts.append("建议：" + "；".join(sug))
     return " ".join(parts)
+
+
+def _judg_text(lang_issues: List[str], date_r: Dict[str, Any]) -> str:
+    """判定结论：语言类问题判不通过；日期维度无可审核数据时提示待确认（避免「未审核=通过」）"""
+    parts: List[str] = []
+    if lang_issues:
+        parts.append("不通过：" + "；".join(lang_issues))
+    date_status = str(date_r.get("status", "") or "") if isinstance(date_r, dict) else ""
+    if date_status in ("待确认", "无法判定"):
+        parts.append(_dim_text(date_r))
+    return "；".join(parts) if parts else "通过"
 
 
 def _parse_coding_audit(raw: Any) -> Dict[str, Any]:
@@ -272,7 +287,87 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     result: Dict[str, Any] = {"status": merged_status}
     if merged_items:
         result["non_compliant_items"] = merged_items
+
+    # 透出全文覆盖情况（长报告入模裁剪时，结论需标注未覆盖）
+    format_cov = rpt_contex_payload.get("coverage")
+    context_cov = context_payload.get("coverage")
+    coverage = _merge_coverage(format_cov, context_cov)
+    if coverage:
+        result["coverage"] = coverage
     return json.dumps(result, ensure_ascii=False)
+
+
+def _as_dict(value: Any) -> Dict[str, Any]:
+    """将 dict / JSON 字符串安全转为 dict，失败返回 {}"""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            data = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _merge_coverage(*candidates: Any) -> Dict[str, Any]:
+    """合并多个维度的 coverage 信息，取最保守（最大省略量）的一份"""
+    total_chars = 0
+    covered_chars = 0
+    omitted_chars = 0
+    truncated = False
+    limit = 0
+    found = False
+    for raw in candidates:
+        cov = _as_dict(raw)
+        if not cov:
+            continue
+        found = True
+        total_chars = max(total_chars, int(cov.get("total_chars") or 0))
+        covered_chars = max(covered_chars, int(cov.get("covered_chars") or 0))
+        omitted_chars = max(omitted_chars, int(cov.get("omitted_chars") or 0))
+        limit = max(limit, int(cov.get("limit") or 0))
+        truncated = truncated or bool(cov.get("truncated"))
+    if not found:
+        return {}
+    return {
+        "truncated": truncated,
+        "total_chars": total_chars,
+        "covered_chars": covered_chars,
+        "omitted_chars": omitted_chars,
+        "limit": limit,
+    }
+
+
+def _coverage_hint(*payloads: Any) -> str:
+    """根据各维度 coverage / 失败信息生成审核结论提示，避免「覆盖不足」被静默"""
+    total_chars = 0
+    omitted_chars = 0
+    truncated = False
+    failed_dims = 0
+    for raw in payloads:
+        data = _as_dict(raw)
+        if not data:
+            continue
+        cov = _merge_coverage(data.get("coverage"))
+        if cov:
+            total_chars = max(total_chars, int(cov.get("total_chars") or 0))
+            omitted_chars = max(omitted_chars, int(cov.get("omitted_chars") or 0))
+            truncated = truncated or bool(cov.get("truncated"))
+        error_text = str(data.get("error", "") or "")
+        if data.get("llm_failed") or ("大模型调用失败" in error_text) or ("未完成" in error_text):
+            failed_dims += 1
+
+    parts: List[str] = []
+    if truncated and omitted_chars > 0:
+        pct = (omitted_chars * 100 // total_chars) if total_chars else 0
+        parts.append(
+            f"报告全文 {total_chars} 字符，其中约 {omitted_chars} 字符（{pct}%）超出单次审核上限未覆盖，"
+            f"相关维度结论仅代表已覆盖部分"
+        )
+    if failed_dims > 0:
+        parts.append(f"{failed_dims} 个审核维度的大模型调用未完成，已降级为待确认")
+    return "；".join(parts)
 
 
 def _lang_issues(payload: Dict[str, Any]) -> List[str]:
@@ -752,6 +847,18 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     else:
         rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
 
+    # 长报告入模裁剪 / 维度调用失败时，在结论中显式提示，避免「条目骤减但无告警」
+    coverage_hint = _coverage_hint(
+        rpt_contex_payload,
+        state.rptContextAudit,
+        state.rptCoverAudit,
+        state.rptNoAudit,
+        state.entrustAudit,
+        state.originRecordAudit,
+    )
+    if coverage_hint:
+        rpt_result = f"{rpt_result}；{coverage_hint}"
+
     logger.info(
         f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}, "
         f"pending_items={len(pending_items)}, failed_cats={failed_cats}, pending_cats={pending_cats}"
@@ -772,7 +879,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
-        rptJudgAudit=("通过" if not lang_issues else "不通过：" + "；".join(lang_issues)),
+        rptJudgAudit=_judg_text(lang_issues, date_r),
         tepAudit=lang_issues,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

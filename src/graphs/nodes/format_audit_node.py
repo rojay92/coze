@@ -10,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._audit_utils import clip_for_llm, text_coverage
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,26 @@ def _infer_type(field: str, summary: str) -> str:
 _MATCH_FAIL_VALUES: Tuple[str, ...] = ("不通过", "未通过", "不符合", "不合格", "失败", "不一致", "否")
 _MATCH_PASS_VALUES: Tuple[str, ...] = ("通过", "符合", "合格", "一致", "是")
 _MATCH_PENDING_VALUES: Tuple[str, ...] = ("待确认", "无法判定", "无法确认", "部分一致")
+
+# 内部状态字段名 → 用户可读名称，避免审核条目里出现 testData/reportData 这类变量名
+_INTERNAL_FIELD_ALIASES: Tuple[Tuple[str, str], ...] = (
+    ("testData", "检测数据"),
+    ("reportData", "报告结构化数据"),
+    ("coverData", "封面数据"),
+    ("originRecordData", "原始记录结构化数据"),
+    ("auxStructuredData", "原始记录补充数据"),
+    ("qualifScopeData", "资质范围数据"),
+    ("limsSealData", "印章数据"),
+)
+
+
+def _mask_internal_names(text: str) -> str:
+    """把文本中的内部字段名替换为业务名称（不区分大小写匹配变量名写法）"""
+    masked = text
+    for alias, readable in _INTERNAL_FIELD_ALIASES:
+        if alias in masked:
+            masked = masked.replace(alias, readable)
+    return masked
 
 
 def _normalize_match(value: Any) -> str:
@@ -248,10 +268,12 @@ def _match_page_label(text_segment: str) -> Tuple[int, int, str, str] | None:
 
 def _page_number_items(text: str) -> List[Dict[str, str]]:
     """按「【第N页】」标记核对页脚标注页码/总页数"""
-    items: List[Dict[str, str]] = []
+    mismatch_pages: List[int] = []
+    total_mismatch_pages: List[int] = []
+    declared_totals: List[int] = []
     markers = list(_PAGE_MARKER_RE.finditer(text))
     if not markers:
-        return items
+        return []
     total_pages = len(markers)
     for idx, marker in enumerate(markers):
         actual = int(marker.group(1))
@@ -267,13 +289,13 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
                 continue
             printed, declared_total, _order, _raw = label
             if printed != actual:
-                items.append(
-                    _rule_item(f"第{actual}页", "页码异常", f"本页实际为第{actual}页，页脚标注为第{printed}页，页码不一致")
-                )
+                if actual not in mismatch_pages:
+                    mismatch_pages.append(actual)
             if declared_total != total_pages:
-                items.append(
-                    _rule_item(f"第{actual}页", "页码异常", f"页脚标注共{declared_total}页，文档实际共{total_pages}页，总页数不一致")
-                )
+                if actual not in total_mismatch_pages:
+                    total_mismatch_pages.append(actual)
+                if declared_total not in declared_totals:
+                    declared_totals.append(declared_total)
             found = True
             break
         if found:
@@ -290,13 +312,8 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
             elif pure:
                 printed_simple = int(pure.group(1))
             if printed_simple and printed_simple != actual:
-                items.append(
-                    _rule_item(
-                        f"第{actual}页",
-                        "页码异常",
-                        f"本页实际为第{actual}页，页脚标注为第{printed_simple}页，页码不一致",
-                    )
-                )
+                if actual not in mismatch_pages:
+                    mismatch_pages.append(actual)
                 continue
         fraction = _PAGE_FRACTION_RE.search(tail)
         if not fraction:
@@ -306,13 +323,33 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
         if declared_total > 2000 or printed > declared_total:
             continue
         if printed != actual:
-            items.append(
-                _rule_item(f"第{actual}页", "页码异常", f"本页实际为第{actual}页，页脚标注为第{printed}页，页码不一致")
-            )
+            if actual not in mismatch_pages:
+                mismatch_pages.append(actual)
         if declared_total != total_pages:
-            items.append(
-                _rule_item(f"第{actual}页", "页码异常", f"页脚标注共{declared_total}页，文档实际共{total_pages}页，总页数不一致")
+            if actual not in total_mismatch_pages:
+                total_mismatch_pages.append(actual)
+            if declared_total not in declared_totals:
+                declared_totals.append(declared_total)
+    items: List[Dict[str, str]] = []
+    if mismatch_pages:
+        sample = "、".join(f"第{page}页" for page in mismatch_pages[:5])
+        extra = f"，另有 {len(mismatch_pages) - 5} 页同类问题" if len(mismatch_pages) > 5 else ""
+        items.append(
+            _rule_item(
+                "页码",
+                "页码异常",
+                f"页码标注与实际页序不一致（共 {len(mismatch_pages)} 页，如 {sample}{extra}），请统一核对页脚页码",
             )
+        )
+    if total_mismatch_pages:
+        declared = "、".join(str(total) for total in declared_totals[:3])
+        items.append(
+            _rule_item(
+                "页码",
+                "页码异常",
+                f"页脚标注总页数为 {declared} 页，文档实际共 {total_pages} 页，总页数标注不一致",
+            )
+        )
     return items
 
 
@@ -430,6 +467,36 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
+_MERGE_ITEM_TYPES = {"页码异常", "页眉页脚异常"}
+
+
+def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """同一类型（页码/页眉页脚）的重复问题合并为一条，避免逐页罗列造成冗长"""
+    merged: List[Dict[str, Any]] = []
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for item in items:
+        type_name = str(item.get("type", "") or "")
+        if type_name in _MERGE_ITEM_TYPES:
+            grouped.setdefault(type_name, []).append(item)
+        else:
+            merged.append(item)
+    for type_name, group in grouped.items():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        fields: List[str] = []
+        for entry in group:
+            field = str(entry.get("field", "") or "").strip()
+            if field and field not in fields:
+                fields.append(field)
+        head = str(group[0].get("summary", "") or "").strip()
+        field_label = "页码" if type_name == "页码异常" else "页眉页脚"
+        suffix = " 等" if len(fields) > 5 else ""
+        summary = f"{head}（同类问题共 {len(group)} 处，涉及：{'、'.join(fields[:5])}{suffix}）"
+        merged.append({"field": field_label, "match": "不通过", "summary": summary, "type": type_name})
+    return merged
+
+
 def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）"""
     items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
@@ -445,7 +512,8 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
                 field = str(raw.get("审核内容", "") or "").strip()
             if not field:
                 field = "未命名审核项"
-            summary = str(raw.get("summary", "") or "").strip()
+            field = _mask_internal_names(field)
+            summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
             if not summary:
                 summary = f"{field}不通过"
             type_name = str(raw.get("type", "") or "").strip()
@@ -476,8 +544,11 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
         if key in seen:
             continue
         seen.add(key)
-        item["aNo"] = len(unique_items) + 1
         unique_items.append(item)
+    # 页码/页眉页脚类问题合并为一条，避免逐页罗列
+    unique_items = _collapse_repeated_items(unique_items)
+    for index, item in enumerate(unique_items, start=1):
+        item["aNo"] = index
     return {
         "non_compliant_items": unique_items,
         "status": _normalize_status(result.get("status"), len(unique_items)),
@@ -544,6 +615,8 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
     payload = _to_contex_payload(result, rule_items)
+    # 透出全文覆盖情况：长报告裁剪时下游汇总需提示「未覆盖全文」
+    payload["coverage"] = text_coverage(report_text)
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
         payload["status"] = "待确认"

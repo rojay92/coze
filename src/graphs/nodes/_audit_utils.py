@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 # 单次入模文本字符上限（超长报告裁剪，避免超出模型上下文导致审核失效）
-LLM_TEXT_LIMIT = 24000
+# doubao-seed 系列上下文充足，中文约 1.5 token/字，6 万字符≈9 万 token，仍在安全区间
+LLM_TEXT_LIMIT = 60000
 
 
 def clip_for_llm(text: Any, limit: int = LLM_TEXT_LIMIT, title: str = "文本") -> str:
@@ -28,6 +29,29 @@ def clip_for_llm(text: Any, limit: int = LLM_TEXT_LIMIT, title: str = "文本") 
     omitted = len(raw) - head_len - tail_len
     logger.warning("%s 超长（%d 字符），入模裁剪为头 %d + 尾 %d，省略 %d 字符", title, len(raw), head_len, tail_len, omitted)
     return raw[:head_len] + f"\n\n……（中间省略 {omitted} 字符，可能未覆盖全文）……\n\n" + raw[-tail_len:]
+
+
+def text_coverage(text: Any, limit: int = LLM_TEXT_LIMIT) -> Dict[str, Any]:
+    """计算文本入模覆盖情况，用于向审核结论透出「是否覆盖全文」
+
+    返回字段：
+    - total_chars：原文总字符数
+    - covered_chars：实际送入模型的字符数
+    - omitted_chars：被裁剪掉的字符数
+    - truncated：是否发生裁剪
+    - limit：当前入模上限
+    """
+    raw = text if isinstance(text, str) else ""
+    total = len(raw)
+    truncated = total > limit
+    covered = limit if truncated else total
+    return {
+        "total_chars": total,
+        "covered_chars": covered,
+        "omitted_chars": total - covered,
+        "truncated": truncated,
+        "limit": limit,
+    }
 
 
 def load_json(text: Any) -> Dict[str, Any]:

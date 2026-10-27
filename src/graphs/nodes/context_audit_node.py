@@ -10,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
-from graphs.nodes._audit_utils import build_result, clip_for_llm
+from graphs.nodes._audit_utils import build_result, clip_for_llm, text_coverage
 
 logger = logging.getLogger(__name__)
 
@@ -351,8 +351,10 @@ def context_audit_node(
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 先做仪器设备「名称—编号」配对的确定性核查（大模型对列表型字段易漏检，代码兜底）
+    coverage = text_coverage(report_text)
     code_items = _check_equipment_consistency(report_text, report_data)
 
+    llm_error = ""
     try:
         result = call_review_llm(
             ctx,
@@ -361,9 +363,7 @@ def context_audit_node(
         )
     except Exception as exc:
         logger.exception("上下文一致性审核调用大模型失败")
-        if not code_items:
-            payload = {"status": "待确认", "error": f"大模型调用失败：{exc}"}
-            return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
+        llm_error = f"{type(exc).__name__}: {exc}"
         result = {}
 
     llm_items, flat_issues = _parse_items(result)
@@ -379,9 +379,16 @@ def context_audit_node(
     else:
         status = "通过"
 
-    payload: Dict[str, Any] = {"status": status}
+    # 大模型未参与时不得判定通过（否则会静默丢失全部语言类审核项），降级为待确认
+    if llm_error and status == "通过":
+        status = "待确认"
+
+    payload: Dict[str, Any] = {"status": status, "coverage": coverage}
     if items:
         payload["non_compliant_items"] = items
+    if llm_error:
+        payload["error"] = f"大模型调用失败，仅完成确定性核查：{llm_error}"
+        payload["llm_failed"] = True
     logger.info(
         "上下文一致性审核完成: status=%s, 不一致项=%d, 待确认项=%d, 其中仪器配对代码核查项=%d",
         status,
