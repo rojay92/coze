@@ -34,11 +34,14 @@ TYPE_ENUM: Tuple[str, ...] = (
 
 # 类型兜底推导规则：按顺序匹配 field+summary，命中即返回（模型未输出 type 时使用）
 TYPE_RULES: List[Tuple[Tuple[str, ...], str]] = [
+    # 页码/页眉页脚优先匹配：否则「不符/不一致」会先命中「逻辑矛盾/字段不一致」，
+    # 使系统性同类异常脱离合并白名单而逐页罗列
+    (("页码",), "页码异常"),
+    (("页脚标", "总页数", "共Y页", "页序", "共y页"), "页码异常"),
+    (("页眉", "页脚"), "页眉页脚异常"),
     (("错别字", "别字", "应为", "误写", "错写"), "错别字"),
     (("语句", "语病", "不通顺", "赘余", "重复"), "语句不通"),
     (("矛盾", "冲突", "不符", "前后不一"), "逻辑矛盾"),
-    (("页眉", "页脚"), "页眉页脚异常"),
-    (("页码",), "页码异常"),
     (("序号",), "章节序号异常"),
     (("章节",), "章节缺失"),
     (("不连续", "跳页", "跳号", "空白页", "重复页", "断裂"), "内容不连续"),
@@ -467,32 +470,85 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
+# 系统性同类异常合并白名单：页码、页眉页脚只保留一条
 _MERGE_ITEM_TYPES = {"页码异常", "页眉页脚异常"}
+
+# 从 summary 中提取页号，供合并摘要列出涉及页范围
+_SUMMARY_PAGE_NO_RE = re.compile(r"第\s*(\d+)\s*页")
+
+
+def _merge_bucket(item: Dict[str, Any]) -> str:
+    """判断条目是否属于可合并的系统性同类异常，返回合并桶名（不属于则返回空串）
+
+    合并白名单只认 type，但模型输出的 type 常漂移为「格式异常/字段不一致/逻辑矛盾」，
+    因此增加 field+summary 关键词兜底，作为最后一道防线。
+    """
+    type_name = str(item.get("type", "") or "").strip()
+    if type_name in _MERGE_ITEM_TYPES:
+        return type_name
+    text = f"{item.get('field', '')}{item.get('summary', '')}"
+    if "页眉" in text:
+        return "页眉页脚异常"
+    if "页码" in text or "页脚标" in text or "总页数" in text or "共Y页" in text:
+        return "页码异常"
+    if "页脚" in text:
+        return "页眉页脚异常"
+    return ""
+
+
+def _collect_page_refs(group: List[Dict[str, Any]]) -> List[int]:
+    """收集同组条目中出现的页号（升序去重）"""
+    pages: List[int] = []
+    for entry in group:
+        text = f"{entry.get('field', '')}{entry.get('summary', '')}"
+        for matched in _SUMMARY_PAGE_NO_RE.findall(text):
+            try:
+                value: int = int(matched)
+            except (TypeError, ValueError):
+                continue
+            if value not in pages:
+                pages.append(value)
+    pages.sort()
+    return pages
+
+
+def _page_ref_hint(pages: List[int]) -> str:
+    """把页号列表压缩为「，涉及第2、3、5-8页」形式，保留可追溯性"""
+    if not pages:
+        return ""
+    ranges: List[str] = []
+    start: int = pages[0]
+    prev: int = pages[0]
+    for value in pages[1:]:
+        if value == prev + 1:
+            prev = value
+            continue
+        ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+        start = value
+        prev = value
+    ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+    return f"，涉及第{'、'.join(ranges)}页"
 
 
 def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """同一类型（页码/页眉页脚）的重复问题合并为一条，避免逐页罗列造成冗长"""
+    """页码/页眉页脚的系统性同类异常合并为一条，避免逐页罗列造成冗长"""
     merged: List[Dict[str, Any]] = []
     grouped: Dict[str, List[Dict[str, Any]]] = {}
     for item in items:
-        type_name = str(item.get("type", "") or "")
-        if type_name in _MERGE_ITEM_TYPES:
-            grouped.setdefault(type_name, []).append(item)
+        bucket = _merge_bucket(item)
+        if bucket:
+            grouped.setdefault(bucket, []).append(item)
         else:
             merged.append(item)
     for type_name, group in grouped.items():
         if len(group) == 1:
-            merged.append(group[0])
+            single: Dict[str, Any] = dict(group[0])
+            single["type"] = type_name
+            merged.append(single)
             continue
-        fields: List[str] = []
-        for entry in group:
-            field = str(entry.get("field", "") or "").strip()
-            if field and field not in fields:
-                fields.append(field)
         head = str(group[0].get("summary", "") or "").strip()
         field_label = "页码" if type_name == "页码异常" else "页眉页脚"
-        suffix = " 等" if len(fields) > 5 else ""
-        summary = f"{head}（同类问题共 {len(group)} 处，涉及：{'、'.join(fields[:5])}{suffix}）"
+        summary = f"{head}（同类问题共 {len(group)} 处{_page_ref_hint(_collect_page_refs(group))}）"
         merged.append({"field": field_label, "match": "不通过", "summary": summary, "type": type_name})
     return merged
 
