@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件(报告/原始记录) → 【并列】报告数据提取 与 原始记录数据提取 → 报告侧(编号抽取 / 基础数据抽取 并列) 与 原始记录侧(基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
+流程：输入文件 → 报告数据提取 → 报告编号抽取（前置闸门：编号冲突直达汇总；编号唯一则分支分发）→ 【并列】报告侧(基础数据抽取/封面抽取) 与 原始记录侧(基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -8,9 +8,10 @@ from graphs.state import (
     GraphInput,
     GraphOutput,
     InputValidateOutput,
+    NumberExtractOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
-from graphs.nodes.source_data_extract_node import source_data_extract_node
+from graphs.nodes.report_branch_entry_node import report_branch_entry_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
@@ -65,26 +66,36 @@ from graphs.nodes.qualification_collector_node import qualification_collector_no
 def route_after_input_validate(state: InputValidateOutput) -> str:
     """
     title: 入参校验结果分流
-    desc: 若 inputValid 为 True（必填项齐全），则继续进入源数据提取节点；否则直接结束工作流，不再执行后续审核节点。
+    desc: 若 inputValid 为 True（必填项齐全），则继续进入报告数据提取节点；否则直接结束工作流，不再执行后续审核节点。
     """
     if state.inputValid:
         return "校验通过"
     return "校验失败"
 
 
+def route_after_number_extract(state: NumberExtractOutput) -> str:
+    """
+    title: 报告编号冲突分流
+    desc: 报告编号存在多个不同值时，直接进入审核汇总节点；编号唯一时进入分支分发节点，继续报告侧与原始记录侧抽取。
+    """
+    if state.reportNoConflict:
+        return "编号不唯一"
+    return "编号唯一"
+
+
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：入参校验（入口）→ 通过后进入源数据提取（正方形 task 透传）→ 并行分出两侧 ----
+# ---- 阶段一：入参校验（入口）→ 报告数据提取 → 报告编号抽取（前置闸门）→ 分支分发 ----
 builder.add_node("input_validate", input_validate_node)  # 入参校验（菱形 condition 节点）：校验必填项
-builder.add_node("source_data_extract", source_data_extract_node)  # 源数据提取：统一入口正方形 task 透传节点
-builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（仅报告文件）
-builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（与报告数据提取并列）
+builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取：取代原源数据提取，作为工作流首个数据节点
+builder.add_node("report_branch_entry", report_branch_entry_node)  # 分支分发：编号唯一时并行启动报告侧与原始记录侧
+builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（编号抽取的下游）
 
-# ---- 阶段二：报告基础数据抽取（与编号抽取并行） ----
+# ---- 阶段二：编号唯一后，报告侧基础数据/封面抽取（经 report_branch_entry 扇出） ----
 builder.add_node("structured_extract", structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/structured_extract_llm_cfg.json"})  # 报告→基础信息+检测依据标准+汇总（并写入 report_records）
 
-# ---- 阶段三：报告编号抽取（统一报告编号 reportNo 的源头） ----
+# ---- 阶段三：报告编号抽取（前置闸门：编号多值直达 summary，唯一则进入分支分发） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
 builder.add_node("cover_extract", cover_extract_node, metadata={"type": "agent", "llm_cfg": "config/cover_extract_llm_cfg.json"})  # 报告→封面抽取（与编号抽取并列）
 builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据抽取（与仪器清单/实验数据并列，位于最左）
@@ -142,24 +153,30 @@ builder.add_node("report_webview", report_webview_node, metadata={"type": "task"
 
 # ---- 边编排 ----
 builder.set_entry_point("input_validate")
-# 入参校验：通过后进入源数据提取，失败后直接结束
+# 入参校验：通过后进入报告数据提取，失败后直接结束
 builder.add_conditional_edges(
     source="input_validate",
     path=route_after_input_validate,
     path_map={
-        "校验通过": "source_data_extract",
+        "校验通过": "extract_inputs",
         "校验失败": END,
     },
 )
 
-# ---- 两侧并行：报告数据提取 || 原始记录数据提取（从源数据提取正方形节点并行分出） ----
-builder.add_edge("source_data_extract", "extract_inputs")
-builder.add_edge("source_data_extract", "origin_input_extract")
-# 报告侧：编号抽取先执行（产出 reportNo/entrustNo/taskNo/sampleNo），再并行做基础数据抽取 / 封面抽取
-# 关键：structured_extract 需要复用编号抽取产物，必须串行在 number_extract 之后，不能与之并行
+# ---- 报告数据提取 → 编号抽取（前置闸门）→ 编号唯一时再并行分出报告侧与原始记录侧 ----
 builder.add_edge("extract_inputs", "number_extract")
-builder.add_edge("number_extract", "structured_extract")
-builder.add_edge("number_extract", "cover_extract")
+# 编号存在多个不同值时直达审核汇总；编号唯一时由 report_branch_entry 统一扇出三路
+builder.add_conditional_edges(
+    source="number_extract",
+    path=route_after_number_extract,
+    path_map={
+        "编号唯一": "report_branch_entry",
+        "编号不唯一": "summary",
+    },
+)
+builder.add_edge("report_branch_entry", "structured_extract")
+builder.add_edge("report_branch_entry", "cover_extract")
+builder.add_edge("report_branch_entry", "origin_input_extract")
 # 原始记录侧：原始记录数据提取 → （基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列，基础数据在最左）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("origin_input_extract", "equipment_extract")

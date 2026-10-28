@@ -20,7 +20,9 @@ from typing import Dict, List, Set
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import graphs.nodes.cover_extract_node as cover_module
-from graphs.state import CoverExtractInput
+from graphs.nodes.number_extract_node import _distinct_report_numbers
+from graphs.nodes.summary_audit_node import summary_audit_node
+from graphs.state import CoverExtractInput, NumberExtractOutput, SummaryAuditInput
 
 
 def _import_graph():
@@ -216,3 +218,44 @@ def test_cover_extract_has_cover_branch() -> None:
     assert out.coverData == {"isCover": False, "coverMessage": "工作流入参 hasCover=false，跳过封面抽取"}
     assert out.coverStatus.get("status") == "no_cover"
     assert out.coverStatus.get("fieldCount") == 0
+
+
+def test_report_no_conflict_detection() -> None:
+    """报告编号：标签前缀/全半角/破折号/大小写归一化后去重，不同值才计入冲突。"""
+    same_number = {
+        "reportNo": [
+            {"value": "报告编号：R2024-001", "context": "封面"},
+            {"value": "R2024－001", "context": "正文"},
+            {"value": "r2024-001", "context": "页眉"},
+        ]
+    }
+    assert _distinct_report_numbers(same_number) == ["报告编号：R2024-001"]
+
+    different_numbers = {"reportNo": ["R2024-001", "R2024-002", "R2024-001"]}
+    assert _distinct_report_numbers(different_numbers) == ["R2024-001", "R2024-002"]
+
+    assert _distinct_report_numbers({"reportNo": []}) == []
+    assert _distinct_report_numbers({}) == []
+
+
+def test_route_after_number_extract() -> None:
+    """编号冲突时路由到汇总，编号唯一时路由到分支分发。"""
+    graph_module = _import_graph()
+    assert graph_module.route_after_number_extract(NumberExtractOutput(reportNoConflict=True)) == "编号不唯一"
+    assert graph_module.route_after_number_extract(NumberExtractOutput(reportNoConflict=False)) == "编号唯一"
+
+
+def test_summary_conflict_short_circuit() -> None:
+    """汇总节点收到编号冲突标记时，直接输出阻断结论，不进入四类审核聚合。"""
+    out = summary_audit_node(
+        SummaryAuditInput(reportNoConflict=True, reportNoCandidates=["R2024-001", "R2024-002"]),
+        None,
+        SimpleNamespace(context=None),
+    )
+    assert "R2024-001、R2024-002" in out.rptResult
+    payload = json.loads(out.rptNoAudit)
+    assert payload["status"] == "不通过"
+    assert payload["details"][0]["Summary"] == "报告编号不唯一"
+    assert payload["details"][0]["match"] == "不一致"
+    assert out.DataAudit == [out.rptResult]
+    assert out.InvalidRpt == '{"status":"1"}'

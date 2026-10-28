@@ -1,6 +1,8 @@
 """编号抽取节点：从报告全文中抽取报告编号/委托编号/任务编号/样品编号，含原文定位"""
 import logging
-from typing import Any
+import re
+import unicodedata
+from typing import Any, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -14,6 +16,48 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 logger = logging.getLogger(__name__)
 
 NUMBER_KEYS = ("reportNo", "entrustNo", "taskNo", "sampleNo")
+_REPORT_NO_PREFIX_RE = re.compile(
+    r"^(报告编号|报告号|报告\s*no\.?|证书编号|检测报告编号|编号)\s*[:：]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _normalize_report_no_key(value: str) -> str:
+    """生成报告编号比较键：全半角/破折号/空白/标签前缀归一化，字母忽略大小写"""
+    text = unicodedata.normalize("NFKC", value or "").strip()
+    text = _REPORT_NO_PREFIX_RE.sub("", text)
+    text = re.sub(r"[－—–−]", "-", text)
+    text = re.sub(r"\s+", "", text)
+    return text.casefold()
+
+
+def _distinct_report_numbers(number_data: dict) -> List[str]:
+    """从编号抽取结果中提取归一化后不同的报告编号，保留首次出现的原文"""
+    if not isinstance(number_data, dict):
+        return []
+    raw_items = number_data.get("reportNo")
+    if isinstance(raw_items, str):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list):
+        return []
+
+    candidates: List[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if isinstance(item, dict):
+            value = str(item.get("value", "") or "").strip()
+        elif isinstance(item, str):
+            value = item.strip()
+        else:
+            continue
+        if not value:
+            continue
+        key = _normalize_report_no_key(value)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        candidates.append(value)
+    return candidates
 
 
 def _first_number_value(number_data: dict, key: str = "reportNo") -> str:
@@ -43,7 +87,7 @@ def _normalize_number_data(result: Any) -> dict:
     for key in NUMBER_KEYS:
         raw = result.get(key)
         items: list = []
-        seen: set = set()
+        seen: set[str] = set()
         if isinstance(raw, list):
             for item in raw:
                 if isinstance(item, dict):
@@ -70,7 +114,7 @@ def number_extract_node(
 ) -> NumberExtractOutput:
     """
     title: 报告编号抽取
-    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号，分别输出 reportNo/entrustNo/taskNo/sampleNo（各取首个非空值），并打包为 reportNoData 对象输出，找不到返回空字符串，禁止编造
+    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号；对报告编号做归一化去重，若存在多个不同值则置 reportNoConflict=True 并输出候选列表，供工作流直达审核汇总节点；否则输出首个报告编号，找不到返回空字符串，禁止编造
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -96,8 +140,14 @@ def number_extract_node(
         logger.error("报告编号抽取调用大模型失败: %s", llm_error)
     number_data = _normalize_number_data(result)
 
+    report_no_candidates = _distinct_report_numbers(number_data)
+    report_no_conflict = len(report_no_candidates) >= 2
+    conflict_message = ""
+    if report_no_conflict:
+        conflict_message = "报告编号存在多个不同值：" + "、".join(report_no_candidates)
+        logger.warning(conflict_message)
 
-    rpt_no = _first_number_value(number_data, "reportNo")
+    rpt_no = report_no_candidates[0] if report_no_candidates else ""
     entrust_no = _first_number_value(number_data, "entrustNo")
     task_no = _first_number_value(number_data, "taskNo")
     sample_no = _first_number_value(number_data, "sampleNo")
@@ -110,9 +160,13 @@ def number_extract_node(
     total = sum(len(number_data.get(key, [])) for key in NUMBER_KEYS)
     logger.info(
         f"编号抽取完成，共抽取 {total} 个编号，报告编号(reportNo)={rpt_no or '未抽取到'}"
+        f"，候选报告编号={report_no_candidates or '无'}"
         f"，委托编号={entrust_no or '空'}，任务编号={task_no or '空'}，样品编号={sample_no or '空'}"
     )
     return NumberExtractOutput(
         reportNo=rpt_no, entrustNo=entrust_no, taskNo=task_no, sampleNo=sample_no,
         reportNoData=report_no_data,
+        reportNoConflict=report_no_conflict,
+        reportNoCandidates=report_no_candidates,
+        reportNoConflictMessage=conflict_message,
     )

@@ -27,6 +27,10 @@ class GlobalState(BaseModel):
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：抽取结果中存在多个不同报告编号时为 True")
+    reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
+    reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
+    branchEntryDone: str = Field(default="", description="报告/原始记录分支分发完成标记（report_branch_entry 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
@@ -139,18 +143,14 @@ class InputValidateOutput(BaseModel):
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
 
-class SourceDataExtractInput(BaseModel):
-    """源数据提取节点输入：作为统一入口，仅显示业务输入字段"""
-    lyName: str = Field(..., description="领域名称")
-    hasCover: str = Field(..., description="是否有封面：是/否")
-    testName: str = Field(default="", description="检测项目名称")
-    reportfiles: Optional[File] = Field(default=None, description="检测报告文件")
-    orginfiles: Optional[List[File]] = Field(default=None, description="原始记录文件列表")
+class ReportBranchEntryInput(BaseModel):
+    """报告/原始记录分支分发节点输入"""
+    reportNo: str = Field(default="", description="报告编号（仅用于画布展示，编号唯一时进入本节点）")
 
 
-class SourceDataExtractOutput(BaseModel):
-    """源数据提取节点输出：透传，仅标记完成"""
-    sourceDataExtractDone: str = Field(default="done", description="源数据提取完成标记")
+class ReportBranchEntryOutput(BaseModel):
+    """报告/原始记录分支分发节点输出"""
+    branchEntryDone: str = Field(default="done", description="分支分发完成标记")
 
 
 class ExtractInputsInput(BaseModel):
@@ -165,7 +165,7 @@ class ExtractInputsOutput(BaseModel):
     """报告数据提取节点输出"""
     reportText: str = Field(default="", description="报告全文文本")
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
-    reportId: str = Field(default="", description="报告侧关联键（按报告文本生成的确定性ID），供并行的原始记录抽取分支共用")
+    reportId: str = Field(default="", description="报告侧关联键（按报告文本生成的确定性ID），作为后续报告侧/原始记录侧分支共用的关联键")
 
 
 class OriginInputExtractInput(BaseModel):
@@ -217,13 +217,16 @@ class NumberExtractOutput(BaseModel):
     taskNo: str = Field(default="", description="任务编号（取首个非空值）")
     sampleNo: str = Field(default="", description="样品编号（取首个非空值）")
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo）")
+    reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：抽取结果中存在多个不同报告编号时为 True")
+    reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
+    reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
 
 
 class StructuredExtractInput(BaseModel):
     """报告结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    reportId: str = Field(default="", description="报告业务ID（由编号抽取节点统一产出，并行分支共用的关联键）")
+    reportId: str = Field(default="", description="报告业务ID（由报告数据提取节点产出，报告侧/原始记录侧分支共用的关联键）")
     reportNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
     entrustNo: str = Field(default="", description="委托编号（编号抽取节点产出）")
     taskNo: str = Field(default="", description="任务编号（编号抽取节点产出）")
@@ -555,6 +558,10 @@ class QualificationGroupOutput(BaseModel):
 
 class SummaryAuditInput(BaseModel):
     """汇总节点输入（11 个子维度审核结果直接汇聚）"""
+    # 报告编号前置冲突（编号抽取节点产出；为 True 时直接输出阻断结论）
+    reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：存在多个不同报告编号时为 True")
+    reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文）")
+    reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明")
     # 基础信息审核（3 个子维度）
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")

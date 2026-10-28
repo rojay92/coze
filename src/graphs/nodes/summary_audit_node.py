@@ -708,6 +708,33 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
+    # 报告编号前置冲突：编号抽取节点发现多个不同报告编号时，直接输出阻断结论
+    if state.reportNoConflict:
+        candidates: List[str] = [c.strip() for c in state.reportNoCandidates if c.strip()]
+        display: str = "、".join(candidates) if candidates else "未提供"
+        conflict_message: str = (
+            f"报告编号存在多个不同值（{display}），无法确定唯一报告编号，已终止后续审核，请人工确认。"
+        )
+        conflict_audit: dict = {
+            "status": "不通过",
+            "summary": conflict_message,
+            "details": [
+                {
+                    "Summary": "报告编号不唯一",
+                    "match": "不一致",
+                    "type": "报告编号",
+                    "value": display,
+                }
+            ],
+        }
+        logger.warning(conflict_message)
+        return SummaryAuditOutput(
+            rptResult=conflict_message,
+            rptNoAudit=json.dumps(conflict_audit, ensure_ascii=False),
+            DataAudit=[conflict_message],
+            InvalidRpt='{"status":"1"}',
+        )
+
     # 编码规则审核结果（两侧 JSON）：派生问题清单
     coding_payloads: List[Dict[str, Any]] = [
         _parse_coding_audit(state.rptNoAudit),
