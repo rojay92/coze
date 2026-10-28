@@ -14,9 +14,13 @@ import json
 import os
 import re
 import sys
+from types import SimpleNamespace
 from typing import Dict, List, Set
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import graphs.nodes.cover_extract_node as cover_module
+from graphs.state import CoverExtractInput
 
 
 def _import_graph():
@@ -182,3 +186,33 @@ def test_graph_output_fields_have_producer() -> None:
     }
     missing = output_fields - produced
     assert not missing, f"GraphOutput 存在无节点产出的字段: {sorted(missing)}"
+
+
+def test_cover_extract_has_cover_branch() -> None:
+    """封面抽取：hasCover=false 必须跳过文档读取/模型调用并返回固定结构；仅 true 系取值执行抽取。"""
+    for value in ("true", "True", "TRUE", "是", "1", "yes", "y"):
+        assert cover_module._cover_enabled(value) is True, f"{value!r} 应视为有封面"
+    for value in ("false", "False", "否", "0", "", None):
+        assert cover_module._cover_enabled(value) is False, f"{value!r} 应视为无封面"
+
+    called = {"resolve": 0}
+    original_resolve = cover_module.resolve_document_text
+
+    def _forbidden_resolve(*args: object, **kwargs: object) -> str:
+        called["resolve"] += 1
+        raise AssertionError("hasCover=false 时不应读取文档或调用大模型")
+
+    cover_module.resolve_document_text = _forbidden_resolve
+    try:
+        out = cover_module.cover_extract_node(
+            CoverExtractInput(reportText="报告正文", hasCover="false"),
+            None,
+            SimpleNamespace(context=None),
+        )
+    finally:
+        cover_module.resolve_document_text = original_resolve
+
+    assert called["resolve"] == 0
+    assert out.coverData == {"isCover": False, "coverMessage": "工作流入参 hasCover=false，跳过封面抽取"}
+    assert out.coverStatus.get("status") == "no_cover"
+    assert out.coverStatus.get("fieldCount") == 0
