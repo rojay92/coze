@@ -708,31 +708,15 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
 
-    # 报告编号前置冲突：编号抽取节点发现多个不同报告编号时，直接输出阻断结论
+    # 报告编号多值：不再中断流程，已按首个编号继续审核，仅在汇总结果中提示人工确认
+    number_conflict_notice: str = ""
     if state.reportNoConflict:
         candidates: List[str] = [c.strip() for c in state.reportNoCandidates if c.strip()]
         display: str = "、".join(candidates) if candidates else "未提供"
-        conflict_message: str = (
-            f"报告编号存在多个不同值（{display}），无法确定唯一报告编号，已终止后续审核，请人工确认。"
+        number_conflict_notice = (
+            f"检测到报告编号存在多个不同值（{display}），已按首个编号继续审核，请人工确认。"
         )
-        conflict_audit: dict = {
-            "status": "不通过",
-            "details": [
-                {
-                    "type": "报告编号",
-                    "value": display,
-                    "match": "不通过",
-                    "Summary": "编号冲突：存在多个不同值，无法确定唯一报告编号",
-                }
-            ],
-        }
-        logger.warning(conflict_message)
-        return SummaryAuditOutput(
-            rptResult=conflict_message,
-            rptNoAudit=json.dumps(conflict_audit, ensure_ascii=False),
-            DataAudit=[conflict_message],
-            InvalidRpt='{"status":"1"}',
-        )
+        logger.warning(number_conflict_notice)
 
     # 编码规则审核结果（两侧 JSON）：派生问题清单
     coding_payloads: List[Dict[str, Any]] = [
@@ -853,6 +837,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 数据一致性审核（委托单一致性 / 原始记录一致性）：结论文本与问题清单由两个子维度真实审核结果派生
     data_issues: List[str] = _extract_issues(entrust_r) + _extract_issues(record_r)
+    if number_conflict_notice:
+        data_issues = [number_conflict_notice] + data_issues
     data_text_parts: List[str] = []
     for data_label, data_result in (("委托单一致性审核", entrust_r), ("原始记录一致性审核", record_r)):
         if not data_result:
@@ -872,6 +858,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题，{len(pending_items)} 项待确认）"
     else:
         rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
+
+    if number_conflict_notice:
+        rpt_result = f"{rpt_result}；{number_conflict_notice}"
 
     # 长报告入模裁剪 / 维度调用失败时，在结论中显式提示，避免「条目骤减但无告警」
     coverage_hint = _coverage_hint(

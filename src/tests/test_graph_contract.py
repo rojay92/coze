@@ -238,27 +238,27 @@ def test_report_no_conflict_detection() -> None:
     assert _distinct_report_numbers({}) == []
 
 
-def test_route_after_number_extract() -> None:
-    """编号冲突时路由到汇总，编号唯一时路由到分支分发。"""
+def test_extract_branch_topology() -> None:
+    """报告数据提取位于分支分发下游；编号抽取串行在报告数据提取之后；不再存在编号冲突分流。"""
     graph_module = _import_graph()
-    assert graph_module.route_after_number_extract(NumberExtractOutput(reportNoConflict=True)) == "编号不唯一"
-    assert graph_module.route_after_number_extract(NumberExtractOutput(reportNoConflict=False)) == "编号唯一"
+    edges = {tuple(edge) for edge in graph_module.builder.edges}
+    assert ("report_branch_entry", "extract_inputs") in edges
+    assert ("report_branch_entry", "origin_input_extract") in edges
+    assert ("extract_inputs", "number_extract") in edges
+    assert ("extract_inputs", "cover_extract") in edges
+    assert ("number_extract", "structured_extract") in edges
+    assert ("report_branch_entry", "structured_extract") not in edges
+    assert ("number_extract", "summary") not in edges
+    assert not hasattr(graph_module, "route_after_number_extract")
 
 
-def test_summary_conflict_short_circuit() -> None:
-    """汇总节点收到编号冲突标记时，直接输出阻断结论，不进入四类审核聚合。"""
+def test_summary_conflict_notice_not_blocking() -> None:
+    """编号多值不再阻断流程：按首个编号继续审核，仅在汇总结论与问题清单中提示人工确认。"""
     out = summary_audit_node(
         SummaryAuditInput(reportNoConflict=True, reportNoCandidates=["R2024-001", "R2024-002"]),
         None,
         SimpleNamespace(context=None),
     )
     assert "R2024-001、R2024-002" in out.rptResult
-    payload = json.loads(out.rptNoAudit)
-    assert set(payload.keys()) == {"status", "details"}
-    assert payload["status"] == "不通过"
-    assert payload["details"][0]["type"] == "报告编号"
-    assert payload["details"][0]["value"] == "R2024-001、R2024-002"
-    assert payload["details"][0]["match"] == "不通过"
-    assert payload["details"][0]["Summary"] == "编号冲突：存在多个不同值，无法确定唯一报告编号"
-    assert out.DataAudit == [out.rptResult]
-    assert out.InvalidRpt == '{"status":"1"}'
+    assert "已按首个编号继续审核，请人工确认" in out.rptResult
+    assert any("已按首个编号继续审核" in item for item in out.DataAudit)

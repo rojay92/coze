@@ -145,7 +145,8 @@ class InputValidateOutput(BaseModel):
 
 class ReportBranchEntryInput(BaseModel):
     """报告/原始记录分支分发节点输入"""
-    reportNo: str = Field(default="", description="报告编号（仅用于画布展示，编号唯一时进入本节点）")
+    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（分支分发后由报告数据提取节点处理）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（分支分发后由原始记录数据提取节点处理）")
 
 
 class ReportBranchEntryOutput(BaseModel):

@@ -114,7 +114,7 @@ def number_extract_node(
 ) -> NumberExtractOutput:
     """
     title: 报告编号抽取
-    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号；对报告编号做归一化去重，若存在多个不同值则置 reportNoConflict=True 并输出候选列表，供工作流直达审核汇总节点；否则输出首个报告编号，找不到返回空字符串，禁止编造
+    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号；对报告编号做归一化去重，若存在多个不同值则置 reportNoConflict=True 并输出候选列表（不中断流程，供汇总阶段提示人工确认）；否则输出首个报告编号，找不到返回空字符串，禁止编造
     integrations: 大语言模型
     """
     ctx = runtime.context
