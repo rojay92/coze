@@ -30,7 +30,7 @@ class GlobalState(BaseModel):
     reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：抽取结果中存在多个不同报告编号时为 True")
     reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
-    branchEntryDone: str = Field(default="", description="报告/原始记录分支分发完成标记（report_branch_entry 产出）")
+    sourceDataExtractDone: str = Field(default="", description="源数据提取完成标记（source_data_extract 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
@@ -143,15 +143,15 @@ class InputValidateOutput(BaseModel):
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
 
-class ReportBranchEntryInput(BaseModel):
-    """报告/原始记录分支分发节点输入"""
-    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（分支分发后由报告数据提取节点处理）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（分支分发后由原始记录数据提取节点处理）")
+class SourceDataExtractInput(BaseModel):
+    """源数据提取节点输入（报告/原始记录抽取前的分发点）"""
+    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（源数据提取后由报告数据提取节点处理）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件数组（源数据提取后由原始记录数据提取节点处理）")
 
 
-class ReportBranchEntryOutput(BaseModel):
-    """报告/原始记录分支分发节点输出"""
-    branchEntryDone: str = Field(default="done", description="分支分发完成标记")
+class SourceDataExtractOutput(BaseModel):
+    """源数据提取节点输出"""
+    sourceDataExtractDone: str = Field(default="done", description="源数据提取完成标记")
 
 
 class ExtractInputsInput(BaseModel):

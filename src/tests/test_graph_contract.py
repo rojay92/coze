@@ -239,15 +239,15 @@ def test_report_no_conflict_detection() -> None:
 
 
 def test_extract_branch_topology() -> None:
-    """报告数据提取位于分支分发下游；编号抽取串行在报告数据提取之后；不再存在编号冲突分流。"""
+    """报告数据提取位于源数据提取下游；编号抽取串行在报告数据提取之后；不再存在编号冲突分流。"""
     graph_module = _import_graph()
     edges = {tuple(edge) for edge in graph_module.builder.edges}
-    assert ("report_branch_entry", "extract_inputs") in edges
-    assert ("report_branch_entry", "origin_input_extract") in edges
+    assert ("source_data_extract", "extract_inputs") in edges
+    assert ("source_data_extract", "origin_input_extract") in edges
     assert ("extract_inputs", "number_extract") in edges
     assert ("extract_inputs", "cover_extract") in edges
     assert ("number_extract", "structured_extract") in edges
-    assert ("report_branch_entry", "structured_extract") not in edges
+    assert ("source_data_extract", "structured_extract") not in edges
     assert ("number_extract", "summary") not in edges
     assert not hasattr(graph_module, "route_after_number_extract")
 

@@ -1,4 +1,4 @@
-"""报告/原始记录分支分发节点：统一扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）。"""
+"""源数据提取节点：抽取阶段的入口分发点，扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）。"""
 import logging
 from typing import List, Optional
 
@@ -6,7 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.state import ReportBranchEntryInput, ReportBranchEntryOutput
+from graphs.state import SourceDataExtractInput, SourceDataExtractOutput
 from utils.file.file import File
 
 logger = logging.getLogger(__name__)
@@ -20,13 +20,13 @@ def _file_name(file: File) -> str:
     return url.rsplit("/", 1)[-1]
 
 
-def report_branch_entry_node(
-    state: ReportBranchEntryInput,
+def source_data_extract_node(
+    state: SourceDataExtractInput,
     config: RunnableConfig,
     runtime: Runtime[Context],
-) -> ReportBranchEntryOutput:
+) -> SourceDataExtractOutput:
     """
-    title: 报告/原始记录分支分发
+    title: 源数据提取
     desc: 工作流进入抽取阶段的分发点，将报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列启动；报告编号抽取位于报告数据提取下游，本节点不做编号冲突判断
     """
     _ = config
@@ -39,10 +39,10 @@ def report_branch_entry_node(
     origin_names: List[str] = [name for name in (_file_name(f) for f in origin_files) if name]
 
     logger.info(
-        "分支分发：报告文件=%s，原始记录文件数=%d（%s）",
+        "源数据提取：报告文件=%s，原始记录文件数=%d（%s）",
         report_name or "无",
         len(origin_names),
         "、".join(origin_names) if origin_names else "无",
     )
 
-    return ReportBranchEntryOutput(branchEntryDone="done")
+    return SourceDataExtractOutput(sourceDataExtractDone="done")

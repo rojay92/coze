@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件 → 报告/原始记录分支分发 →【并列】报告侧(报告数据提取 → 报告编号抽取 → 报告基础数据抽取；报告数据提取 → 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认）
+流程：输入文件 → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 → 报告基础数据抽取；报告数据提取 → 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -10,7 +10,7 @@ from graphs.state import (
     InputValidateOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
-from graphs.nodes.report_branch_entry_node import report_branch_entry_node
+from graphs.nodes.source_data_extract_node import source_data_extract_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
@@ -75,10 +75,10 @@ def route_after_input_validate(state: InputValidateOutput) -> str:
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：入参校验（入口）→ 报告/原始记录分支分发 → 两侧并列 ----
+# ---- 阶段一：入参校验（入口）→ 源数据提取（扇出）→ 两侧并列 ----
 builder.add_node("input_validate", input_validate_node)  # 入参校验（菱形 condition 节点）：校验必填项
-builder.add_node("report_branch_entry", report_branch_entry_node)  # 分支分发：统一扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）
-builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（报告侧入口，位于分支分发下游）
+builder.add_node("source_data_extract", source_data_extract_node)  # 源数据提取：扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）
+builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（报告侧入口，位于源数据提取下游）
 builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（原始记录侧入口，与报告数据提取并列）
 
 # ---- 阶段二：报告侧基础数据/封面抽取（编号抽取后串行进入基础数据抽取） ----
@@ -142,19 +142,19 @@ builder.add_node("report_webview", report_webview_node, metadata={"type": "task"
 
 # ---- 边编排 ----
 builder.set_entry_point("input_validate")
-# 入参校验：通过后进入报告/原始记录分支分发，失败后直接结束
+# 入参校验：通过后进入源数据提取，失败后直接结束
 builder.add_conditional_edges(
     source="input_validate",
     path=route_after_input_validate,
     path_map={
-        "校验通过": "report_branch_entry",
+        "校验通过": "source_data_extract",
         "校验失败": END,
     },
 )
 
-# ---- 分支分发 → 报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列 ----
-builder.add_edge("report_branch_entry", "extract_inputs")
-builder.add_edge("report_branch_entry", "origin_input_extract")
+# ---- 源数据提取 → 报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列 ----
+builder.add_edge("source_data_extract", "extract_inputs")
+builder.add_edge("source_data_extract", "origin_input_extract")
 # 报告侧：报告数据提取 → 报告编号抽取（串行，编号为基础数据抽取的必要入参）与报告封面抽取并列
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("extract_inputs", "cover_extract")
