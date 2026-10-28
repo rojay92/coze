@@ -362,7 +362,7 @@ class EntrustConsistencyInput(BaseModel):
 
 class EntrustConsistencyOutput(BaseModel):
     """委托单一致性审核节点输出"""
-    entrustAudit: str = Field(..., description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
+    entrustAudit: str = Field(..., description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary,fieldKey,sourceKeys,normalized]，字段经 assets/canonical_fields.json 统一映射后比对）")
 
 
 class RecordCrosscheckInput(BaseModel):
@@ -374,7 +374,7 @@ class RecordCrosscheckInput(BaseModel):
 
 class RecordCrosscheckOutput(BaseModel):
     """原始记录一致性审核节点输出"""
-    originRecordAudit: str = Field(..., description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons）")
+    originRecordAudit: str = Field(..., description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary,fieldKey,sourceKeys,normalized]，字段经 assets/canonical_fields.json 统一映射后比对）")
 
 
 class DateLogicAuditInput(BaseModel):

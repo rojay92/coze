@@ -1,0 +1,341 @@
+{
+  "version": "1.0",
+  "description": "三方一致性审核统一字段注册表：reportData / originRecordData / entrustData -> canonical 字段",
+  "similarity": {
+    "same": 0.95,
+    "suspect": 0.8
+  },
+  "numeric": {
+    "defaultRelTol": 0.005,
+    "defaultAbsTol": 0.1
+  },
+  "fields": {
+    "project_name": {
+      "label": "工程名称",
+      "normalizer": "name",
+      "matcher": "fuzzy",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "engName",
+          "projectName"
+        ],
+        "origin": [
+          "engName",
+          "projectName"
+        ],
+        "entrust": [
+          "engNameNew",
+          "engName",
+          "projectName"
+        ]
+      }
+    },
+    "project_no": {
+      "label": "工程编号",
+      "normalizer": "id",
+      "matcher": "exact",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "projectNo"
+        ],
+        "origin": [
+          "projectNo"
+        ],
+        "entrust": [
+          "projectNo",
+          "engNo"
+        ]
+      }
+    },
+    "test_category": {
+      "label": "检测类别",
+      "normalizer": "name",
+      "matcher": "fuzzy",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "testCategory"
+        ],
+        "origin": [],
+        "entrust": []
+      }
+    },
+    "entrust_unit": {
+      "label": "委托单位",
+      "normalizer": "name",
+      "matcher": "fuzzy",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "entrustUnit"
+        ],
+        "origin": [
+          "entrustUnit"
+        ],
+        "entrust": [
+          "entrustUnit"
+        ]
+      }
+    },
+    "test_unit": {
+      "label": "检测机构",
+      "normalizer": "name",
+      "matcher": "fuzzy",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "testUnit"
+        ],
+        "origin": [],
+        "entrust": [
+          "testUnit"
+        ]
+      }
+    },
+    "test_item": {
+      "label": "检测项目",
+      "normalizer": "name_list",
+      "matcher": "fuzzy",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "archivesName",
+          "testItems"
+        ],
+        "origin": [
+          "archivesName",
+          "testItems"
+        ],
+        "entrust": [
+          "parName",
+          "archivesName",
+          "testParams"
+        ]
+      }
+    },
+    "test_param": {
+      "label": "检测参数",
+      "normalizer": "name_list",
+      "matcher": "fuzzy",
+      "comparability": "degraded",
+      "note": "仅报告侧提供参数层级，其余侧无对应字段，不单独生成比对维度",
+      "sources": {
+        "report": [
+          "paramName"
+        ],
+        "origin": [],
+        "entrust": []
+      }
+    },
+    "sample_name": {
+      "label": "样品名称",
+      "normalizer": "name_list",
+      "matcher": "fuzzy",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "sampleName"
+        ],
+        "origin": [
+          "sample.sampleName"
+        ],
+        "entrust": [
+          "sampleName"
+        ]
+      }
+    },
+    "sample_no": {
+      "label": "样品编号",
+      "normalizer": "id_list",
+      "matcher": "exact",
+      "comparability": "degraded",
+      "note": "委托单 partSampleNumber 为样品序号，语义与样品编号不同，不参与比对",
+      "sources": {
+        "report": [
+          "sampleNo"
+        ],
+        "origin": [
+          "sample.sampleNo"
+        ],
+        "entrust": []
+      }
+    },
+    "test_result": {
+      "label": "检测结果",
+      "normalizer": "result",
+      "matcher": "result",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "testData",
+          "testResult",
+          "results"
+        ],
+        "origin": [
+          "testResults",
+          "testData",
+          "testResult"
+        ],
+        "entrust": [
+          "testParams",
+          "testItems"
+        ]
+      }
+    },
+    "detection_std": {
+      "label": "检测依据",
+      "normalizer": "std_code_list",
+      "matcher": "exact",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "detectionStandards",
+          "testStandard",
+          "standards"
+        ],
+        "origin": [
+          "detectionStandards",
+          "testStandard",
+          "standards"
+        ],
+        "entrust": [
+          "detectionStandards",
+          "testStandard",
+          "standards"
+        ]
+      }
+    },
+    "judge_std": {
+      "label": "判定依据",
+      "normalizer": "std_code_list",
+      "matcher": "exact",
+      "comparability": "degraded",
+      "note": "仅原始记录侧提供判定依据，不单独生成比对维度",
+      "sources": {
+        "report": [],
+        "origin": [
+          "judgStandards"
+        ],
+        "entrust": []
+      }
+    },
+    "equipment": {
+      "label": "仪器设备",
+      "normalizer": "equipment_list",
+      "matcher": "fuzzy",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "equipment",
+          "instruments"
+        ],
+        "origin": [
+          "equipment",
+          "instruments"
+        ],
+        "entrust": [
+          "equipment",
+          "instruments"
+        ]
+      }
+    },
+    "testers": {
+      "label": "检测人员",
+      "normalizer": "person_list",
+      "matcher": "subset",
+      "comparability": "degraded",
+      "note": "委托单仅提供委托人与收样人，角色不同不可比；原始记录通常为报告人员的子集，按子集关系判定",
+      "sources": {
+        "report": [
+          "testUsers",
+          "participants",
+          "testers"
+        ],
+        "origin": [
+          "participants",
+          "testUsers",
+          "testers"
+        ],
+        "entrust": []
+      }
+    },
+    "entrust_date": {
+      "label": "委托日期",
+      "normalizer": "date",
+      "matcher": "exact",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "entrustDate"
+        ],
+        "origin": [],
+        "entrust": [
+          "entrustDate"
+        ]
+      }
+    },
+    "receive_date": {
+      "label": "收样日期",
+      "normalizer": "date",
+      "matcher": "exact",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "receiveDate"
+        ],
+        "origin": [],
+        "entrust": [
+          "sampleReceiveTime"
+        ]
+      }
+    },
+    "test_date": {
+      "label": "检测日期",
+      "normalizer": "date_span",
+      "matcher": "exact",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "testDate"
+        ],
+        "origin": [
+          "testDate",
+          "testStartDate",
+          "testEndDate"
+        ],
+        "entrust": []
+      }
+    },
+    "issue_date": {
+      "label": "签发日期",
+      "normalizer": "date",
+      "matcher": "exact",
+      "comparability": "comparable",
+      "sources": {
+        "report": [
+          "issueDate",
+          "reportDate"
+        ],
+        "origin": [],
+        "entrust": []
+      }
+    },
+    "form_date": {
+      "label": "成型日期",
+      "normalizer": "date",
+      "matcher": "exact",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "formDate"
+        ],
+        "origin": [],
+        "entrust": [
+          "moldingDate"
+        ]
+      }
+    }
+  }
+}
