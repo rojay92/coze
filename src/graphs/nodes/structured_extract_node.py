@@ -217,7 +217,8 @@ def structured_extract_node(
     structured_data["detectionStandards"] = detection_standards
     structured_data["remarks"] = _safe_str(result.get("remarks")).strip()
 
-    # 4) 编号（优先统一变量，模型输出兜底）
+    # 4) 编号（暂定值）：本节点与编号抽取节点并行，此时统一变量可能尚未写入 GlobalState，
+    #    故以模型输出为初值；权威编号由报告侧汇聚节点 report_extract_group 统一回填覆盖
     structured_data["reportNo"] = _pick_number(state.reportNo, result.get("reportNo"))
     structured_data["entrustNo"] = _pick_number(state.entrustNo, result.get("entrustNo"))
     structured_data["taskNo"] = _pick_number(state.taskNo, result.get("taskNo"))

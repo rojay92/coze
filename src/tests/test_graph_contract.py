@@ -21,8 +21,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import graphs.nodes.cover_extract_node as cover_module
 from graphs.nodes.number_extract_node import _distinct_report_numbers
+from graphs.nodes.report_extract_group_node import report_extract_group_node
 from graphs.nodes.summary_audit_node import summary_audit_node
-from graphs.state import CoverExtractInput, NumberExtractOutput, SummaryAuditInput
+from graphs.state import (
+    CoverExtractInput,
+    NumberExtractOutput,
+    ReportExtractGroupInput,
+    SummaryAuditInput,
+)
 
 
 def _import_graph():
@@ -246,9 +252,20 @@ def test_extract_branch_topology() -> None:
     assert ("source_data_extract", "origin_input_extract") in edges
     assert ("extract_inputs", "number_extract") in edges
     assert ("extract_inputs", "cover_extract") in edges
-    assert ("number_extract", "structured_extract") in edges
     assert ("source_data_extract", "structured_extract") not in edges
     assert ("number_extract", "summary") not in edges
+    # 报告侧三条分支并行：编号抽取 / 基础数据抽取 / 封面抽取
+    assert ("extract_inputs", "structured_extract") in edges
+    assert ("number_extract", "structured_extract") not in edges
+    # 汇聚节点必须等待编号抽取，否则编号权威回填取不到值（多入边存于 waiting_edges）
+    waiting: Dict[str, Set[str]] = {}
+    for sources, target in graph_module.builder.waiting_edges:
+        waiting.setdefault(target, set()).update(sources)
+    assert waiting.get("report_extract_group") == {
+        "number_extract",
+        "structured_extract",
+        "cover_extract",
+    }
     assert not hasattr(graph_module, "route_after_number_extract")
 
 
@@ -262,3 +279,41 @@ def test_summary_conflict_notice_not_blocking() -> None:
     assert "R2024-001、R2024-002" in out.rptResult
     assert "已按首个编号继续审核，请人工确认" in out.rptResult
     assert any("已按首个编号继续审核" in item for item in out.DataAudit)
+
+
+def test_report_extract_group_fills_authoritative_numbers() -> None:
+    """汇聚节点用编号抽取的权威值覆盖基础数据抽取的暂定编号，并重建 numberDetail。"""
+    out = report_extract_group_node(
+        ReportExtractGroupInput(
+            reportData={"reportNo": "RP062f976e4bdf33ce", "engName": "G60高速改扩建工程", "entrustNo": ""},
+            reportNo="BG20230710001",
+            entrustNo="WT20230701-001",
+            taskNo="",
+            sampleNo="YP-001",
+            coverData={},
+        ),
+        None,
+        SimpleNamespace(context=None),
+    )
+    assert out.reportData["reportNo"] == "BG20230710001"
+    assert out.reportData["entrustNo"] == "WT20230701-001"
+    assert out.reportData["sampleNo"] == "YP-001"
+    assert out.reportData["engName"] == "G60高速改扩建工程"
+    assert out.reportData["numberDetail"] == {
+        "reportNo": "BG20230710001",
+        "entrustNo": "WT20230701-001",
+        "sampleNo": "YP-001",
+    }
+    assert "taskNo" not in out.reportData["numberDetail"]
+    assert out.ok is True
+
+
+def test_report_extract_group_keeps_numbers_when_node_outputs_empty() -> None:
+    """编号抽取无产出时保留基础数据抽取的原始编号，不做清空。"""
+    out = report_extract_group_node(
+        ReportExtractGroupInput(reportData={"reportNo": "RP001"}, coverData={}),
+        None,
+        SimpleNamespace(context=None),
+    )
+    assert out.reportData["reportNo"] == "RP001"
+    assert "numberDetail" not in out.reportData

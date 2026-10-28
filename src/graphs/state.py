@@ -656,7 +656,10 @@ class ReportExtractGroupInput(BaseModel):
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
-    reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
+    reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，汇聚节点据此回填 reportData.reportNo）")
+    entrustNo: str = Field(default="", description="委托编号（由编号抽取节点统一产出，汇聚节点据此回填 reportData.entrustNo）")
+    taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出，汇聚节点据此回填 reportData.taskNo）")
+    sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出，汇聚节点据此回填 reportData.sampleNo）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     coverData: dict = Field(default={}, description="报告封面抽取结果（由报告封面抽取节点产出）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error）")
@@ -664,7 +667,7 @@ class ReportExtractGroupInput(BaseModel):
 
 class ReportExtractGroupOutput(BaseModel):
     """报告侧抽取汇聚节点输出"""
-    reportData: dict = Field(default={}, description="合并封面缺失字段后的报告结构化数据")
+    reportData: dict = Field(default={}, description="编号权威回填 + 封面缺失字段回填后的报告结构化数据")
     coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
     ok: bool = Field(default=True, description="汇聚通过标记")
 
