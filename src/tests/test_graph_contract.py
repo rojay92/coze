@@ -254,8 +254,11 @@ def test_summary_conflict_short_circuit() -> None:
     )
     assert "R2024-001、R2024-002" in out.rptResult
     payload = json.loads(out.rptNoAudit)
+    assert set(payload.keys()) == {"status", "details"}
     assert payload["status"] == "不通过"
-    assert payload["details"][0]["Summary"] == "报告编号不唯一"
-    assert payload["details"][0]["match"] == "不一致"
+    assert payload["details"][0]["type"] == "报告编号"
+    assert payload["details"][0]["value"] == "R2024-001、R2024-002"
+    assert payload["details"][0]["match"] == "不通过"
+    assert payload["details"][0]["Summary"] == "编号冲突：存在多个不同值，无法确定唯一报告编号"
     assert out.DataAudit == [out.rptResult]
     assert out.InvalidRpt == '{"status":"1"}'

@@ -233,7 +233,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **拓扑调整**：删除 `source_data_extract`，由 `extract_inputs`（报告数据提取）直接作为 `input_validate` 校验通过后的首个数据节点；`number_extract` 紧随其后，成为报告侧与原始记录侧共同上游。
 - **分支分发**：新增 `report_branch_entry`（纯透传 task 节点），编号唯一时统一扇出 `structured_extract` / `cover_extract` / `origin_input_extract` 三路，解决 `add_conditional_edges` 单目标限制。
 - **多值判定**：`number_extract` 对 `reportNo` 做标签前缀/NFKC 全半角/破折号/空白/大小写归一化后去重，≥2 个不同值置 `reportNoConflict=True` 并输出 `reportNoCandidates`；条件边直达 `summary`，其余抽取/审核/LIMS 节点全部不执行。
-- **汇总早退**：`summary_audit` 首部判断 `reportNoConflict`，直接输出 `rptResult`（含候选编号）、`rptNoAudit`（status=不通过，details 含「报告编号不唯一」）、`DataAudit`、`InvalidRpt={"status":"1"}`；网页「编码合规审核」显示不通过，其他维度显示未执行。
+- **汇总早退**：`summary_audit` 首部判断 `reportNoConflict`，直接输出 `rptResult`（含候选编号）、`rptNoAudit`（严格 `{status, details}`：status=不通过，details 单项含 `type=报告编号`、`value=候选编号`、`match=不通过`、`Summary=编号冲突原因`）、`DataAudit`、`InvalidRpt={"status":"1"}`；网页「编码合规审核」显示不通过，其他维度显示未执行。
 - **SP 同步**：`number_extract_llm_cfg.json` 的 `reportNo` 由单字符串改为 `[{value, context}]` 数组，并明确要求「全文出现多个不同报告编号时必须全部列出，禁止只取第一个」。
 - **验证**：离线测试 19 项通过（新增编号归一化/冲突检测/路由/summary 早退测试）；主图 48 节点、63 边，`number_extract` 的出边为 `summary` 与 `report_branch_entry`。
 

@@ -717,13 +717,12 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         )
         conflict_audit: dict = {
             "status": "不通过",
-            "summary": conflict_message,
             "details": [
                 {
-                    "Summary": "报告编号不唯一",
-                    "match": "不一致",
                     "type": "报告编号",
                     "value": display,
+                    "match": "不通过",
+                    "Summary": "编号冲突：存在多个不同值，无法确定唯一报告编号",
                 }
             ],
         }
