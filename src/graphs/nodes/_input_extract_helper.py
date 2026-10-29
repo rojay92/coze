@@ -11,6 +11,7 @@ import json
 import base64
 import hashlib
 import logging
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 from PIL import Image
@@ -267,6 +268,58 @@ def _extract_pdf_text_with_pages(file_obj: File) -> str:
         return ""
 
 
+# 页脚页码标注：「第X页 共Y页」/「共Y页 第X页」
+_FOOTER_LABEL_RE = re.compile(
+    r"(?:第\s*\d+\s*页\s*[，,、/]?\s*共\s*\d+\s*页)|(?:共\s*\d+\s*页\s*[，,、/]?\s*第\s*\d+\s*页)"
+)
+# 已带【第N页】标记的文本（PDF 已按页提取）无需二次切分
+_PAGE_MARKER_EXISTS_RE = re.compile(r"【第\d+页】")
+# 页脚标注出现次数下限：低于该值说明不是「每页都有页脚」的常规报告，不切分
+MIN_PAGINATE_LABELS = 3
+# 页脚所在行的最大长度：超过该长度视为正文中引用了页码，不作为分页依据
+MAX_FOOTER_LINE_LEN = 60
+
+
+def _paginate_by_footer(text: str) -> str:
+    """DOCX 等无真实分页的文档：按页脚页码标注切分并插入【第N页】标记
+
+    使页码/总页数审核与 PDF 走同一套确定性规则（真实页序来自切分序号），
+    避免大模型在无页序信息时自行猜测页号（曾出现「涉及第2-255页」而实际仅 251 页）。
+    """
+    if not text or _PAGE_MARKER_EXISTS_RE.search(text):
+        return text
+    boundaries: List[int] = []
+    for match in _FOOTER_LABEL_RE.finditer(text):
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(text)
+        line = text[line_start:line_end].strip()
+        # 仅当页脚标注基本独占一行时才认为是页脚，避免正文引用页码被误当分页点
+        if not line or len(line) > MAX_FOOTER_LINE_LEN:
+            continue
+        if line_end > 0 and (not boundaries or line_end + 1 > boundaries[-1]):
+            boundaries.append(line_end + 1 if line_end < len(text) else len(text))
+    if len(boundaries) < MIN_PAGINATE_LABELS:
+        return text
+    parts: List[str] = []
+    prev = 0
+    for idx, boundary in enumerate(boundaries, start=1):
+        segment = text[prev:boundary].strip()
+        parts.append(f"【第{idx}页】\n{segment}")
+        prev = boundary
+    tail_text = text[prev:].strip()
+    if tail_text:
+        if len(tail_text) > 200:
+            # 末尾还有一整页内容但缺页脚，保留为独立页，交由「部分页缺页码」规则报出
+            parts.append(f"【第{len(boundaries) + 1}页】\n{tail_text}")
+        else:
+            # 页脚之后的零星尾注/签名并回最后一页，避免虚增页数造成误报
+            parts[-1] = f"{parts[-1]}\n{tail_text}"
+    logger.info("按页脚页码标注完成分页：共 %d 页（原文本 %d 字符）", len(parts), len(text))
+    return "\n\n".join(parts)
+
+
 def extract_file_text(ctx: Context, file_obj: File) -> str:
     """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别"""
     if file_obj is None:
@@ -279,7 +332,7 @@ def extract_file_text(ctx: Context, file_obj: File) -> str:
             return paged_text
     text = _extract_text(file_obj)
     if text:
-        return text
+        return _paginate_by_footer(text)
     category = "default"
     _ext = ""
     try:
@@ -304,4 +357,4 @@ def extract_file_text(ctx: Context, file_obj: File) -> str:
             text = _ocr_image(ctx, file_obj.url)
         if not text and fetched.get("images"):
             text = _ocr_images(ctx, fetched.get("images", []))
-    return text if text else ""
+    return _paginate_by_footer(text) if text else ""

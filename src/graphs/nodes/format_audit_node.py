@@ -102,6 +102,18 @@ _ORDER_SUBSTANTIVE_HINTS: Tuple[str, ...] = (
 )
 
 
+def _is_footer_label_item(field: str, summary: str) -> bool:
+    """判断是否为「页脚页码标注」类问题
+
+    该类问题由确定性规则（_page_number_items/_page_missing_items）统一判定，
+    模型侧条目一律丢弃，避免同一问题出现两套口径或逐页罗列。
+    """
+    text = f"{field}{summary}"
+    if not _is_page_scoped(field):
+        return False
+    return "页脚" in text or "页码标注" in text or bool(_PAGE_FOOTER_TEXT_RE.search(text))
+
+
 def _is_order_only_item(item: Dict[str, Any]) -> bool:
     """判断条目是否仅在描述页脚标注的书写先后差异（不构成不符合项）"""
     text = f"{item.get('field', '')}{item.get('summary', '')}"
@@ -232,7 +244,6 @@ _PAGE_LABEL_PAGE_FIRST_RE = re.compile(r"第\s*(\d+)\s*页\s*[，,、/]?\s*共\s
 _PAGE_LABEL_TOTAL_FIRST_RE = re.compile(r"共\s*(\d+)\s*页\s*[，,、/]?\s*第\s*(\d+)\s*页")
 _PAGE_FRACTION_RE = re.compile(r"(?<!\d)(\d{1,4})\s*/\s*(\d{1,4})(?!\d)")
 # 本机构报告页脚规范顺序：共Y页 第X页；如出现“第X页 共Y页”判为页眉页脚顺序错误
-_EXPECTED_PAGE_ORDER = "total_first"
 
 _CN_DIGITS: Dict[str, int] = {
     "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -433,60 +444,58 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
-def _page_order_items(text: str) -> List[Dict[str, str]]:
-    """核对页眉页脚页码顺序是否符合“共Y页 第X页”规范"""
-    items: List[Dict[str, str]] = []
+def _page_missing_items(text: str) -> List[Dict[str, str]]:
+    """页脚页码标注缺失的确定性判定（全篇缺失 / 部分页缺失），避免交由模型逐页猜"""
+    if not text:
+        return []
     markers = list(_PAGE_MARKER_RE.finditer(text))
-    if not markers:
-        return items
-    labels: List[Tuple[int, str, str, int, int]] = []
-    for idx, marker in enumerate(markers):
-        actual = int(marker.group(1))
-        start = marker.end()
-        end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
-        page_text = text[start:end]
-        for candidate in (page_text[:120], page_text[-120:]):
-            label = _match_page_label(candidate)
-            if not label:
+    if len(markers) >= 2:
+        missing: List[int] = []
+        for idx, marker in enumerate(markers):
+            actual = int(marker.group(1))
+            start = marker.end()
+            end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
+            page_text = text[start:end]
+            head, tail = page_text[:120], page_text[-120:]
+            if any(_match_page_label(candidate) for candidate in (head, tail)):
                 continue
-            printed, declared_total, order, raw = label
-            labels.append((actual, order, raw, printed, declared_total))
-            break
-    wrong: Dict[str, List[int]] = {}
-    for actual, order, raw, _printed, _total in labels:
-        if order != _EXPECTED_PAGE_ORDER:
-            wrong.setdefault(raw, []).append(actual)
-    for raw, pages in wrong.items():
-        page_desc = f"第{pages[0]}页" if len(pages) == 1 else f"第{pages[0]}页等{len(pages)}页"
-        printed = 0
-        declared_total = 0
-        for _actual, _order, label_raw, label_printed, label_total in labels:
-            if label_raw == raw:
-                printed = label_printed
-                declared_total = label_total
-                break
-        expected = (
-            f"共{declared_total}页 第{printed}页"
-            if _EXPECTED_PAGE_ORDER == "total_first"
-            else f"第{printed}页 共{declared_total}页"
+            if _PAGE_FRACTION_RE.search(tail):
+                continue
+            lines = [line.strip() for line in page_text.strip().splitlines() if line.strip()]
+            if lines and (
+                re.fullmatch(r"第\s*\d+\s*页", lines[-1]) or re.fullmatch(r"\d{1,4}", lines[-1])
+            ):
+                continue
+            missing.append(actual)
+        if not missing:
+            return []
+        if len(missing) == len(markers):
+            return [
+                _rule_item(
+                    "页码",
+                    "页码异常",
+                    f"全文共 {len(markers)} 页均未标注页码与总页数，无法核实页码连续性及总页数一致性",
+                )
+            ]
+        sample = "、".join(f"第{page}页" for page in missing[:5])
+        extra = f" 等 {len(missing)} 页" if len(missing) > 5 else ""
+        return [_rule_item("页码", "页码异常", f"部分页缺少页码标注（{sample}{extra}），请统一补齐页脚页码")]
+    # 无分页标记（如 DOCX 未按页切分）：仅在长文档且全文找不到任何页码标注时判定
+    if len(text) < 3000:
+        return []
+    if (
+        _PAGE_LABEL_PAGE_FIRST_RE.search(text)
+        or _PAGE_LABEL_TOTAL_FIRST_RE.search(text)
+        or _PAGE_FRACTION_RE.search(text)
+    ):
+        return []
+    return [
+        _rule_item(
+            "页码",
+            "页码异常",
+            "全文未标注页码与总页数，无法核实页码连续性及总页数一致性",
         )
-        items.append(
-            _rule_item(
-                page_desc,
-                "页眉页脚顺序错误",
-                f"“{raw}”顺序错误，规范顺序应为“{expected}”",
-            )
-        )
-    orders = {order for _actual, order, _raw, _printed, _total in labels}
-    if len(orders) > 1:
-        items.append(
-            _rule_item(
-                "全文",
-                "页眉页脚顺序错误",
-                "各页页眉页脚页码顺序不一致，部分为“第X页 共Y页”，部分为“共Y页 第X页”",
-            )
-        )
-    return items
+    ]
 
 
 def _cn_to_int(value: str) -> int:
@@ -542,7 +551,7 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     items.extend(_empty_quote_items(text))
     items.extend(_qty_items(text))
     items.extend(_page_number_items(text))
-    items.extend(_page_order_items(text))
+    items.extend(_page_missing_items(text))
     items.extend(_floor_items(text))
     return items
 
@@ -660,6 +669,9 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
             summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
             if not summary:
                 summary = f"{field}不通过"
+            if _is_footer_label_item(field, summary):
+                # 页脚页码标注类问题由规则统一判定，模型条目丢弃
+                continue
             type_name = str(raw.get("type", "") or "").strip()
             if type_name not in TYPE_ENUM:
                 type_name = _normalize_page_type(type_name) or _infer_type(field, summary)

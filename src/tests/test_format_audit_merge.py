@@ -93,8 +93,8 @@ def test_other_types_are_not_merged() -> None:
     assert len(merged) == 2
 
 
-def test_to_contex_payload_collapses_page_items() -> None:
-    """端到端结构转换：多条页码问题只产出一条 non_compliant_items"""
+def test_to_contex_payload_drops_model_footer_items() -> None:
+    """模型侧的页脚标注类页码条目一律丢弃，页码结论只来自确定性规则"""
     result: Dict[str, Any] = {
         "status": "不通过",
         "审核内容": [
@@ -105,9 +105,30 @@ def test_to_contex_payload_collapses_page_items() -> None:
     }
     payload = _to_contex_payload(result, [])
     page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
+    assert page_items == []
+    assert payload["status"] == "通过"
+
+
+def test_to_contex_payload_keeps_rule_page_item() -> None:
+    """规则侧产出的页码结论不受模型侧过滤影响，仍然保留且只一条"""
+    result: Dict[str, Any] = {
+        "status": "不通过",
+        "审核内容": [
+            {"field": "页码", "type": "页码异常", "match": "不通过", "summary": "页脚标3与本页实际页序不符"},
+        ],
+    }
+    rule_items: List[Dict[str, str]] = [
+        {
+            "field": "页码",
+            "match": "不通过",
+            "type": "页码异常",
+            "summary": "页码标注与实际页序不一致（共 3 页，如 第2页）",
+        }
+    ]
+    payload = _to_contex_payload(result, rule_items)
+    page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
     assert len(page_items) == 1
-    assert "同类问题共 3 处" in page_items[0]["summary"]
-    assert "涉及第2-4页" in page_items[0]["summary"]
+    assert "页码标注与实际页序不一致" in str(page_items[0]["summary"])
 
 
 def test_non_enum_page_type_drift_merges() -> None:
