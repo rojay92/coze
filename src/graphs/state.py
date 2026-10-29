@@ -22,7 +22,9 @@ class GlobalState(BaseModel):
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
+    limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时仪器设备审核不判超期、结论为待确认")
     limsStandardData: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据（标准规范列表）")
+    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时不判定标准现行/废止，结论为待确认")
     # ---- 报告入库（知识库 + 数据库） ----
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
@@ -200,6 +202,7 @@ class LimsFetchInstrumentInput(BaseModel):
 class LimsFetchInstrumentOutput(BaseModel):
     """LIMS 仪器数据获取节点输出"""
     limsEquipmentData: dict = Field(default={}, description="从 LIMS 获取的仪器设备数据（仪器设备列表及检定有效期）")
+    limsEquipmentStatus: dict = Field(default={}, description="取数状态（status: ok|empty|error，message: 说明），供仪器设备审核区分「没取到」与「确实没有」")
 
 
 class LimsFetchStandardInput(BaseModel):
@@ -211,6 +214,7 @@ class LimsFetchStandardInput(BaseModel):
 class LimsFetchStandardOutput(BaseModel):
     """标准数据获取(LIMS)节点输出"""
     limsStandardData: dict = Field(default={}, description="从 LIMS 获取的标准数据（标准规范列表）")
+    limsStandardStatus: dict = Field(default={}, description="取数状态（status: ok|empty|error，message: 说明），供标准审核区分「没取到」与「确实没有」")
 
 
 class NumberExtractInput(BaseModel):
@@ -405,6 +409,7 @@ class DateLogicAuditOutput(BaseModel):
 class InstrumentAuditInput(BaseModel):
     """仪器设备审核（原始记录侧）节点输入"""
     limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（equipment：仪器台账、检定有效期、适用范围）")
+    limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error），非 ok 时不判超期、结论为待确认")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单、testDate 检测日期等）")
     equipmentList: List[dict] = Field(default=[], description="仪器清单抽取节点产出的仪器明细（与原始记录结构化数据合并比对）")
     reportData: dict = Field(default={}, description="报告结构化数据（检测日期兜底）")
@@ -424,6 +429,7 @@ class RptInstrumentAuditInput(BaseModel):
     reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单、testDate 检测日期）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测日期兜底）")
     limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（检定有效期、适用范围，全量模式使用）")
+    limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error），非 ok 时结论为待确认")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串），含仪器明细时报告侧只做一致性比对")
     lyName: Optional[str] = Field(default=None, description="领域名称（判断仪器适配性的样品类型依据）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（判断仪器适配性的依据）")
@@ -437,6 +443,7 @@ class RptInstrumentAuditOutput(BaseModel):
 class StandardAuditInput(BaseModel):
     """标准规范审核（原始记录侧）节点输入"""
     limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards：标准规范及状态），作为原始记录标准审核对象")
+    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时不判现行/废止、结论为待确认")
     reportData: dict = Field(default={}, description="报告结构化数据（取样品编号等检测信息）")
     originTexts: List[str] = Field(default=[], description="原始记录文件全文文本列表（用于判断文件是否为有效原始记录）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
@@ -456,6 +463,7 @@ class RptStandardAuditInput(BaseModel):
     reportText: str = Field(default="", description="报告全文文本（标准编号正则兜底）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串），有 standard_review 时报告侧只做一致性比对")
     limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards 列表，含现行/废止/替代标准），用于版本号核对")
+    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时结论为待确认")
     lyName: Optional[str] = Field(default=None, description="领域名称（判断标准适配性的样品类型依据）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（判断标准适配性的依据）")
 

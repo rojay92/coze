@@ -11,6 +11,36 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# 审核结论统一词表（对外只允许出现这四种取值）
+STATUS_PASS: str = "通过"
+STATUS_FAIL: str = "不通过"
+STATUS_INVALID: str = "不合规"
+STATUS_PENDING: str = "待确认"
+
+# 非终态结论的各类历史写法，统一归一为「待确认」
+PENDING_ALIASES = {"待确认", "需确认", "无法判定", "无法确认", "未确认", "未执行", "未审核", "跳过"}
+
+
+def normalize_status(value: Any, default: str = "") -> str:
+    """把各种历史写法统一为 通过/不通过/不合规/待确认 四态（无法识别时返回 default）"""
+    text = str(value or "").strip()
+    if not text:
+        return default
+    if text in PENDING_ALIASES:
+        return STATUS_PENDING
+    if text in ("通过", "符合", "合格", "一致"):
+        return STATUS_PASS
+    if text == STATUS_INVALID:
+        return STATUS_INVALID
+    if text in ("不通过", "不符合", "不合格", "不一致"):
+        return STATUS_FAIL
+    return default or text
+
+
+def pending_meta(reason: str) -> Dict[str, Any]:
+    """「待确认」结论的公共字段：状态 + 原因（原因用于人工复核，不进入问题清单）"""
+    return {"status": STATUS_PENDING, "reason": str(reason or "").strip()}
+
 # 单次入模文本字符上限（超长报告裁剪，避免超出模型上下文导致审核失效）
 # doubao-seed 系列上下文充足，中文约 1.5 token/字，6 万字符≈9 万 token，仍在安全区间
 LLM_TEXT_LIMIT = 60000

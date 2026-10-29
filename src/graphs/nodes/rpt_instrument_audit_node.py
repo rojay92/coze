@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
 _STATUS_UNKNOWN: str = "无法判定"
+_STATUS_PENDING: str = "待确认"
 
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
@@ -155,10 +156,12 @@ def _consistency_payload(
     status: str,
     matched: str,
     summary: str,
+    reason: str = "",
 ) -> Dict[str, Any]:
     """一致性模式输出"""
     return {
         "status": status,
+        "reason": reason,
         "matched": matched,
         "orgDev": org_dev,
         "rptDev": rpt_dev,
@@ -171,10 +174,12 @@ def _full_fallback_payload(
     status: str,
     matched: str,
     summary: str,
+    reason: str = "",
 ) -> Dict[str, Any]:
     """全量模式兜底输出"""
     return {
         "status": status,
+        "reason": reason,
         "matched": matched,
         "orgDev": _NO_ORIGIN_DEV,
         "rptDev": rpt_dev,
@@ -189,7 +194,7 @@ def rpt_instrument_audit_node(
 ) -> RptInstrumentAuditOutput:
     """
     title: 仪器设备审核（报告）
-    desc: 调用大模型审核报告中的仪器设备；原始记录已有仪器数据时只判断两侧仪器是否一致，否则判断报告仪器是否超期、是否适配检测项目，输出 rptDevAudit JSON
+    desc: 调用大模型审核报告中的仪器设备；原始记录已有仪器数据时只判断两侧仪器是否一致，否则判断报告仪器是否超期、是否适配检测项目，输出 rptDevAudit JSON；两侧均无仪器数据、LIMS 仪器台账取不到或模型无法判定时不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -214,14 +219,16 @@ def rpt_instrument_audit_node(
     consistency: bool = bool(org_dev)
 
     if not rpt_dev and not org_dev:
+        reason_no_dev: str = "报告与原始记录均未解析出仪器设备数据，无法审核仪器设备，需人工确认"
         payload = _consistency_payload(
             org_dev,
             rpt_dev,
+            _STATUS_PENDING,
             _STATUS_UNKNOWN,
-            _STATUS_UNKNOWN,
-            "报告与原始记录均未解析出仪器设备数据，无法审核",
+            reason_no_dev,
+            reason_no_dev,
         )
-        logger.info("报告仪器审核：两侧均未解析到仪器设备")
+        logger.info("报告仪器审核：两侧均未解析到仪器设备，结论待确认（不进行审核）")
         return RptInstrumentAuditOutput(rptDevAudit=_dump(payload))
 
     if consistency and not rpt_dev:
@@ -239,6 +246,19 @@ def rpt_instrument_audit_node(
     ly_name = str(state.lyName or "").strip()
     test_name = str(state.testName or "").strip()
     mode = _MODE_CONSISTENCY if consistency else _MODE_FULL
+
+    # 全量模式依赖 LIMS 台账判断检定有效期与适配性：台账取不到时不审核，结论为待确认
+    lims_state: str = ""
+    lims_message: str = ""
+    if isinstance(state.limsEquipmentStatus, dict):
+        lims_state = str(state.limsEquipmentStatus.get("status", "") or "").strip()
+        lims_message = str(state.limsEquipmentStatus.get("message", "") or "").strip()
+    if not consistency and (not lims_dev or lims_state == "error"):
+        reason_no_ledger: str = f"{lims_message or 'LIMS 仪器台账未返回数据（接口失败或台账未维护）'}，无法判断报告仪器检定有效期与适配性，本次不进行仪器设备审核，需人工确认"
+        payload = _full_fallback_payload(rpt_dev, _STATUS_PENDING, _STATUS_UNKNOWN, reason_no_ledger, reason_no_ledger)
+        logger.info("报告仪器审核：LIMS 仪器台账未取到数据，结论待确认（不进行审核）")
+        return RptInstrumentAuditOutput(rptDevAudit=_dump(payload))
+
     info_block = (
         f"审核模式：{mode}；检测日期：{test_date or '未提供'}；"
         f"领域：{ly_name or '未提供'}；检测项目：{test_name or '未提供'}"
@@ -254,13 +274,14 @@ def rpt_instrument_audit_node(
         result = call_review_llm(ctx, config, {"output": output_text})
     except Exception as exc:
         logger.exception("报告仪器审核调用大模型失败")
+        fail_reason: str = f"报告仪器审核调用大模型失败：{exc}，需人工复核"
         if consistency:
             payload = _consistency_payload(
-                org_dev, rpt_dev, _STATUS_UNKNOWN, _STATUS_UNKNOWN, f"报告仪器审核调用大模型失败：{exc}"
+                org_dev, rpt_dev, _STATUS_PENDING, _STATUS_UNKNOWN, fail_reason, fail_reason
             )
         else:
             payload = _full_fallback_payload(
-                rpt_dev, _STATUS_UNKNOWN, "适配｜超期", f"报告仪器审核调用大模型失败：{exc}"
+                rpt_dev, _STATUS_PENDING, _STATUS_UNKNOWN, fail_reason, fail_reason
             )
         return RptInstrumentAuditOutput(rptDevAudit=_dump(payload))
 
@@ -288,13 +309,20 @@ def rpt_instrument_audit_node(
     status = _STATUS_PASS if matched_full == "适配｜有效期内" else _STATUS_FAIL
     status = _normalize_status(result.get("status"), allow_unknown=True) if status == _STATUS_PASS else status
     if status == _STATUS_UNKNOWN:
-        status = _STATUS_FAIL
+        # 模型无法判定（数据不足）不属于不合规，统一为待确认
+        status = _STATUS_PENDING
     if not summary:
         summary = (
             "报告仪器均在检定有效期内且适配检测项目"
             if status == _STATUS_PASS
             else "报告存在超期或不适配的仪器设备"
         )
-    payload = _full_fallback_payload(rpt_final, status, matched_full, summary)
+    payload = _full_fallback_payload(
+        rpt_final,
+        status,
+        matched_full,
+        summary,
+        summary if status == _STATUS_PENDING else "",
+    )
     logger.info(f"报告仪器审核（全量模式）完成: status={status}, matched={matched_full}")
     return RptInstrumentAuditOutput(rptDevAudit=_dump(payload))

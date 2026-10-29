@@ -178,6 +178,31 @@ def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
     return instruments
 
 
+def fetch_instruments_detail(check_date: str, equipment_codes: List[str]) -> Dict[str, Any]:
+    """获取仪器台账并返回取数状态
+
+    返回 {"status": ok|empty|error, "message": str, "data": list}：
+    - ok：取到仪器台账记录；
+    - empty：查询条件为空或接口正常但无仪器数据；
+    - error：接口调用失败（网络异常/错误码）。
+    """
+    if not str(check_date or "").strip() and not equipment_codes:
+        return {"status": "empty", "message": "缺少检测日期与仪器编号，未向 LIMS 查询仪器台账", "data": []}
+
+    input_data = _build_instrument_input(check_date, equipment_codes)
+    logger.info(f"LIMS 仪器获取请求参数: {input_data}")
+    raw = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data)
+    if raw is None:
+        logger.warning("LIMS 仪器台账接口调用失败(type=%s)", LIMS_TYPE_INSTRUMENT)
+        return {"status": "error", "message": "LIMS 仪器台账接口调用失败（网络异常或返回错误码）", "data": []}
+
+    instruments = _parse_lims_field_list(raw, LIMS_FIELD_INSTRUMENT)
+    logger.info(f"LIMS 仪器获取返回 {len(instruments)} 条")
+    if not instruments:
+        return {"status": "empty", "message": "LIMS 仪器台账未返回仪器数据", "data": []}
+    return {"status": "ok", "message": "", "data": instruments}
+
+
 def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
     """按检测日期与标准编号列表获取标准规范列表（type=2，出参取 std 字段内的 data 列表）"""
     input_data = _build_standard_input(check_date, standard_codes)
@@ -186,6 +211,31 @@ def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
     standards = _parse_lims_field_list(data, LIMS_FIELD_STANDARD)
     logger.info(f"LIMS 标准获取返回 {len(standards)} 条")
     return standards
+
+
+def fetch_standards_detail(check_date: str, standard_codes: List[str]) -> Dict[str, Any]:
+    """获取标准台账并返回取数状态
+
+    返回 {"status": ok|empty|error, "message": str, "data": list}：
+    - ok：取到标准台账记录；
+    - empty：查询条件为空或接口正常但无标准数据；
+    - error：接口调用失败（网络异常/错误码）。
+    """
+    if not str(check_date or "").strip() and not standard_codes:
+        return {"status": "empty", "message": "缺少检测日期与标准编号，未向 LIMS 查询标准台账", "data": []}
+
+    input_data = _build_standard_input(check_date, standard_codes)
+    logger.info(f"LIMS 标准获取请求参数: {input_data}")
+    raw = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data)
+    if raw is None:
+        logger.warning("LIMS 标准台账接口调用失败(type=%s)", LIMS_TYPE_STANDARD)
+        return {"status": "error", "message": "LIMS 标准台账接口调用失败（网络异常或返回错误码）", "data": []}
+
+    standards = _parse_lims_field_list(raw, LIMS_FIELD_STANDARD)
+    logger.info(f"LIMS 标准获取返回 {len(standards)} 条")
+    if not standards:
+        return {"status": "empty", "message": "LIMS 标准台账未返回标准数据", "data": []}
+    return {"status": "ok", "message": "", "data": standards}
 
 
 def fetch_entrust_detail(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:

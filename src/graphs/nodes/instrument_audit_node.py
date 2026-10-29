@@ -128,14 +128,12 @@ def _build_output(
 
 
 def _normalize_status(value: Any) -> str:
-    """归一化整体结论：通过/不通过/待确认/不合规"""
+    """归一化整体结论：通过/不通过/待确认（数据不足、无效原始记录一律归入待确认，不判不合规）"""
     text = str(value or "").strip()
     if text in ("通过", "符合", "合格", "有效"):
         return _STATUS_PASS
     if text in ("不通过", "未通过", "不符合", "不合格"):
         return _STATUS_FAIL
-    if text in ("不合规", "无效原始记录", "无效"):
-        return _STATUS_INVALID
     return _STATUS_PENDING
 
 
@@ -192,11 +190,12 @@ def _dump(payload: Dict[str, Any]) -> str:
 
 
 def _skip_payload(file_names: str, test_date: str, reason: str) -> str:
-    """跳过原始记录仪器审核时的输出"""
+    """数据取不到、不进行审核时的输出：结论为待确认并说明原因（不判不合规）"""
     return _dump(
         {
             "file_name": file_names,
-            "status": _STATUS_INVALID,
+            "status": _STATUS_PENDING,
+            "reason": reason,
             "test_date": test_date or None,
             "instrument_review": [],
             "overall_summary": reason,
@@ -211,7 +210,7 @@ def instrument_audit_node(
 ) -> InstrumentAuditOutput:
     """
     title: 仪器设备审核（原始记录）
-    desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON；没有原始记录或原始记录全部无效时不审核、DevAudit 输出空
+    desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON；没有原始记录、原始记录全部无效、原始记录未解析出仪器数据或 LIMS 仪器台账取不到时均不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -245,15 +244,31 @@ def instrument_audit_node(
     test_name = str(state.testName or "").strip()
 
     if not org_lines:
-        logger.info("原始记录仪器审核跳过：原始记录未解析出仪器设备数据")
+        logger.info("原始记录仪器审核：原始记录未解析出仪器设备数据，结论待确认（不进行审核）")
         return InstrumentAuditOutput(
-            DevAudit=_skip_payload(file_names, test_date, "原始记录中未解析出仪器设备数据，已跳过原始记录仪器审核")
+            DevAudit=_skip_payload(file_names, test_date, "原始记录中未解析出仪器设备数据（未提供或解析失败），无法审核仪器设备，需人工确认")
         )
 
     if not file_text.strip() and not lims_lines:
-        logger.info("原始记录仪器审核跳过：无原始记录正文且无 LIMS 仪器台账")
+        logger.info("原始记录仪器审核：无原始记录正文且无 LIMS 仪器台账，结论待确认（不进行审核）")
         return InstrumentAuditOutput(
-            DevAudit=_skip_payload(file_names, test_date, "缺少原始记录正文与 LIMS 仪器台账，无法审核仪器设备")
+            DevAudit=_skip_payload(file_names, test_date, "未取到原始记录正文与 LIMS 仪器台账，无法审核仪器设备，需人工确认")
+        )
+
+    lims_status: str = ""
+    lims_message: str = ""
+    if isinstance(state.limsEquipmentStatus, dict):
+        lims_status = str(state.limsEquipmentStatus.get("status", "") or "").strip()
+        lims_message = str(state.limsEquipmentStatus.get("message", "") or "").strip()
+    if not lims_lines or lims_status == "error":
+        logger.info("原始记录仪器审核：LIMS 仪器台账未取到数据，结论待确认（不判超期）")
+        lims_reason: str = lims_message or "LIMS 仪器台账未返回数据（接口失败或台账未维护）"
+        return InstrumentAuditOutput(
+            DevAudit=_skip_payload(
+                file_names,
+                test_date,
+                f"{lims_reason}，无法判断仪器检定有效期与适配性，本次不进行仪器设备审核，需人工确认",
+            )
         )
 
     output_text = _build_output(org_lines, lims_lines, file_names, file_text, test_date, ly_name, test_name)
@@ -299,6 +314,7 @@ def instrument_audit_node(
     payload: Dict[str, Any] = {
         "file_name": model_file_name or file_names,
         "status": status,
+        "reason": overall if status == _STATUS_PENDING else "",
         "test_date": resolved_test_date or None,
         "instrument_review": review,
         "overall_summary": overall,

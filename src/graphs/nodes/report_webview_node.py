@@ -29,9 +29,17 @@ def _esc(value: Any) -> str:
 
 def _render_category_card(name: str, cat: Dict[str, Any]) -> str:
     """渲染单个大类审核结果卡片"""
-    passed = bool(_safe_get(cat, "passed", False))
-    badge = '<span class="badge pass">通过</span>' if passed else '<span class="badge fail">不通过</span>'
+    cat_status = str(_safe_get(cat, "status", "") or "").strip()
+    if not cat_status:
+        cat_status = "通过" if bool(_safe_get(cat, "passed", False)) else "不通过"
+    if cat_status == "通过":
+        badge = '<span class="badge pass">通过</span>'
+    elif cat_status == "待确认":
+        badge = '<span class="badge warn">待确认</span>'
+    else:
+        badge = '<span class="badge fail">不通过</span>'
     issues: List[str] = _safe_get(cat, "issues", [])
+    pending: List[str] = _safe_get(cat, "pending", [])
     sub_dims: Dict[str, Any] = _safe_get(cat, "sub_dimensions", {})
 
     sub_items = []
@@ -56,8 +64,13 @@ def _render_category_card(name: str, cat: Dict[str, Any]) -> str:
     for issue in issues:
         issue_items.append(f'<li class="issue-item">{_esc(issue)}</li>')
 
+    pending_items_html = []
+    for item in pending:
+        pending_items_html.append(f'<li class="pending-item">{_esc(item)}</li>')
+
     sub_html = "\n".join(sub_items) if sub_items else '<div class="empty">无子维度信息</div>'
     issue_html = "\n".join(issue_items) if issue_items else '<div class="empty">无问题</div>'
+    pending_html = "\n".join(pending_items_html) if pending_items_html else '<div class="empty">无待确认事项</div>'
 
     return f"""
     <div class="category-card">
@@ -72,6 +85,10 @@ def _render_category_card(name: str, cat: Dict[str, Any]) -> str:
       <div class="section">
         <h4>问题列表（{len(issues)}）</h4>
         <ul class="issue-list">{issue_html}</ul>
+      </div>
+      <div class="section">
+        <h4>待确认事项（{len(pending)}）</h4>
+        <ul class="pending-list">{pending_html}</ul>
       </div>
     </div>
     """
@@ -197,6 +214,20 @@ def _worst_status(status_list: List[str]) -> str:
     return "通过"
 
 
+def _pending_of(raw: Any) -> List[str]:
+    """从审核结果字段中提取待确认原因（数据未取到/无法比对，不计入问题）"""
+    payload = _load_json(raw)
+    if not isinstance(payload, dict):
+        return []
+    if _status_of(payload) != "待确认":
+        return []
+    for key in ("reason", "overall_summary", "summary", "tsummary"):
+        text = str(payload.get(key, "") or "").strip()
+        if text:
+            return [text]
+    return []
+
+
 def _issues_of(raw: Any) -> List[str]:
     """从审核结果字段中提取问题清单（仅取判定为不通过/不一致的条目）"""
     payload = _load_json(raw)
@@ -253,6 +284,7 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
     for cat_name, dims in _DIM_GROUPS:
         sub_dimensions: Dict[str, str] = {}
         cat_issues: List[str] = []
+        cat_pending: List[str] = []
         for dim_name, status_fields, issue_fields in dims:
             status_list: List[str] = []
             for field in status_fields:
@@ -269,24 +301,49 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
             if dim_status == "不通过" and not dim_issues:
                 dim_issues.append(f"{dim_name}未通过")
 
+            # 待确认：透出「为什么不审」的原因（数据未取到/无法比对）
+            if dim_status == "待确认":
+                for field in status_fields:
+                    for note in _pending_of(getattr(state, field, "")):
+                        if note not in cat_pending:
+                            cat_pending.append(f"{dim_name}：{note}" if dim_name else note)
+
             sub_dimensions[dim_name] = dim_status
             for issue in dim_issues:
                 cat_issues.append(issue)
                 total_issues.append(f"[{cat_name}] {issue}")
 
-        passed = bool(sub_dimensions) and all(s == "通过" for s in sub_dimensions.values())
+        if cat_issues:
+            cat_status = "不通过"
+        elif any(status == "待确认" for status in sub_dimensions.values()):
+            cat_status = "待确认"
+        elif sub_dimensions:
+            cat_status = "通过"
+        else:
+            cat_status = "未执行"
         categories[cat_name] = {
-            "passed": passed,
+            "passed": cat_status == "通过",
+            "status": cat_status,
             "issues": cat_issues,
+            "pending": cat_pending,
             "sub_dimensions": sub_dimensions,
         }
 
-    overall_passed = all(bool(cat.get("passed")) for cat in categories.values()) if categories else False
+    cat_statuses: List[str] = [str(cat.get("status", "")) for cat in categories.values()]
+    if "不通过" in cat_statuses:
+        overall_status = "不通过"
+    elif "待确认" in cat_statuses:
+        overall_status = "待确认"
+    elif cat_statuses and all(status == "通过" for status in cat_statuses):
+        overall_status = "通过"
+    else:
+        overall_status = "待确认"
     conclusion_source = str(state.rptResult or "").strip()
     conclusion = re.sub(r"（共\s*\d+\s*项问题）", "", conclusion_source).strip() or conclusion_source
 
     return {
-        "overall_passed": overall_passed,
+        "overall_passed": overall_status == "通过",
+        "overall_status": overall_status,
         "conclusion": conclusion,
         "categories": categories,
         "total_issues": len(total_issues),
@@ -296,13 +353,20 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
 
 def _render_html(final_report: Dict[str, Any]) -> str:
     """将 final_report 渲染为完整 HTML 页面"""
-    overall_passed = bool(_safe_get(final_report, "overall_passed", False))
+    overall_status = str(_safe_get(final_report, "overall_status", "") or "").strip()
+    if not overall_status:
+        overall_status = "通过" if bool(_safe_get(final_report, "overall_passed", False)) else "不通过"
     conclusion = str(_safe_get(final_report, "conclusion", ""))
     total_issues = int(_safe_get(final_report, "total_issues", 0))
     categories: Dict[str, Any] = _safe_get(final_report, "categories", {})
     issues: List[str] = _safe_get(final_report, "issues", [])
 
-    status_badge = '<span class="badge pass">通过</span>' if overall_passed else '<span class="badge fail">不通过</span>'
+    if overall_status == "通过":
+        status_badge = '<span class="badge pass">通过</span>'
+    elif overall_status == "待确认":
+        status_badge = '<span class="badge warn">待确认</span>'
+    else:
+        status_badge = '<span class="badge fail">不通过</span>'
 
     category_cards = []
     for cat_name, cat_data in categories.items():
@@ -370,6 +434,7 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     }}
     .pass {{ background: var(--pass); }}
     .fail {{ background: var(--fail); }}
+    .warn {{ background: #e67e22; }}
     .category-card {{
       background: var(--card);
       border: 1px solid var(--border);
@@ -408,6 +473,15 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     .issue-list {{
       margin: 0;
       padding-left: 18px;
+    }}
+    .pending-list {{
+      margin: 0;
+      padding-left: 18px;
+    }}
+    .pending-item {{
+      padding: 6px 0;
+      color: #8a5a00;
+      font-size: 14px;
     }}
     .issue-item {{
       padding: 6px 0;

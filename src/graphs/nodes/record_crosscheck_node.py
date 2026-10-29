@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordCrosscheckInput, RecordCrosscheckOutput
-from graphs.nodes._audit_utils import first_str, has_content
+from graphs.nodes._audit_utils import has_content
 from graphs.nodes._canonical import (
     SIDE_ENTRUST,
     SIDE_ORIGIN,
@@ -17,7 +17,7 @@ from graphs.nodes._canonical import (
     compare_date_logic,
     to_canonical,
 )
-from graphs.nodes._crosscheck_utils import MATCH_DIFF, STATUS_INVALID, build_payload
+from graphs.nodes._crosscheck_utils import MATCH_DIFF, build_payload, pending_payload
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ _DIMENSIONS: Tuple[Tuple[str, str], ...] = (
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
     title: 原始记录一致性审核
-    desc: 对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后做交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息在三方之间的一致性，确保业务数据闭环可追溯；原始记录结构化数据缺失时直接判定为不合规
+    desc: 对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后做交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息在三方之间的一致性，确保业务数据闭环可追溯；原始记录结构化数据缺失（未提供文件或解析失败）时不进行审核，结论输出待确认并说明原因，不判不合规
     """
     ctx = runtime.context
     _ = config
@@ -43,25 +43,13 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
     osd: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
-    # 原始记录缺失（结构化数据为空）：直接判定不合规，无法完成三方比对
+    # 原始记录缺失（结构化数据为空）：数据取不到不算不合规，不进行审核，结论为待确认
     if not has_content(osd):
-        payload: Dict[str, Any] = {
-            "status": STATUS_INVALID,
-            "matched": "无原始记录文件",
-            "summary": "未取到原始记录结构化数据，无法对原始记录、报告、委托单三方信息做交叉比对，判定为不合规",
-            "comparisons": [
-                {
-                    "dimension": "原始记录",
-                    "matched": "无原始记录文件",
-                    "orgValue": "无原始记录文件",
-                    "rptValue": ["未提取到"] if not has_content(sd) else [first_str(sd.get("reportNo")) or "已提取"],
-                    "entrustValue": ["未提取到"] if not has_content(esd) else [first_str(esd.get("entrustNo")) or "已提取"],
-                    "status": MATCH_DIFF,
-                    "summary": "原始记录结构化数据缺失，三方一致性审核无法开展",
-                }
-            ],
-        }
-        logger.info("原始记录一致性审核：原始记录结构化数据缺失，判定不合规")
+        payload: Dict[str, Any] = pending_payload(
+            matched="无原始记录文件",
+            reason="未取到原始记录结构化数据（未提供原始记录文件或文件解析失败），本次不进行三方一致性审核，需人工确认",
+        )
+        logger.info("原始记录一致性审核：原始记录结构化数据缺失，结论待确认（不进行审核）")
         return RecordCrosscheckOutput(originRecordAudit=json.dumps(payload, ensure_ascii=False))
 
     # 三方结构化数据统一映射为 canonical 字段（映射规则见 assets/canonical_fields.json）

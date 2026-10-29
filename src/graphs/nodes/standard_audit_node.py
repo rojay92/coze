@@ -27,7 +27,7 @@ _MAX_FILE_CHARS: int = 6000
 
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
-_STATUS_PENDING: str = "需确认"
+_STATUS_PENDING: str = "待确认"
 
 
 def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
@@ -155,11 +155,12 @@ def _dump(payload: Dict[str, Any]) -> str:
 
 
 def _skip_payload(file_names: str, reason: str) -> str:
-    """跳过原始记录标准审核时的输出"""
+    """数据取不到、不进行审核时的输出：结论为待确认并说明原因（不判不合规）"""
     return _dump(
         {
             "file_name": file_names,
             "status": _STATUS_PENDING,
+            "reason": reason,
             "standard_review": [],
             "overall_summary": reason,
         }
@@ -173,7 +174,7 @@ def standard_audit_node(
 ) -> StandardAuditOutput:
     """
     title: 标准规范审核（原始记录）
-    desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 StdAudit JSON；没有原始记录或原始记录全部无效时不审核、StdAudit 输出空
+    desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 StdAudit JSON；LIMS 标准台账取不到、原始记录缺失或原始记录文件无效时不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -197,9 +198,23 @@ def standard_audit_node(
     sample_no = str(report_data.get("sampleNo", "") or "").strip()
 
     if not standards_lines and not file_text.strip():
-        logger.info("原始记录标准审核跳过：LIMS 未返回标准数据且无原始记录正文")
+        logger.info("原始记录标准审核：LIMS 未返回标准数据且无原始记录正文，结论待确认（不进行审核）")
         return StandardAuditOutput(
-            StdAudit=_skip_payload(file_names, "未获取到原始记录标准数据，已跳过原始记录标准审核")
+            StdAudit=_skip_payload(file_names, "未获取到原始记录标准台账（接口失败或台账未维护）且无原始记录正文，无法审核检测标准，需人工确认")
+        )
+
+    lims_state: str = ""
+    lims_message: str = ""
+    if isinstance(state.limsStandardStatus, dict):
+        lims_state = str(state.limsStandardStatus.get("status", "") or "").strip()
+        lims_message = str(state.limsStandardStatus.get("message", "") or "").strip()
+    if not standards_lines or lims_state == "error":
+        logger.info("原始记录标准审核：LIMS 标准台账未取到数据，结论待确认（不判现行/废止）")
+        return StandardAuditOutput(
+            StdAudit=_skip_payload(
+                file_names,
+                f"{lims_message or 'LIMS 标准台账未返回数据（接口失败或台账未维护）'}，无法判断标准现行/废止状态，本次不进行标准审核，需人工确认",
+            )
         )
 
     output_text = _build_output(standards_lines, file_names, file_text, ly_name, test_name, sample_no)
@@ -212,6 +227,7 @@ def standard_audit_node(
                 {
                     "file_name": file_names,
                     "status": _STATUS_PENDING,
+                    "reason": f"标准审核调用大模型失败：{exc}，需人工复核",
                     "standard_review": [],
                     "overall_summary": f"标准审核调用大模型失败：{exc}",
                 }
@@ -225,7 +241,7 @@ def standard_audit_node(
     model_file_name = str(result.get("file_name", "") or "").strip()
     if "无效原始记录" in raw_status or "无效原始记录" in overall:
         status = _STATUS_PENDING
-        overall = overall or "该文件不是有效的原始记录文件，已跳过原始记录标准审核"
+        overall = overall or "无效原始记录文件：文件内容不含可审核的检测标准信息，本次不进行标准审核"
     if not review and status == _STATUS_PASS:
         overall = overall or "未识别到需核查的原始记录检测标准"
     if not overall:
@@ -234,6 +250,7 @@ def standard_audit_node(
     payload: Dict[str, Any] = {
         "file_name": model_file_name or file_names,
         "status": status,
+        "reason": overall if status == _STATUS_PENDING else "",
         "standard_review": review,
         "overall_summary": overall,
     }

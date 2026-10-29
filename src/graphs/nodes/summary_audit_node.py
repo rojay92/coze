@@ -204,7 +204,13 @@ def _cover_issues(payload: Dict[str, Any]) -> List[str]:
 def _cover_pending(payload: Dict[str, Any]) -> List[str]:
     """封面内容审核待确认清单：LIMS 无对应值或无法判定，需人工核对"""
     pending: List[str] = []
-    for item in _cover_items(payload):
+    items = _cover_items(payload)
+    reason = str(payload.get("reason", "") or "").strip()
+    # 未执行/无法比对（LIMS 取数失败、报告无封面等）：整维度原因直接透出
+    if reason and not items:
+        pending.append(reason)
+        return pending
+    for item in items:
         field_name = str(item.get("field", "") or "").strip()
         if not field_name or field_name.startswith("未执行") or field_name == "无封面":
             continue
@@ -572,7 +578,12 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
         overall = "；".join(issues)
     elif pending:
         status_text = "待确认"
-        overall = "标准审核无法确认（缺少标准台账或文件无效），建议人工复核"
+        reasons: List[str] = []
+        for obj in (std_obj, rpt_obj):
+            reason_text = str(obj.get("reason", "") or obj.get("overall_summary", "") or obj.get("summary", "") or "").strip()
+            if obj.get("status") in ("待确认", "需确认", "无法确认", "无法判定") and reason_text and reason_text not in reasons:
+                reasons.append(reason_text)
+        overall = "；".join(reasons) or "标准审核无法确认（缺少标准台账或文件无效），建议人工复核"
     else:
         status_text = "通过"
         overall = "标准均现行有效且适配检测项目"
@@ -582,6 +593,8 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
         "issues": issues,
         "status": status_text,
         "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": [overall] if status_text == "待确认" else [],
         "checks": [],
     }
 
@@ -648,7 +661,12 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         overall = "；".join(issues)
     elif pending:
         status_text = "待确认"
-        overall = "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
+        reasons: List[str] = []
+        for obj in (dev_obj, rpt_obj):
+            reason_text = str(obj.get("reason", "") or obj.get("overall_summary", "") or obj.get("summary", "") or "").strip()
+            if obj.get("status") in ("待确认", "需确认", "无法判定") and reason_text and reason_text not in reasons:
+                reasons.append(reason_text)
+        overall = "；".join(reasons) or "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
     else:
         status_text = "通过"
         overall = "仪器设备均在检定有效期内且适配检测项目"
@@ -658,6 +676,8 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         "issues": issues,
         "status": status_text,
         "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": [overall] if status_text == "待确认" else [],
         "checks": [],
     }
 
@@ -766,6 +786,7 @@ def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[st
         "status": status_text,
         "matched": matched,
         "overall_summary": overall,
+        "reason": str(payload.get("reason", "") or "").strip(),
         "comparisons": items,
     }
 

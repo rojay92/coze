@@ -205,6 +205,7 @@ def build_payload(
     invalid_summary: Optional[str] = None,
     invalid_matched: str = "无原始记录文件",
     invalid_side: str = "原始记录",
+    reason: str = "",
 ) -> Dict[str, Any]:
     """汇总各维度比对结果，生成整体一致性结论（status + matched + summary + comparisons）"""
     diff_items = [item for item in comparisons if str(item.get("status", "")) == MATCH_DIFF]
@@ -239,34 +240,21 @@ def build_payload(
         "status": status,
         "matched": matched,
         "summary": summary,
+        "reason": str(reason or "").strip(),
         "comparisons": comparisons,
     }
 
 
-def invalid_payload(
-    *,
-    side_label: str,
-    missing_matched: str,
-    summary: str,
-    rpt_value: Any,
-    org_value: Any,
-    entrust_value: Any,
-    dimension: str,
-) -> Dict[str, Any]:
-    """构造「某侧数据整体缺失」的不合规结论"""
+def pending_payload(*, matched: str, reason: str) -> Dict[str, Any]:
+    """构造「某侧数据整体缺失、本次不做审核」的待确认结论
+
+    数据取不到不属于不合规：status=待确认 + reason 说明原因，不产出任何不合规比对项。
+    """
+    text = str(reason or "").strip()
     return {
-        "status": STATUS_INVALID,
-        "matched": missing_matched,
-        "summary": summary,
-        "comparisons": [
-            {
-                "dimension": dimension,
-                "matched": missing_matched,
-                "orgValue": org_value,
-                "rptValue": rpt_value,
-                "entrustValue": entrust_value,
-                "status": MATCH_DIFF,
-                "summary": f"{side_label}结构化数据缺失，三方一致性审核无法开展",
-            }
-        ],
+        "status": STATUS_PENDING,
+        "matched": matched,
+        "summary": text,
+        "reason": text,
+        "comparisons": [],
     }

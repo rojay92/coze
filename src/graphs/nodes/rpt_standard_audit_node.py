@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
-_STATUS_UNKNOWN: str = "无法判定"
+# 数据取不到 / 无法判定：统一输出「待确认」，不判不合规
+_STATUS_UNKNOWN: str = "待确认"
 
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
@@ -368,7 +369,7 @@ def rpt_standard_audit_node(
 ) -> RptStandardAuditOutput:
     """
     title: 标准规范审核（报告）
-    desc: 调用大模型审核报告中的检测依据标准；原始记录已有标准审核结论时只判断两侧标准是否一致，否则判断标准是否废止/即将废止及是否适配样品类型，输出 rptStdAudit JSON
+    desc: 调用大模型审核报告中的检测依据标准；原始记录已有标准审核结论时只判断两侧标准是否一致，否则判断标准是否废止/即将废止及是否适配样品类型，输出 rptStdAudit JSON；两侧均无标准编号、LIMS 标准台账取不到或模型无法判定时不进行审核，结论输出待确认并说明原因（reason）；报告自身未标注标准编号仍判不合规
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -391,12 +392,45 @@ def rpt_standard_audit_node(
     version_notes: List[str] = _version_notes(rpt_std, lims_std)
 
     if not rpt_std and not org_std:
+        # 两侧都无法获取标准编号：属于数据取不到，不进行审核，结论为待确认
+        reason_no_std: str = "报告与原始记录均未解析出检测依据标准编号（未提供或解析失败），无法审核检测标准，需人工确认"
         payload = {
-            "status": _STATUS_FAIL,
-            "summary": "报告未解析出检测依据标准，无法进行标准规范审核",
+            "status": _STATUS_UNKNOWN,
+            "reason": reason_no_std,
+            "summary": reason_no_std,
             "details": [],
         }
-        logger.info("报告标准审核：两侧均未解析到标准编号")
+        logger.info("报告标准审核：两侧均未解析到标准编号，结论待确认（不进行审核）")
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+
+    if not rpt_std and org_std:
+        # 原始记录有标准、报告未标注：属于报告内容缺陷，仍判不合规
+        reason_rpt_missing: str = "报告未标注检测依据标准编号，与原始记录不一致"
+        payload = {
+            "status": _STATUS_FAIL,
+            "matched": _MATCHED_DIFF,
+            "orgStd": org_std,
+            "rptStd": rpt_std,
+            "summary": reason_rpt_missing,
+        }
+        logger.info("报告标准审核：报告未标注标准编号，判定不合规")
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+
+    lims_state: str = ""
+    lims_message: str = ""
+    if isinstance(state.limsStandardStatus, dict):
+        lims_state = str(state.limsStandardStatus.get("status", "") or "").strip()
+        lims_message = str(state.limsStandardStatus.get("message", "") or "").strip()
+    if not org_std and (not lims_lines or lims_state == "error"):
+        # 无原始记录标准可比对，且 LIMS 台账取不到：无法判断现行/废止，不进行审核
+        reason_no_ledger: str = f"{lims_message or 'LIMS 标准台账未返回数据（接口失败或台账未维护）'}，无法判断标准现行/废止与适配性，本次不进行标准审核，需人工确认"
+        payload = {
+            "status": _STATUS_UNKNOWN,
+            "reason": reason_no_ledger,
+            "summary": reason_no_ledger,
+            "details": [],
+        }
+        logger.info("报告标准审核：LIMS 标准台账未取到数据，结论待确认（不进行审核）")
         return RptStandardAuditOutput(rptStdAudit=_dump(payload))
 
     ly_name = str(state.lyName or "").strip()
@@ -424,6 +458,7 @@ def rpt_standard_audit_node(
                 "matched": _MATCHED_UNKNOWN,
                 "orgStd": org_std,
                 "rptStd": rpt_std,
+                "reason": f"报告标准审核调用大模型失败：{exc}，需人工复核",
                 "summary": f"报告标准审核调用大模型失败：{exc}",
             }
         else:
@@ -454,6 +489,7 @@ def rpt_standard_audit_node(
             )
         payload = {
             "status": status,
+            "reason": summary if status == _STATUS_UNKNOWN else "",
             "matched": matched,
             "orgStd": org_from_model,
             "rptStd": rpt_from_model,
@@ -470,7 +506,12 @@ def rpt_standard_audit_node(
         status = _STATUS_PASS if all(d.get("match") is True for d in details) else _STATUS_FAIL
     if not summary:
         summary = "报告检测标准全部现行有效且适配" if status == _STATUS_PASS else "报告存在不可用或不适配的检测标准"
-    payload = {"status": status, "summary": summary, "details": details}
+    payload = {
+        "status": status,
+        "reason": summary if status == _STATUS_UNKNOWN else "",
+        "summary": summary,
+        "details": details,
+    }
     payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
     logger.info(f"报告标准审核（全量模式）完成: status={payload.get('status')}, 明细数={len(payload.get('details', []))}")
     return RptStandardAuditOutput(rptStdAudit=_dump(payload))

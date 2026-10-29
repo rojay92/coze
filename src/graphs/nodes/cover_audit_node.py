@@ -246,9 +246,16 @@ def _fallback_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict[str, An
     return items
 
 
-def _payload(status: str, comparisons: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """按提示词规定的两键结构组装输出"""
-    return {"status": status, "comparisons": comparisons}
+def _payload(
+    status: str,
+    comparisons: List[Dict[str, Any]],
+    reason: str = "",
+) -> Dict[str, Any]:
+    """按提示词规定的结构组装输出（待确认时额外给出 reason 说明未审核原因）"""
+    data: Dict[str, Any] = {"status": status, "comparisons": comparisons}
+    if reason:
+        data["reason"] = reason
+    return data
 
 
 def _to_json_text(payload: Dict[str, Any]) -> str:
@@ -256,14 +263,9 @@ def _to_json_text(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _pending_payload(field_name: str) -> Dict[str, Any]:
-    """跳过/无法比对场景：status=待确认，field 承载原因"""
-    return _payload("待确认", [{
-        "field": field_name,
-        "cover": "",
-        "system": "",
-        "matched": "待确认",
-    }])
+def _pending_payload(reason: str) -> Dict[str, Any]:
+    """跳过/无法比对场景：status=待确认，comparisons 置空，原因写入 reason"""
+    return _payload("待确认", [], reason)
 
 
 def cover_audit_node(
@@ -287,7 +289,7 @@ def cover_audit_node(
 
     if not report_text or not report_text.strip():
         logger.warning("封面审核跳过: 报告文本为空")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload("未执行：报告文本为空")))
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload("报告文本为空，无法进行封面比对")))
 
     # LIMS 取数状态：非 ok 一律不判定，输出待确认并记录原因
     server_status: str = str(state.coverLimsStatus.get("status") or "")
@@ -299,21 +301,16 @@ def cover_audit_node(
         elif server_status == "error":
             reason = f"LIMS 封面接口调用失败（{server_message or '未知错误'}）"
         logger.warning(f"封面审核跳过: {reason}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(f"未执行：{reason}")))
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(reason)))
 
     cover_data: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
     lims_cover: Dict[str, Any] = state.limsCoverData if isinstance(state.limsCoverData, dict) else {}
 
-    # 报告侧未识别到封面：按提示词输出「无封面」待确认，不消耗模型
+    # 报告侧未识别到封面：输出待确认并给出原因，不消耗模型
     if not bool(cover_data.get("isCover")):
         reason = str(cover_data.get("coverMessage") or "报告未识别到封面内容")
         logger.warning(f"封面审核跳过: {reason}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_payload("待确认", [{
-            "field": "无封面",
-            "cover": "无封面",
-            "system": "无封面",
-            "matched": "待确认",
-        }])))
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(f"未识别到报告封面：{reason}")))
 
     field_diff: List[Dict[str, Any]] = _build_field_diff(cover_data, lims_cover)
     diff_summary: Dict[str, int] = _diff_summary(field_diff)
