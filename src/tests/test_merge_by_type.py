@@ -8,8 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from graphs.nodes.summary_audit_node import (  # noqa: E402
-    MAX_SUMMARY_CHARS,
-    MAX_SUMMARY_ITEMS,
+    MAX_ITEM_CHARS,
     _merge_by_type,
 )
 
@@ -73,22 +72,26 @@ def test_other_type_sections() -> None:
     assert "【格式杂项】" in summary
 
 
-def test_list_limit() -> None:
+def test_all_items_listed_without_limit() -> None:
     items = [_item("错别字", f"第{i}处错字", str(i)) for i in range(1, 26)]
     merged, total = _merge_by_type(items)
     assert total == 25
     summary = merged[0]["summary"]
     assert "共 25 处：" in summary
-    assert "另有 5 处" in summary
-    listed = summary.count(") ")
-    assert listed <= MAX_SUMMARY_ITEMS + 1
+    assert "另有" not in summary
+    assert "详见明细" not in summary
+    for i in range(1, 26):
+        assert f"{i}) " in summary
+    assert summary.count(") ") == 25
 
 
-def test_summary_char_limit() -> None:
+def test_long_summary_not_truncated() -> None:
     items = [_item("错别字", "非常长的错别字描述内容" * 20, str(i)) for i in range(1, 26)]
     merged, _ = _merge_by_type(items)
-    assert len(merged[0]["summary"]) <= MAX_SUMMARY_CHARS + 10
-    assert merged[0]["summary"].endswith("（详见明细）")
+    summary = merged[0]["summary"]
+    assert "详见明细" not in summary
+    assert len(summary) > 1200
+    assert summary.count(") ") == 25
 
 
 def test_idempotent() -> None:
@@ -170,3 +173,14 @@ def test_merge_contex_audit_output_shape() -> None:
     assert "2) 第12页「检则」" in typo["summary"]
     assert typo["page"] == "3-45"
     assert len(typo["details"]) == 3
+
+
+def test_single_item_truncated_at_max_item_chars() -> None:
+    """单条明细上限 300 字符，超出以 … 结尾"""
+    long_text = "字" * (MAX_ITEM_CHARS + 120)
+    items = [_item("错别字", long_text, "1"), _item("错别字", long_text, "2")]
+    merged, _ = _merge_by_type(items)
+    summary = merged[0]["summary"]
+    assert "字" * (MAX_ITEM_CHARS - 1) in summary
+    assert "字" * MAX_ITEM_CHARS not in summary
+    assert summary.count("…") >= 1

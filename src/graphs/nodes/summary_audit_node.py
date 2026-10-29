@@ -280,9 +280,7 @@ TYPE_ORDER: Tuple[str, ...] = (
 )
 # 「其他」为杂桶，合并后按子类分段展示
 OTHER_SUBCLASS_ORDER: Tuple[str, ...] = ("内容重复", "内容截断", "格式杂项")
-MAX_SUMMARY_ITEMS = 20
-MAX_SUMMARY_CHARS = 1200
-MAX_ITEM_CHARS = 90
+MAX_ITEM_CHARS = 300
 
 
 def _shorten_text(value: Any, limit: int) -> str:
@@ -333,19 +331,13 @@ def _render_item_line(index: int, item: Dict[str, Any]) -> str:
 
 
 def _render_group_summary(group: List[Dict[str, Any]]) -> str:
-    """普通类型合并摘要：共 N 处：1) …；2) …"""
-    listed = group[:MAX_SUMMARY_ITEMS]
-    body = "；".join(_render_item_line(idx, item) for idx, item in enumerate(listed, start=1))
-    text = f"共 {len(group)} 处：{body}"
-    if len(group) > MAX_SUMMARY_ITEMS:
-        text += f"；…另有 {len(group) - MAX_SUMMARY_ITEMS} 处（详见明细）"
-    if len(text) > MAX_SUMMARY_CHARS:
-        text = text[: max(0, MAX_SUMMARY_CHARS - 8)] + "…（详见明细）"
-    return text
+    """普通类型合并摘要：共 N 处：1) …；2) …（全量列出，不做条数/总长截断）"""
+    body = "；".join(_render_item_line(idx, item) for idx, item in enumerate(group, start=1))
+    return f"共 {len(group)} 处：{body}"
 
 
 def _render_other_summary(group: List[Dict[str, Any]]) -> str:
-    """「其他」类合并摘要：按子类分段，【内容重复】1)… 2)…【内容截断】3)…"""
+    """「其他」类合并摘要：按子类分段，【内容重复】1)… 2)…【内容截断】3)…（全量列出）"""
     buckets: Dict[str, List[Dict[str, Any]]] = {}
     for item in group:
         buckets.setdefault(_other_subclass(item), []).append(item)
@@ -356,14 +348,11 @@ def _render_other_summary(group: List[Dict[str, Any]]) -> str:
         if not bucket_items:
             continue
         lines: List[str] = []
-        for item in bucket_items[:MAX_SUMMARY_ITEMS]:
+        for item in bucket_items:
             index += 1
             lines.append(_render_item_line(index, item))
         segments.append(f"【{subclass}】" + "；".join(lines))
-    text = f"共 {len(group)} 处：" + "".join(segments)
-    if len(text) > MAX_SUMMARY_CHARS:
-        text = text[: max(0, MAX_SUMMARY_CHARS - 8)] + "…（详见明细）"
-    return text
+    return f"共 {len(group)} 处：" + "".join(segments)
 
 
 def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
