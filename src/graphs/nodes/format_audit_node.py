@@ -10,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import clip_for_llm, text_coverage
+from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -778,8 +778,6 @@ def _build_chunked_payload(
     return {
         "non_compliant_items": items,
         "status": status,
-        "mode": "chunked",
-        "coverage": coverage,
     }
 
 
@@ -868,8 +866,6 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
     payload = _to_contex_payload(result, rule_items)
-    # 透出全文覆盖情况：长报告裁剪时下游汇总需提示「未覆盖全文」
-    payload["coverage"] = text_coverage(report_text)
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
         payload["status"] = "待确认"

@@ -10,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
-from graphs.nodes._audit_utils import build_result, clip_for_llm, text_coverage
+from graphs.nodes._audit_utils import build_result, clip_for_llm
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +351,6 @@ def context_audit_node(
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 先做仪器设备「名称—编号」配对的确定性核查（大模型对列表型字段易漏检，代码兜底）
-    coverage = text_coverage(report_text)
     code_items = _check_equipment_consistency(report_text, report_data)
 
     llm_error = ""
@@ -365,7 +364,6 @@ def context_audit_node(
             for item in (state.chunkIssues if isinstance(state.chunkIssues, list) else [])
             if isinstance(item, dict) and str(item.get("scope", "") or "") == "context"
         ]
-        coverage = dict(scan_coverage)
         result: Dict[str, Any] = {}
         logger.info(
             "上下文一致性审核（分片模式）: 覆盖率 %d 片 / 共 %s 片, 分片一致性项=%d",
@@ -409,7 +407,7 @@ def context_audit_node(
     else:
         payload_failed_note = False
 
-    payload: Dict[str, Any] = {"status": status, "coverage": coverage}
+    payload: Dict[str, Any] = {"status": status}
     if items:
         payload["non_compliant_items"] = items
     if payload_failed_note:

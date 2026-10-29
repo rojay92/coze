@@ -448,12 +448,6 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     if merged_items:
         result["non_compliant_items"] = merged_items
 
-    # 透出全文覆盖情况（长报告入模裁剪时，结论需标注未覆盖）
-    format_cov = rpt_contex_payload.get("coverage")
-    context_cov = context_payload.get("coverage")
-    coverage = _merge_coverage(format_cov, context_cov)
-    if coverage:
-        result["coverage"] = coverage
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -470,101 +464,19 @@ def _as_dict(value: Any) -> Dict[str, Any]:
     return {}
 
 
-def _merge_coverage(*candidates: Any) -> Dict[str, Any]:
-    """合并多个维度的 coverage 信息，取最保守（最大省略量）的一份
-
-    分片模式（mode=chunked）下额外透出「已扫描分片/总分片/失败分片/覆盖率/页数」，
-    让审核结论能直接体现全文覆盖程度，而不是只暴露字符截断情况。
-    """
-    total_chars = 0
-    covered_chars = 0
-    omitted_chars = 0
-    truncated = False
-    limit = 0
-    found = False
-    chunked: Dict[str, Any] = {}
-    for raw in candidates:
-        cov = _as_dict(raw)
-        if not cov:
-            continue
-        found = True
-        total_chars = max(total_chars, int(cov.get("total_chars") or 0))
-        covered_chars = max(covered_chars, int(cov.get("covered_chars") or 0))
-        omitted_chars = max(omitted_chars, int(cov.get("omitted_chars") or 0))
-        limit = max(limit, int(cov.get("limit") or 0))
-        truncated = truncated or bool(cov.get("truncated"))
-        if str(cov.get("mode", "") or "") == "chunked":
-            # 多份分片覆盖度取最保守的一份（已扫描分片更少 / 失败分片更多）
-            if not chunked:
-                chunked = cov
-            else:
-                cur_scanned = int(cov.get("scanned_chunks") or 0)
-                cur_failed = int(cov.get("failed_chunks") or 0)
-                best_scanned = int(chunked.get("scanned_chunks") or 0)
-                best_failed = int(chunked.get("failed_chunks") or 0)
-                if (cur_scanned, -cur_failed) < (best_scanned, -best_failed):
-                    chunked = cov
-    if not found:
-        return {}
-    result: Dict[str, Any] = {
-        "truncated": truncated,
-        "total_chars": total_chars,
-        "covered_chars": covered_chars,
-        "omitted_chars": omitted_chars,
-        "limit": limit,
-    }
-    if chunked:
-        # 分片模式下不存在「整篇入模上限」概念，去掉 limit 避免被误读为仅覆盖 6000 字符
-        result.pop("limit", None)
-        result["mode"] = "chunked"
-        for name in (
-            "page_count",
-            "page_source",
-            "chunk_max_chars",
-            "total_chunks",
-            "scanned_chunks",
-            "failed_chunks",
-            "skipped_chunks",
-            "coverage_ratio",
-            "scan_issue_count",
-            "prescreened_chunks",
-            "deep_scanned_chunks",
-            "prescreen_skipped_chunks",
-        ):
-            if name in chunked:
-                result[name] = chunked[name]
-    return result
-
-
-def _coverage_hint(*payloads: Any) -> str:
-    """根据各维度 coverage / 失败信息生成审核结论提示，避免「覆盖不足」被静默"""
-    total_chars = 0
-    omitted_chars = 0
-    truncated = False
+def _dim_failure_hint(*payloads: Any) -> str:
+    """维度大模型调用失败时生成审核结论提示，避免「条目骤减但无告警」"""
     failed_dims = 0
     for raw in payloads:
         data = _as_dict(raw)
         if not data:
             continue
-        cov = _merge_coverage(data.get("coverage"))
-        if cov:
-            total_chars = max(total_chars, int(cov.get("total_chars") or 0))
-            omitted_chars = max(omitted_chars, int(cov.get("omitted_chars") or 0))
-            truncated = truncated or bool(cov.get("truncated"))
         error_text = str(data.get("error", "") or "")
         if data.get("llm_failed") or ("大模型调用失败" in error_text) or ("未完成" in error_text):
             failed_dims += 1
-
-    parts: List[str] = []
-    if truncated and omitted_chars > 0:
-        pct = (omitted_chars * 100 // total_chars) if total_chars else 0
-        parts.append(
-            f"报告全文 {total_chars} 字符，其中约 {omitted_chars} 字符（{pct}%）超出单次审核上限未覆盖，"
-            f"相关维度结论仅代表已覆盖部分"
-        )
     if failed_dims > 0:
-        parts.append(f"{failed_dims} 个审核维度的大模型调用未完成，已降级为待确认")
-    return "；".join(parts)
+        return f"{failed_dims} 个审核维度的大模型调用未完成，已降级为待确认"
+    return ""
 
 
 def _lang_issues(payload: Dict[str, Any]) -> List[str]:
@@ -1080,8 +992,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     if number_conflict_notice:
         rpt_result = f"{rpt_result}；{number_conflict_notice}"
 
-    # 长报告入模裁剪 / 维度调用失败时，在结论中显式提示，避免「条目骤减但无告警」
-    coverage_hint = _coverage_hint(
+    # 维度大模型调用失败时，在结论中显式提示，避免「条目骤减但无告警」
+    failure_hint = _dim_failure_hint(
         rpt_contex_payload,
         state.rptContextAudit,
         state.rptCoverAudit,
@@ -1089,8 +1001,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         state.entrustAudit,
         state.originRecordAudit,
     )
-    if coverage_hint:
-        rpt_result = f"{rpt_result}；{coverage_hint}"
+    if failure_hint:
+        rpt_result = f"{rpt_result}；{failure_hint}"
 
     logger.info(
         f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}, "
