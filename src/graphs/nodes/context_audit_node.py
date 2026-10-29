@@ -355,19 +355,38 @@ def context_audit_node(
     code_items = _check_equipment_consistency(report_text, report_data)
 
     llm_error = ""
-    try:
-        result = call_review_llm(
-            ctx,
-            config,
-            {"reportText": clip_for_llm(report_text, title="报告全文"), "reportData": report_data},
+    # ---- 分片模式：全文已由 chunk_scan 分片扫描过一遍，这里直接复用一致性类结论 ----
+    scan_coverage: Dict[str, Any] = state.scanCoverage if isinstance(state.scanCoverage, dict) else {}
+    scanned_chunks = int(scan_coverage.get("scanned_chunks", 0) or 0)
+    chunk_items: List[Dict[str, Any]] = []
+    if scanned_chunks > 0:
+        chunk_items = [
+            item
+            for item in (state.chunkIssues if isinstance(state.chunkIssues, list) else [])
+            if isinstance(item, dict) and str(item.get("scope", "") or "") == "context"
+        ]
+        coverage = dict(scan_coverage)
+        result: Dict[str, Any] = {}
+        logger.info(
+            "上下文一致性审核（分片模式）: 覆盖率 %d 片 / 共 %s 片, 分片一致性项=%d",
+            scanned_chunks,
+            scan_coverage.get("total_chunks", ""),
+            len(chunk_items),
         )
-    except Exception as exc:
-        logger.exception("上下文一致性审核调用大模型失败")
-        llm_error = f"{type(exc).__name__}: {exc}"
-        result = {}
+    else:
+        try:
+            result = call_review_llm(
+                ctx,
+                config,
+                {"reportText": clip_for_llm(report_text, title="报告全文"), "reportData": report_data},
+            )
+        except Exception as exc:
+            logger.exception("上下文一致性审核调用大模型失败")
+            llm_error = f"{type(exc).__name__}: {exc}"
+            result = {}
 
     llm_items, flat_issues = _parse_items(result)
-    items = _merge_items(code_items, llm_items)
+    items = _merge_items(code_items, list(chunk_items) + list(llm_items))
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")
@@ -383,9 +402,19 @@ def context_audit_node(
     if llm_error and status == "通过":
         status = "待确认"
 
+    # 分片模式存在未成功扫描的分片时同样不得判定通过
+    if scanned_chunks > 0 and int(scan_coverage.get("failed_chunks", 0) or 0) > 0 and status == "通过":
+        status = "待确认"
+        payload_failed_note = True
+    else:
+        payload_failed_note = False
+
     payload: Dict[str, Any] = {"status": status, "coverage": coverage}
     if items:
         payload["non_compliant_items"] = items
+    if payload_failed_note:
+        payload["partial_scan"] = True
+        payload["error"] = "部分分片未成功扫描，一致性结论可能不完整"
     if llm_error:
         payload["error"] = f"大模型调用失败，仅完成确定性核查：{llm_error}"
         payload["llm_failed"] = True

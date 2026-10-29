@@ -716,6 +716,73 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
     }
 
 
+# 分片模式下需要按类型合并的系统性问题（与 issue_reduce 保持一致的口径）
+_CHUNK_MERGE_TYPES: Tuple[str, ...] = ("页码异常", "页眉页脚异常")
+
+
+def _key_text(value: Any) -> str:
+    """归一化文本用于去重"""
+    return re.sub(r"[\s，。；：、（）()《》【】\[\]\"'“”‘’,.:;!?\-_/]+", "", str(value or "")).lower()
+
+
+def _build_chunked_payload(
+    chunk_items: List[Dict[str, Any]],
+    rule_items: List[Dict[str, Any]],
+    coverage: Dict[str, Any],
+) -> Dict[str, Any]:
+    """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
+
+    与整篇模式的差别：分片项已完成归一与同类合并，这里不再调用 `_to_contex_payload`
+    的「页脚标注一律丢弃」过滤，避免把分片扫描发现的页眉页脚内容问题误删。
+    """
+    items: List[Dict[str, Any]] = []
+    seen: set = set()
+    merged_types: set = set()
+
+    def push(raw: Dict[str, Any]) -> None:
+        field = _mask_internal_names(str(raw.get("field", "") or "").strip()) or "未命名审核项"
+        summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
+        if not summary:
+            return
+        type_raw = str(raw.get("type", "") or "").strip()
+        type_name = type_raw if type_raw in TYPE_ENUM else (_normalize_page_type(type_raw) or _infer_type(field, summary))
+        if type_name in _CHUNK_MERGE_TYPES:
+            if type_name in merged_types:
+                return
+            merged_types.add(type_name)
+        key = (_key_text(field), type_name, _key_text(summary))
+        if key in seen:
+            return
+        seen.add(key)
+        pages = str(raw.get("pages", "") or raw.get("page", "") or "").strip()
+        items.append({"field": field, "match": "不通过", "summary": summary, "type": type_name, "page": pages})
+
+    # 确定性规则结论优先（页码连续性等只有通读全文才能判定的问题）
+    for raw in rule_items:
+        if isinstance(raw, dict):
+            push(raw)
+    for raw in chunk_items:
+        if isinstance(raw, dict):
+            push(raw)
+
+    for index, item in enumerate(items, start=1):
+        item["aNo"] = index
+    failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
+    if items:
+        status = "不通过"
+    elif failed_chunks > 0:
+        # 存在未成功扫描的分片时不得判定通过，降级为待确认
+        status = "待确认"
+    else:
+        status = "通过"
+    return {
+        "non_compliant_items": items,
+        "status": status,
+        "mode": "chunked",
+        "coverage": coverage,
+    }
+
+
 # 报告文本有效性的最小长度阈值（防止仅抽到页眉等零星字符被误判为有效报告）
 MIN_VALID_TEXT_LEN = 20
 
@@ -766,13 +833,38 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             InvalidRpt=invalid_flag,
         )
 
+    # 确定性规则始终扫全文（零 token，可判定页码连续性、错别字词表等）
+    rule_items = _rule_based_items(report_text)
+    if rule_items:
+        logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
+
+    # ---- 分片模式：全文已由 chunk_scan 分片扫描过一遍，这里不再整篇入模 ----
+    scan_coverage: Dict[str, Any] = state.scanCoverage if isinstance(state.scanCoverage, dict) else {}
+    scanned_chunks = int(scan_coverage.get("scanned_chunks", 0) or 0)
+    if scanned_chunks > 0:
+        chunk_items: List[Dict[str, Any]] = [
+            item
+            for item in (state.chunkIssues if isinstance(state.chunkIssues, list) else [])
+            if isinstance(item, dict) and str(item.get("scope", "") or "format") in ("format", "language")
+        ]
+        payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage))
+        logger.info(
+            "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
+            scanned_chunks,
+            scan_coverage.get("total_chunks", ""),
+            payload.get("status"),
+            len(payload.get("non_compliant_items", [])),
+        )
+        return FormatAuditOutput(
+            rptContexAudit=json.dumps(payload, ensure_ascii=False),
+            InvalidRpt=invalid_flag,
+        )
+
+    # ---- 回退模式：无分片结果时沿用整篇审核（头尾截断 + 覆盖度提示） ----
     result, llm_error = safe_call_review_llm(
         ctx, config,
         {"reportText": clip_for_llm(report_text, title="报告全文"), "structured_data": state.reportData},
     )
-    rule_items = _rule_based_items(report_text)
-    if rule_items:
-        logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
     payload = _to_contex_payload(result, rule_items)

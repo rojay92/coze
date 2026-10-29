@@ -311,13 +311,18 @@ def _as_dict(value: Any) -> Dict[str, Any]:
 
 
 def _merge_coverage(*candidates: Any) -> Dict[str, Any]:
-    """合并多个维度的 coverage 信息，取最保守（最大省略量）的一份"""
+    """合并多个维度的 coverage 信息，取最保守（最大省略量）的一份
+
+    分片模式（mode=chunked）下额外透出「已扫描分片/总分片/失败分片/覆盖率/页数」，
+    让审核结论能直接体现全文覆盖程度，而不是只暴露字符截断情况。
+    """
     total_chars = 0
     covered_chars = 0
     omitted_chars = 0
     truncated = False
     limit = 0
     found = False
+    chunked: Dict[str, Any] = {}
     for raw in candidates:
         cov = _as_dict(raw)
         if not cov:
@@ -328,15 +333,44 @@ def _merge_coverage(*candidates: Any) -> Dict[str, Any]:
         omitted_chars = max(omitted_chars, int(cov.get("omitted_chars") or 0))
         limit = max(limit, int(cov.get("limit") or 0))
         truncated = truncated or bool(cov.get("truncated"))
+        if str(cov.get("mode", "") or "") == "chunked":
+            # 多份分片覆盖度取最保守的一份（已扫描分片更少 / 失败分片更多）
+            if not chunked:
+                chunked = cov
+            else:
+                cur_scanned = int(cov.get("scanned_chunks") or 0)
+                cur_failed = int(cov.get("failed_chunks") or 0)
+                best_scanned = int(chunked.get("scanned_chunks") or 0)
+                best_failed = int(chunked.get("failed_chunks") or 0)
+                if (cur_scanned, -cur_failed) < (best_scanned, -best_failed):
+                    chunked = cov
     if not found:
         return {}
-    return {
+    result: Dict[str, Any] = {
         "truncated": truncated,
         "total_chars": total_chars,
         "covered_chars": covered_chars,
         "omitted_chars": omitted_chars,
         "limit": limit,
     }
+    if chunked:
+        # 分片模式下不存在「整篇入模上限」概念，去掉 limit 避免被误读为仅覆盖 6000 字符
+        result.pop("limit", None)
+        result["mode"] = "chunked"
+        for name in (
+            "page_count",
+            "page_source",
+            "chunk_max_chars",
+            "total_chunks",
+            "scanned_chunks",
+            "failed_chunks",
+            "skipped_chunks",
+            "coverage_ratio",
+            "scan_issue_count",
+        ):
+            if name in chunked:
+                result[name] = chunked[name]
+    return result
 
 
 def _coverage_hint(*payloads: Any) -> str:

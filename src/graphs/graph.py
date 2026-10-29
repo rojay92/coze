@@ -28,6 +28,10 @@ from graphs.nodes.cover_lims_fetch_node import cover_lims_fetch_node
 from graphs.nodes.format_audit_node import format_audit_node
 from graphs.nodes.origin_format_audit_node import origin_format_audit_node
 from graphs.nodes.context_audit_node import context_audit_node
+# 长文档分片审核链路（切片 -> 分片扫描循环子图 -> 问题融合裁决）
+from graphs.nodes.doc_slice_node import doc_slice_node
+from graphs.nodes.chunk_scan_node import chunk_scan_node
+from graphs.nodes.issue_reduce_node import issue_reduce_node
 from graphs.nodes.basic_group_node import basic_group_node
 from graphs.nodes.origin_basic_group_node import origin_basic_group_node
 from graphs.nodes.rpt_basic_group_node import rpt_basic_group_node
@@ -104,6 +108,10 @@ builder.add_node("rpt_cover_audit", cover_audit_node, metadata={"type": "agent",
 builder.add_node("origin_format_audit", origin_format_audit_node, metadata={"type": "agent", "llm_cfg": "config/origin_format_audit_llm_cfg.json"})
 builder.add_node("rpt_format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("rpt_context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
+# 长文档分片审核链路：全文只切一次、只入模一遍，供格式/一致性两个审核节点复用
+builder.add_node("doc_slice", doc_slice_node)
+builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "llm_cfg": "config/chunk_scan_llm_cfg.json"})
+builder.add_node("issue_reduce", issue_reduce_node)
 builder.add_node("basic_group", basic_group_node)
 builder.add_node("origin_basic_group", origin_basic_group_node)
 builder.add_node("rpt_basic_group", rpt_basic_group_node)
@@ -188,9 +196,12 @@ builder.add_edge("origin_basic_group", "origin_format_audit")
 builder.add_edge("origin_format_audit", "origin_basic_collector")
 # 报告侧：报告基础信息审核 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
 builder.add_edge("rpt_basic_group", "rpt_cover_audit")
-builder.add_edge("rpt_basic_group", "rpt_format_audit")
-builder.add_edge("rpt_basic_group", "rpt_context_audit")
-builder.add_edge(["rpt_cover_audit", "rpt_format_audit", "rpt_context_audit"], "rpt_basic_collector")
+builder.add_edge("rpt_basic_group", "doc_slice")
+builder.add_edge("doc_slice", "chunk_scan")
+builder.add_edge("chunk_scan", "issue_reduce")
+builder.add_edge("issue_reduce", "rpt_format_audit")
+builder.add_edge("rpt_format_audit", "rpt_context_audit")
+builder.add_edge(["rpt_cover_audit", "rpt_context_audit"], "rpt_basic_collector")
 builder.add_edge(["origin_basic_collector", "rpt_basic_collector"], "basic_collector")
 
 # 多源数据审核分组：multi_group →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）

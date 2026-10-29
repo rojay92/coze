@@ -69,6 +69,14 @@ class GlobalState(BaseModel):
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
     qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    # ---- 长文档分片扫描（全文只读一遍，替代整篇截断入模） ----
+    docChunkCacheKey: str = Field(default="", description="长文档分片缓存键（报告全文 md5 前 16 位），分片正文落在 /tmp 缓存文件，避免大文本进入图状态")
+    docChunkCount: int = Field(default=0, description="报告全文切分出的分片总数")
+    docBatchCount: int = Field(default=0, description="分片扫描批次总数（每批并发处理若干分片）")
+    docPageCount: int = Field(default=0, description="报告总页数（按页标记解析或按字符估算）")
+    docSliceStats: dict = Field(default={}, description="分片统计信息：total_chars/page_count/page_source/chunk_count/batch_count/skipped_chunks 等")
+    chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（每项含 chunk_id/pages/field/summary/type/scope/match），供格式审核与上下文一致性审核消费，不再整篇入模")
+    scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况：total_chars/covered_chars/total_chunks/scanned_chunks/failed_chunks/skipped_chunks/truncated/mode")
     # ---- 最终汇总 ----
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
@@ -319,6 +327,8 @@ class FormatAuditInput(BaseModel):
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
+    chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，不再整篇入模）")
+    scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
 
 
 class FormatAuditOutput(BaseModel):
@@ -346,6 +356,8 @@ class ContextAuditInput(BaseModel):
     """上下文一致性审核节点输入"""
     reportText: str = Field(..., description="报告全文文本")
     reportData: dict = Field(default={}, description="报告中抽取的关键结构化数据")
+    chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，仅消费 scope=context 的条目）")
+    scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
 
 
 class ContextAuditOutput(BaseModel):
@@ -779,3 +791,67 @@ class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}；error 表示接口调用失败，empty 表示接口正常但无委托单数据")
+
+
+# ---------------- 长文档分片扫描（四层漏斗：规则 → 分片 → 锚点 → 裁决） ----------------
+
+class DocSliceInput(BaseModel):
+    """长文档分片节点输入"""
+    reportText: str = Field(default="", description="报告全文文本（优先复用已解析内容）")
+    reportLibrary: list = Field(default=[], description="报告知识库文档ID列表，文本为空时从此读取")
+    reportId: str = Field(default="", description="报告业务ID（用于缓存键兜底）")
+
+
+class DocSliceOutput(BaseModel):
+    """长文档分片节点输出"""
+    docChunkCacheKey: str = Field(..., description="分片缓存键（报告全文 md5 前 16 位）")
+    docChunkCount: int = Field(..., description="分片总数")
+    docBatchCount: int = Field(..., description="扫描批次总数")
+    docPageCount: int = Field(..., description="报告总页数（按页标记解析或按字符估算）")
+    docSliceStats: dict = Field(..., description="分片统计信息")
+
+
+class ChunkScanInput(BaseModel):
+    """分片扫描节点输入"""
+    docChunkCacheKey: str = Field(default="", description="分片缓存键")
+    docBatchCount: int = Field(default=0, description="扫描批次总数")
+
+
+class ChunkScanOutput(BaseModel):
+    """分片扫描节点输出"""
+    chunkIssues: List[dict] = Field(..., description="分片扫描产出的问题候选清单")
+    scanCoverage: dict = Field(..., description="分片扫描覆盖情况")
+
+
+class IssueReduceInput(BaseModel):
+    """问题融合裁决节点输入"""
+    chunkIssues: List[dict] = Field(default=[], description="各批次分片扫描产出的问题候选清单")
+    scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况")
+
+
+class IssueReduceOutput(BaseModel):
+    """问题融合裁决节点输出"""
+    chunkIssues: List[dict] = Field(..., description="去重、同类合并、按页排序后的问题清单（带 scope 分类）")
+    scanCoverage: dict = Field(..., description="补齐统计后的覆盖情况")
+
+
+class ChunkLoopState(BaseModel):
+    """分片扫描循环子图内部状态"""
+    cacheKey: str = Field(default="", description="分片缓存键")
+    batchCount: int = Field(default=0, description="批次总数")
+    batchIndex: int = Field(default=0, description="当前已处理批次下标（每批处理后自增）")
+    issues: List[dict] = Field(default=[], description="累计问题候选清单")
+    scannedChunks: int = Field(default=0, description="已扫描分片数")
+    failedChunks: int = Field(default=0, description="扫描失败分片数")
+    coveredChars: int = Field(default=0, description="已扫描字符数")
+    errors: List[str] = Field(default=[], description="失败原因列表（最多保留 10 条）")
+
+
+class ChunkBatchOutput(BaseModel):
+    """分片扫描批次节点输出"""
+    batchIndex: int = Field(..., description="处理完当前批次后的批次下标")
+    issues: List[dict] = Field(..., description="累计问题候选清单")
+    scannedChunks: int = Field(..., description="已扫描分片数")
+    failedChunks: int = Field(..., description="扫描失败分片数")
+    coveredChars: int = Field(..., description="已扫描字符数")
+    errors: List[str] = Field(..., description="失败原因列表")
