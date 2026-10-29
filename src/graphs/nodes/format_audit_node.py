@@ -72,6 +72,46 @@ def _is_page_scoped(field: str) -> bool:
     return bool(_PAGE_NO_TEXT_RE.fullmatch(name))
 
 
+# 「只是在描述页脚标注书写先后」的条目关键词：提示词已明确这类差异不构成问题，
+# 但模型仍可能输出，需在代码层兜底过滤，避免"合并成一条"仍带着顺序类措辞
+_ORDER_ONLY_HINTS: Tuple[str, ...] = (
+    "顺序错误",
+    "顺序不符",
+    "顺序颠倒",
+    "顺序不规范",
+    "顺序应为",
+    "规范顺序",
+    "排序错误",
+    "先后顺序",
+)
+
+# 条目若同时含下列实质性问题词，则不属于「纯书写先后」条目，必须保留
+_ORDER_SUBSTANTIVE_HINTS: Tuple[str, ...] = (
+    "缺失",
+    "缺少",
+    "错位",
+    "冲突",
+    "跳号",
+    "重号",
+    "不连续",
+    "空白页",
+    "重复页",
+    "总页数",
+    "未标",
+    "未设置",
+)
+
+
+def _is_order_only_item(item: Dict[str, Any]) -> bool:
+    """判断条目是否仅在描述页脚标注的书写先后差异（不构成不符合项）"""
+    text = f"{item.get('field', '')}{item.get('summary', '')}"
+    if not any(hint in text for hint in _ORDER_ONLY_HINTS):
+        return False
+    if any(hint in text for hint in _ORDER_SUBSTANTIVE_HINTS):
+        return False
+    return bool(_PAGE_NO_TEXT_RE.search(text)) or "页脚" in text or "页眉" in text
+
+
 def _normalize_page_type(type_name: str) -> str:
     """把白名单外的页码/页眉页脚类 type 归一为枚举值（模型常输出「页眉页脚顺序错误」等）"""
     if "页眉" in type_name or "页脚" in type_name:
@@ -649,13 +689,18 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
             continue
         seen.add(key)
         unique_items.append(item)
+    # 仅描述页脚书写先后的条目不属于不符合项，先剔除再合并，避免合并后仍带顺序类措辞
+    unique_items = [item for item in unique_items if not _is_order_only_item(item)]
     # 页码/页眉页脚类问题合并为一条，避免逐页罗列
     unique_items = _collapse_repeated_items(unique_items)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
+    raw_status = str(result.get("status") or "").strip()
+    # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
+    status = "通过" if not unique_items and _normalize_match(raw_status) == "不通过" else _normalize_status(raw_status, len(unique_items))
     return {
         "non_compliant_items": unique_items,
-        "status": _normalize_status(result.get("status"), len(unique_items)),
+        "status": status,
     }
 
 

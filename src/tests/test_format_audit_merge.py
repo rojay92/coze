@@ -148,25 +148,50 @@ def test_spaced_total_page_text_detected_without_type() -> None:
     assert merged[0]["type"] == "页眉页脚异常"
 
 
-def test_to_contex_payload_normalizes_non_enum_page_type() -> None:
-    """端到端：模型输出白名单外 type 时，payload 中归一为「页眉页脚异常」且只保留一条"""
+def test_to_contex_payload_drops_order_only_items() -> None:
+    """端到端：仅描述页脚书写先后的条目应被剔除，不再以「合并成一条」的形式输出"""
     result: Dict[str, Any] = {
         "status": "不通过",
         "non_compliant_items": [
             {
-                "field": f"第{226 + i}页",
+                "field": "页眉页脚",
                 "match": "不通过",
-                "type": "页眉页脚顺序错误",
-                "summary": f"“第 {222 + i} 页 共 251 页”顺序错误",
+                "type": "页眉页脚异常",
+                "summary": "“第 2 页 共 251 页”顺序错误，规范顺序应为“共251页 第2页”",
             }
-            for i in range(4)
+            for _ in range(3)
+        ],
+    }
+    payload = _to_contex_payload(result)
+    assert payload["non_compliant_items"] == []
+    assert payload["status"] == "通过"
+
+
+def test_to_contex_payload_keeps_real_page_issue_and_drops_order_noise() -> None:
+    """端到端：混有真实页码值错条目时，顺序噪声剔除、真实问题保留并重排 aNo"""
+    result: Dict[str, Any] = {
+        "status": "不通过",
+        "non_compliant_items": [
+            {
+                "field": "页眉页脚",
+                "match": "不通过",
+                "type": "页眉页脚异常",
+                "summary": "“第 2 页 共 251 页”顺序错误，规范顺序应为“共251页 第2页”",
+            },
+            {
+                "field": "页码",
+                "match": "不通过",
+                "type": "页码异常",
+                "summary": "共3处，涉及第6-8页，如第6页标为第2页（应为第6页）",
+            },
         ],
     }
     payload = _to_contex_payload(result)
     items = payload["non_compliant_items"]
     assert len(items) == 1
-    assert items[0]["type"] == "页眉页脚异常"
+    assert items[0]["type"] == "页码异常"
     assert items[0]["aNo"] == 1
+    assert "顺序" not in str(items[0]["summary"])
 
 
 def test_body_problem_mentioning_total_pages_not_merged() -> None:
