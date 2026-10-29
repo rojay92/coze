@@ -26,7 +26,7 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
         logger.info("分片扫描跳过: 无可用分片（下游回退整篇审核）")
         return ChunkScanOutput(
             chunkIssues=[],
-            scanCoverage={"mode": "fallback", "reason": "无可扫描分片", "scanned_chunks": 0, "failed_chunks": 0},
+            scanCoverage={"reason": "无可扫描分片", "scanned_chunks": 0, "failed_chunks": 0},
         )
 
     payload: Dict[str, Any] = load_chunks(cache_key)
@@ -86,8 +86,6 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
     )
     if errors:
         coverage["errors"] = errors[:10]
-    if scanned == 0 and failed > 0:
-        coverage["mode"] = "chunk_failed"
 
     logger.info(
         "分片扫描完成: 处理 %d 片（精审 %d 片 / 预筛跳过 %d 片 / 预筛调用 %d 次）, 失败 %d 片, 问题 %d 条, 覆盖字符 %d/%d",

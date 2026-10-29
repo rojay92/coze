@@ -57,9 +57,9 @@ def test_build_coverage_full_cover():
         "page_source": "estimated",
     }
     coverage = build_coverage(stats, scanned=70, failed=0, covered_chars=300000)
-    assert coverage["mode"] == "chunked"
+    assert "mode" not in coverage
+    assert "coverage_ratio" not in coverage
     assert coverage["truncated"] is False
-    assert coverage["coverage_ratio"] == 1.0
     assert coverage["omitted_chars"] == 0
 
 
@@ -72,7 +72,7 @@ def test_issue_reduce_dedupes_and_merges_page_issues():
             {"chunk_id": 3, "pages": "12", "field": "检测结论", "summary": "结论缺少检测依据", "type": "字段缺失", "scope": "format"},
             {"chunk_id": 4, "pages": "20", "field": "仪器编号", "summary": "同一仪器编号前后不一致", "type": "编号不一致", "scope": "context"},
         ],
-        scanCoverage={"mode": "chunked", "total_chunks": 4, "scanned_chunks": 4, "failed_chunks": 0},
+        scanCoverage={"total_chunks": 4, "scanned_chunks": 4, "failed_chunks": 0},
     )
     out = issue_reduce_node(state, {}, None)
     items = out.chunkIssues

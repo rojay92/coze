@@ -275,12 +275,11 @@ def build_coverage(
     deep_scanned: int = 0,
     skipped_by_prescreen: int = 0,
 ) -> Dict[str, Any]:
-    """构建覆盖度对象，供审核结论透出「是否覆盖全文」"""
+    """构建分片扫描统计对象，供审核结论透出「是否覆盖全文」"""
     total_chars = int(stats.get("total_chars", 0) or 0)
     chunk_count = int(stats.get("chunk_count", 0) or 0)
     skipped = int(stats.get("skipped_chunks", 0) or 0)
     coverage: Dict[str, Any] = {
-        "mode": "chunked",
         "total_chars": total_chars,
         "covered_chars": covered_chars,
         "omitted_chars": max(0, total_chars - covered_chars),
@@ -296,7 +295,4 @@ def build_coverage(
         "deep_scanned_chunks": deep_scanned,
         "prescreen_skipped_chunks": skipped_by_prescreen,
     }
-    # 覆盖率按「已扫描分片 / 需扫描分片」计算，skip 分片视为已覆盖（无可审内容）
-    need_scan = max(0, chunk_count - skipped)
-    coverage["coverage_ratio"] = round(scanned / need_scan, 4) if need_scan else 1.0
     return coverage
