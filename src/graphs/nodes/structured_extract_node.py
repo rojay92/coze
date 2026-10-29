@@ -12,6 +12,7 @@ from graphs.state import StructuredExtractInput, StructuredExtractOutput
 from graphs.nodes._input_extract_helper import build_report_id
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -174,12 +175,14 @@ def structured_extract_node(
         title="报告",
     )
 
-    # 按提示词输入（reportText）调用大模型（超长文本裁剪，失败降级不中断）
+    # 字段级锚点检索：文档开头（封面/依据）+ 关键字段锚点窗口 + 结尾（结论/签署），替代整篇尾截断
     result: dict = {}
     if report_text and report_text.strip():
+        prompt_text: str = field_level_excerpt(report_text)
+        logger.info("结构化抽取输入压缩: 原文 %d 字符 → 输入 %d 字符", len(report_text), len(prompt_text))
         raw, llm_error = safe_call_review_llm(
             ctx, config,
-            {"reportText": clip_for_llm(report_text, title="报告全文")},
+            {"reportText": prompt_text},
         )
         if llm_error:
             logger.error("报告结构化抽取调用大模型失败: %s", llm_error)

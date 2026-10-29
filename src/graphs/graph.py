@@ -110,7 +110,7 @@ builder.add_node("rpt_format_audit", format_audit_node, metadata={"type": "agent
 builder.add_node("rpt_context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})
 # 长文档分片审核链路：全文只切一次、只入模一遍，供格式/一致性两个审核节点复用
 builder.add_node("doc_slice", doc_slice_node)
-builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "llm_cfg": "config/chunk_scan_llm_cfg.json"})
+builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "llm_cfg": "config/chunk_scan_llm_cfg.json", "prescreen_llm_cfg": "config/chunk_prescreen_llm_cfg.json"})
 builder.add_node("issue_reduce", issue_reduce_node)
 builder.add_node("basic_group", basic_group_node)
 builder.add_node("origin_basic_group", origin_basic_group_node)

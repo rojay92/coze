@@ -266,7 +266,15 @@ def get_batch(cache_key_value: str, batch_index: int, batch_size: int = BATCH_SI
     return [chunk for chunk in chunks[start:end] if isinstance(chunk, dict)]
 
 
-def build_coverage(stats: Dict[str, Any], scanned: int, failed: int, covered_chars: int) -> Dict[str, Any]:
+def build_coverage(
+    stats: Dict[str, Any],
+    scanned: int,
+    failed: int,
+    covered_chars: int,
+    prescreened: int = 0,
+    deep_scanned: int = 0,
+    skipped_by_prescreen: int = 0,
+) -> Dict[str, Any]:
     """构建覆盖度对象，供审核结论透出「是否覆盖全文」"""
     total_chars = int(stats.get("total_chars", 0) or 0)
     chunk_count = int(stats.get("chunk_count", 0) or 0)
@@ -284,6 +292,9 @@ def build_coverage(stats: Dict[str, Any], scanned: int, failed: int, covered_cha
         "scanned_chunks": scanned,
         "failed_chunks": failed,
         "skipped_chunks": skipped,
+        "prescreened_chunks": prescreened,
+        "deep_scanned_chunks": deep_scanned,
+        "prescreen_skipped_chunks": skipped_by_prescreen,
     }
     # 覆盖率按「已扫描分片 / 需扫描分片」计算，skip 分片视为已覆盖（无可审内容）
     need_scan = max(0, chunk_count - skipped)

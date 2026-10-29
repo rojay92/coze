@@ -367,6 +367,9 @@ def _merge_coverage(*candidates: Any) -> Dict[str, Any]:
             "skipped_chunks",
             "coverage_ratio",
             "scan_issue_count",
+            "prescreened_chunks",
+            "deep_scanned_chunks",
+            "prescreen_skipped_chunks",
         ):
             if name in chunked:
                 result[name] = chunked[name]

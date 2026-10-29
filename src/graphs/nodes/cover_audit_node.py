@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import CoverAuditInput, CoverAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._anchor_helper import cover_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -323,8 +324,11 @@ def cover_audit_node(
     lims_cover_text: str = str(
         lims_cover.get("text") or json.dumps(lims_cover.get("fields") or {}, ensure_ascii=False)
     )
+    # 封面比对只需文档开头与编号/日期锚点，不再送整篇
+    cover_text: str = cover_excerpt(report_text)
+    logger.info("封面审核输入压缩: 原文 %d 字符 → 输入 %d 字符", len(report_text), len(cover_text))
     llm_raw, llm_error = safe_call_review_llm(ctx, config, {
-        "reportText": clip_for_llm(report_text, title="报告全文"),
+        "reportText": cover_text,
         "coverData": cover_data,
         "limsCoverData": lims_cover_text,
         "reportData": state.reportData,

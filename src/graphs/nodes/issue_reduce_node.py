@@ -110,6 +110,75 @@ def _merge_systematic(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return merged + others
 
 
+# 「内容重复」类问题的关键词：这类问题天然是全文级的，分片会各报一次，必须合并成一条
+_DUPLICATION_KEYWORDS = (
+    "完全重复",
+    "内容重复",
+    "重复内容",
+    "大量重复",
+    "高度重复",
+    "重复出现",
+    "多次重复",
+    "重复记录",
+    "内容完全一致",
+    "表述完全重复",
+    "同源重复",
+)
+# 合并后摘要里最多列出的页码个数
+MAX_PAGES_IN_SUMMARY = 8
+
+
+def _is_duplication_item(item: Dict[str, Any]) -> bool:
+    """判断是否为「内容重复」类问题"""
+    summary = str(item.get("summary", "") or "")
+    if "重复" not in summary:
+        return False
+    return any(keyword in summary for keyword in _DUPLICATION_KEYWORDS)
+
+
+def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把各分片各报一次的「内容重复」问题合并成一条，摘要保留页范围、出现次数与示例"""
+    duplicated: List[Dict[str, Any]] = []
+    others: List[Dict[str, Any]] = []
+    for item in items:
+        if _is_duplication_item(item):
+            duplicated.append(item)
+        else:
+            others.append(item)
+
+    if not duplicated:
+        return others
+    if len(duplicated) == 1:
+        return duplicated + others
+
+    bounds = [_page_bounds(item) for item in duplicated]
+    starts = sorted({start for start, _ in bounds if start < 10 ** 6})
+    ends = sorted({end for _, end in bounds if end < 10 ** 6})
+    page_numbers: List[str] = []
+    for item in duplicated:
+        page_text = str(item.get("page", "") or item.get("pages", "") or "").strip()
+        if page_text and page_text not in page_numbers:
+            page_numbers.append(page_text)
+    page_hint = "、".join(page_numbers[:MAX_PAGES_IN_SUMMARY])
+    if len(page_numbers) > MAX_PAGES_IN_SUMMARY:
+        page_hint += " 等"
+
+    head = str(duplicated[0].get("summary", "") or "").strip()
+    merged_item: Dict[str, Any] = {
+        "field": "检测过程记录重复",
+        "summary": (
+            f"全文存在大面积内容重复：共 {len(duplicated)} 处（涉及第 {page_hint} 页），"
+            f"属复制粘贴导致的成片重复，需逐条核对并重写。示例：{head}"
+        ),
+        "type": "其他",
+        "page": f"{starts[0]}-{ends[-1]}" if starts and ends else (page_numbers[0] if page_numbers else ""),
+        "pages": f"{starts[0]}-{ends[-1]}" if starts and ends else "",
+        "scope": "context",
+        "match": "不通过",
+    }
+    return [merged_item] + others
+
+
 def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: Runtime[Context]) -> IssueReduceOutput:
     """
     title: 问题融合裁决
@@ -139,6 +208,7 @@ def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: 
 
     deduped = _dedupe(items)
     merged = _merge_systematic(deduped)
+    merged = _merge_duplication(merged)
     merged.sort(key=lambda item: (_page_bounds(item)[0], _page_bounds(item)[1]))
 
     coverage: Dict[str, Any] = dict(state.scanCoverage) if isinstance(state.scanCoverage, dict) else {}

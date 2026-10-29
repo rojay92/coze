@@ -844,6 +844,9 @@ class ChunkLoopState(BaseModel):
     scannedChunks: int = Field(default=0, description="已扫描分片数")
     failedChunks: int = Field(default=0, description="扫描失败分片数")
     coveredChars: int = Field(default=0, description="已扫描字符数")
+    prescreenedChunks: int = Field(default=0, description="经轻量模型预筛的分片数")
+    deepScannedChunks: int = Field(default=0, description="进入强模型精审的分片数")
+    skippedByPrescreen: int = Field(default=0, description="预筛判定无需精审而跳过的分片数")
     errors: List[str] = Field(default=[], description="失败原因列表（最多保留 10 条）")
 
 
@@ -854,4 +857,7 @@ class ChunkBatchOutput(BaseModel):
     scannedChunks: int = Field(..., description="已扫描分片数")
     failedChunks: int = Field(..., description="扫描失败分片数")
     coveredChars: int = Field(..., description="已扫描字符数")
+    prescreenedChunks: int = Field(..., description="经轻量模型预筛的分片数")
+    deepScannedChunks: int = Field(..., description="进入强模型精审的分片数")
+    skippedByPrescreen: int = Field(..., description="预筛判定无需精审而跳过的分片数")
     errors: List[str] = Field(..., description="失败原因列表")

@@ -16,6 +16,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ChunkLoopState, ChunkBatchOutput
+from graphs.nodes._prescreen_helper import hint_signals, is_low_value, rule_signals, similar_line_groups
 from graphs.nodes._doc_slice_helper import BATCH_SIZE, get_batch
 from graphs.nodes._llm_helper import call_review_llm
 
@@ -44,6 +45,18 @@ SCOPE_ENUM = ("format", "language", "context")
 MAX_ERRORS = 10
 # 单批次并发度
 BATCH_WORKERS = 4
+# 可疑引文前后保留的上下文字符数（用于构造精审窗口）
+SUSPECT_RADIUS = 240
+# 精审窗口文本总长上限（字符），超过则丢弃靠后的窗口
+SUSPECT_MAX_CHARS = 2600
+# 模板化重复聚焦文本长度上限（字符）
+REPEAT_FOCUS_MAX_CHARS = 1600
+# 精审窗口说明，避免模型把窗口之间的省略误判为内容缺失/错乱
+WINDOW_NOTICE = (
+    "【重要说明】以下内容是从同一分片中截取的部分窗口，窗口之间以及窗口两端都可能存在省略或断句，"
+    "这是检索截取造成的结果。严禁据此判定内容缺失、错乱、前后不连续或内容截断；"
+    "只就完整呈现的文字核对错别字、单位、编号、取值一致性等问题。"
+)
 
 
 def _normalize_type(raw_type: str, field: str, summary: str) -> str:
@@ -114,12 +127,14 @@ def _scan_one_chunk(
     ctx: Context,
     config: RunnableConfig,
     chunk: Dict[str, Any],
+    hints: str = "",
 ) -> Tuple[List[Dict[str, Any]], str]:
     """扫描单个分片，返回 (问题清单, 错误信息)"""
     payload: Dict[str, Any] = {
         "chunk_id": chunk.get("chunk_id", ""),
         "pages": chunk.get("pages", ""),
         "chunk_text": chunk.get("text", ""),
+        "prescreen_hints": hints or "无",
     }
     try:
         result = call_review_llm(ctx, config, payload)
@@ -139,8 +154,190 @@ def _scan_one_chunk(
     return issues, ""
 
 
+def _prescreen_suspects(
+    ctx: Context,
+    config: RunnableConfig,
+    chunk: Dict[str, Any],
+) -> Tuple[List[str], List[str], str]:
+    """轻量模型标记可疑原文，返回 (引文列表, 可疑类型列表, 错误信息)"""
+    payload: Dict[str, Any] = {
+        "chunk_id": chunk.get("chunk_id", ""),
+        "pages": chunk.get("pages", ""),
+        "chunk_text": chunk.get("text", ""),
+    }
+    try:
+        result = call_review_llm(ctx, config, payload)
+    except Exception as exc:  # noqa: BLE001
+        return [], [], f"分片{chunk.get('chunk_id')} 预筛异常: {type(exc).__name__}: {exc}"
+
+    raw_items: Any = result.get("suspects")
+    if not isinstance(raw_items, list):
+        return [], [], ""
+
+    quotes: List[str] = []
+    kinds: List[str] = []
+    for raw in raw_items:
+        if isinstance(raw, dict):
+            quote = str(raw.get("quote", "") or "").strip()
+            kind = str(raw.get("kind", "") or "").strip()
+        elif isinstance(raw, str):
+            quote = raw.strip()
+            kind = ""
+        else:
+            continue
+        if len(quote) >= 8:
+            quotes.append(quote)
+            if kind:
+                kinds.append(kind)
+    return quotes[:6], kinds, ""
+
+
+def _build_suspect_windows(text: str, quotes: List[str]) -> str:
+    """把可疑引文还原成原文窗口（引文 ± 上下文），拼成只含可疑局部的精审输入"""
+    spans: List[Tuple[int, int]] = []
+    for quote in quotes:
+        position: int = text.find(quote)
+        if position < 0:
+            continue
+        start: int = max(0, position - SUSPECT_RADIUS)
+        end: int = min(len(text), position + len(quote) + SUSPECT_RADIUS)
+        spans.append((start, end))
+    if not spans:
+        return ""
+
+    spans.sort()
+    merged: List[Tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1] + 40:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+
+    parts: List[str] = []
+    total: int = 0
+    for start, end in merged:
+        piece: str = text[start:end].strip()
+        if not piece:
+            continue
+        if total + len(piece) > SUSPECT_MAX_CHARS:
+            break
+        parts.append(piece)
+        total += len(piece) + 10
+    if not parts:
+        return ""
+    return WINDOW_NOTICE + "\n" + "\n--- 窗口分隔 ---\n".join(parts)
+
+
+def _build_repeat_focus_text(text: str, groups: List[List[str]]) -> str:
+    """模板化重复命中时，只送「片段开头 + 重复条文样本」，把整片精审压缩到千字符级"""
+    head: str = text[:600]
+    # 按行边界截断，避免把半句话交给模型导致误判「内容截断」
+    cut: int = head.rfind("\n")
+    if cut > 200:
+        head = head[:cut]
+    parts: List[str] = [WINDOW_NOTICE, head.strip()]
+    total: int = len(head)
+    for group in groups[:3]:
+        block: str = f"【重复条文样本（同源表述共 {len(group)} 条）】\n" + "\n".join(group[:4])
+        if total + len(block) > REPEAT_FOCUS_MAX_CHARS:
+            break
+        parts.append(block)
+        total += len(block)
+    return "\n--- 窗口分隔 ---\n".join(parts)
+
+
+def _scan_whole_chunk(
+    ctx: Context,
+    config: RunnableConfig,
+    chunk: Dict[str, Any],
+    hints: str,
+    outcome: Dict[str, Any],
+) -> Dict[str, Any]:
+    """整片强模型精审（规则命中或预筛异常时使用）"""
+    outcome["deep"] = True
+    items, error = _scan_one_chunk(ctx, config, chunk, hints)
+    existing: List[Dict[str, Any]] = outcome.get("issues") if isinstance(outcome.get("issues"), list) else []
+    outcome["issues"] = list(existing) + list(items)
+    outcome["error"] = error
+    if error:
+        outcome["status"] = "fail"
+    return outcome
+
+
+def _process_chunk(
+    ctx: Context,
+    deep_config: RunnableConfig,
+    prescreen_config: RunnableConfig,
+    chunk: Dict[str, Any],
+) -> Dict[str, Any]:
+    """两阶段处理单个分片：规则强信号 → 低信息量 → 轻量模型标记可疑点 → 强模型只确认可疑窗口"""
+    text = str(chunk.get("text", "") or "")
+    outcome: Dict[str, Any] = {
+        "status": "scan",
+        "issues": [],
+        "error": "",
+        "prescreened": False,
+        "deep": False,
+    }
+
+    # 阶段一之 A：强信号命中 → 精审（模板化重复由规则确定性产出问题，且只送重复样本）
+    signals = rule_signals(text)
+    hints = hint_signals(text) + signals
+    if signals:
+        repeat_groups: List[List[str]] = similar_line_groups(text)
+        if repeat_groups:
+            # 重复问题由规则确定性判定，不依赖模型（保证全文各处都能被记到，供下游合并页范围）
+            sample: str = repeat_groups[0][0][:60]
+            outcome["issues"] = [
+                {
+                    "chunk_id": int(chunk.get("chunk_id", 0) or 0),
+                    "pages": str(chunk.get("pages", "") or ""),
+                    "field": "检测过程记录重复",
+                    "summary": (
+                        f"本片段内存在 {sum(len(group) for group in repeat_groups)} 条同源重复条文"
+                        f"（{len(repeat_groups)} 组，最长一组 {max(len(group) for group in repeat_groups)} 条），"
+                        f"示例：{sample}"
+                    ),
+                    "type": "其他",
+                    "page": str(chunk.get("pages", "") or ""),
+                    "scope": "context",
+                    "match": "不通过",
+                }
+            ]
+            focus_chunk: Dict[str, Any] = dict(chunk)
+            focus_chunk["text"] = _build_repeat_focus_text(text, repeat_groups)
+            return _scan_whole_chunk(ctx, deep_config, focus_chunk, "；".join(hints), outcome)
+        return _scan_whole_chunk(ctx, deep_config, chunk, "；".join(hints), outcome)
+
+    # 阶段一之 B：低信息量分片（目录/点线/符号页）直接跳过
+    if is_low_value(text):
+        outcome["status"] = "skip"
+        return outcome
+
+    # 阶段一之 C：轻量模型标记可疑原文
+    quotes, kinds, prescreen_error = _prescreen_suspects(ctx, prescreen_config, chunk)
+    outcome["prescreened"] = True
+    if prescreen_error:
+        # 预筛异常时保守处理：整片精审，保证不漏审
+        return _scan_whole_chunk(ctx, deep_config, chunk, "预筛调用异常，改为整片精审", outcome)
+    if not quotes:
+        outcome["status"] = "skip"
+        return outcome
+
+    # 阶段二：强模型只确认可疑窗口（不再读整片，输入通常只有几百字符）
+    window_text: str = _build_suspect_windows(text, quotes)
+    if not window_text:
+        # 引文无法在原文定位（模型改写），保守回退整片精审
+        return _scan_whole_chunk(ctx, deep_config, chunk, "预筛引文无法定位，改为整片精审", outcome)
+
+    deep_chunk: Dict[str, Any] = dict(chunk)
+    deep_chunk["text"] = window_text
+    hint_text: str = "预筛标出的可疑类型：" + "、".join(sorted(set(kinds))) if kinds else "预筛已标出可疑点"
+    return _scan_whole_chunk(ctx, deep_config, deep_chunk, hint_text, outcome)
+
+
 def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runtime[Context]) -> ChunkBatchOutput:
-    """处理一个批次：并发扫描批次内的分片（跳过无可审内容的分片）"""
+    """处理一个批次：两阶段扫描（规则/低信息量/轻量预筛 → 强模型精审）"""
     ctx = runtime.context
     batch = get_batch(state.cacheKey, state.batchIndex, BATCH_SIZE)
     next_index = state.batchIndex + 1
@@ -150,6 +347,18 @@ def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runt
     scanned = state.scannedChunks
     failed = state.failedChunks
     covered = state.coveredChars
+    prescreened = state.prescreenedChunks
+    deep_scanned = state.deepScannedChunks
+    skipped_by_prescreen = state.skippedByPrescreen
+
+    metadata: Any = config.get("metadata") if isinstance(config, dict) else None
+    meta_dict: Dict[str, Any] = metadata if isinstance(metadata, dict) else {}
+    deep_cfg_path: Any = meta_dict.get("llm_cfg")
+    prescreen_cfg_path: Any = meta_dict.get("prescreen_llm_cfg") or deep_cfg_path
+
+    # 子图内部通过 config.metadata 传参（配置路径均由主图 add_node 注入，节点内不硬编码）
+    deep_config: Dict[str, Any] = {"metadata": {"llm_cfg": deep_cfg_path}}
+    prescreen_config: Dict[str, Any] = {"metadata": {"llm_cfg": prescreen_cfg_path}}
 
     target = [chunk for chunk in batch if not bool(chunk.get("skip"))]
     # 跳过的分片（空白/目录点线）仍计入覆盖度，但不产生模型调用
@@ -159,29 +368,50 @@ def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runt
 
     if target:
         with ThreadPoolExecutor(max_workers=min(BATCH_WORKERS, len(target))) as executor:
-            futures = [executor.submit(_scan_one_chunk, ctx, config, chunk) for chunk in target]
+            futures = [executor.submit(_process_chunk, ctx, deep_config, prescreen_config, chunk) for chunk in target]
             for index, future in enumerate(futures):
                 chunk = target[index]
                 try:
-                    chunk_issues, error = future.result()
+                    outcome: Dict[str, Any] = future.result()
                 except Exception as exc:  # noqa: BLE001
-                    chunk_issues, error = [], f"分片{chunk.get('chunk_id')}: {type(exc).__name__}: {exc}"
+                    outcome = {
+                        "status": "fail",
+                        "issues": [],
+                        "error": f"分片{chunk.get('chunk_id')}: {type(exc).__name__}: {exc}",
+                        "prescreened": False,
+                        "deep": False,
+                    }
                 covered += len(str(chunk.get("text", "") or ""))
-                if error:
+                if bool(outcome.get("prescreened")):
+                    prescreened += 1
+                if bool(outcome.get("deep")):
+                    deep_scanned += 1
+                status = str(outcome.get("status", "scan"))
+                if status == "fail":
                     failed += 1
-                    if len(errors) < MAX_ERRORS:
-                        errors.append(error)
-                    logger.warning("分片扫描失败: %s", error)
-                else:
-                    scanned += 1
+                    error_text = str(outcome.get("error", "") or "")
+                    if error_text and len(errors) < MAX_ERRORS:
+                        errors.append(error_text)
+                    logger.warning("分片扫描失败: %s", error_text)
+                    continue
+                scanned += 1
+                if status == "skip":
+                    skipped_by_prescreen += 1
+                    continue
+                chunk_issues: Any = outcome.get("issues")
+                if isinstance(chunk_issues, list):
                     issues.extend(chunk_issues)
 
     logger.info(
-        "分片扫描批次 %d/%d 完成: 本批 %d 片, 累计扫描 %d 片, 失败 %d 片, 问题 %d 条",
+        "分片扫描批次 %d/%d 完成: 本批 %d 片, 累计处理 %d 片(其中精审 %d 片, 预筛跳过 %d 片, 预筛调用 %d 次), "
+        "失败 %d 片, 问题 %d 条",
         next_index,
         state.batchCount,
         len(batch),
         scanned,
+        deep_scanned,
+        skipped_by_prescreen,
+        prescreened,
         failed,
         len(issues),
     )
@@ -191,6 +421,9 @@ def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runt
         scannedChunks=scanned,
         failedChunks=failed,
         coveredChars=covered,
+        prescreenedChunks=prescreened,
+        deepScannedChunks=deep_scanned,
+        skippedByPrescreen=skipped_by_prescreen,
         errors=errors,
     )
 

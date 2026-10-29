@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import NumberExtractInput, NumberExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._anchor_helper import MAX_ANCHOR_CHARS, MIN_ANCHOR_CHARS, anchor_stats, build_anchor_text
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -132,9 +133,31 @@ def number_extract_node(
             reportNoData={key: "" for key in NUMBER_KEYS},
         )
 
+    # 字段级锚点检索：只送「编号/样品/签署」相关行窗口，不再整篇入模
+    anchor_text: str = build_anchor_text(
+        report_text,
+        kinds=("number", "sample", "person"),
+        max_chars=MAX_ANCHOR_CHARS,
+    )
+    if anchor_text:
+        prompt_text: str = anchor_text
+        # 锚点命中过少时补一段文档开头（封面区通常同时含多类编号），避免漏抽
+        if len(prompt_text) < MIN_ANCHOR_CHARS:
+            prompt_text = f"{report_text[:1200]}\n===== 关键字段锚点窗口 =====\n{anchor_text}"
+        stat: dict = anchor_stats(report_text, prompt_text)
+        logger.info(
+            "编号抽取使用锚点检索: 原文 %d 字符 → 输入 %d 字符（节省 %.1f%%）",
+            stat["total_chars"],
+            len(prompt_text),
+            stat["save_ratio"] * 100,
+        )
+    else:
+        prompt_text = clip_for_llm(report_text, title="报告全文")
+        logger.info("编号抽取未命中锚点，回退整篇截断（%d 字符）", len(prompt_text))
+
     result, llm_error = safe_call_review_llm(
         ctx, config,
-        {"reportText": clip_for_llm(report_text, title="报告全文")},
+        {"reportText": prompt_text},
     )
     if llm_error:
         logger.error("报告编号抽取调用大模型失败: %s", llm_error)

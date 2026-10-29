@@ -36,9 +36,15 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
     llm_cfg: Any = metadata.get("llm_cfg") if isinstance(metadata, dict) else None
     if not isinstance(llm_cfg, str) or not llm_cfg.strip():
         raise ValueError("分片扫描节点缺少 metadata.llm_cfg 配置")
+    prescreen_llm_cfg: Any = metadata.get("prescreen_llm_cfg") if isinstance(metadata, dict) else None
 
     # 子图节点同样通过 config.metadata 读取模型配置（配置路径由主图 add_node 注入，禁止在节点内硬编码）
-    sub_config: Dict[str, Any] = {"metadata": {"llm_cfg": llm_cfg}}
+    sub_config: Dict[str, Any] = {
+        "metadata": {
+            "llm_cfg": llm_cfg,
+            "prescreen_llm_cfg": prescreen_llm_cfg if isinstance(prescreen_llm_cfg, str) else llm_cfg,
+        }
+    }
 
     init_state: Dict[str, Any] = {
         "cacheKey": cache_key,
@@ -48,6 +54,9 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
         "scannedChunks": 0,
         "failedChunks": 0,
         "coveredChars": 0,
+        "prescreenedChunks": 0,
+        "deepScannedChunks": 0,
+        "skippedByPrescreen": 0,
         "errors": [],
     }
     try:
@@ -61,17 +70,31 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
     scanned = int(result_dict.get("scannedChunks", 0) or 0)
     failed = int(result_dict.get("failedChunks", 0) or 0)
     covered = int(result_dict.get("coveredChars", 0) or 0)
+    prescreened = int(result_dict.get("prescreenedChunks", 0) or 0)
+    deep_scanned = int(result_dict.get("deepScannedChunks", 0) or 0)
+    skipped_by_prescreen = int(result_dict.get("skippedByPrescreen", 0) or 0)
     errors: List[str] = result_dict.get("errors") if isinstance(result_dict.get("errors"), list) else []
 
-    coverage = build_coverage(stats, scanned, failed, covered)
+    coverage = build_coverage(
+        stats,
+        scanned,
+        failed,
+        covered,
+        prescreened,
+        deep_scanned,
+        skipped_by_prescreen,
+    )
     if errors:
         coverage["errors"] = errors[:10]
     if scanned == 0 and failed > 0:
         coverage["mode"] = "chunk_failed"
 
     logger.info(
-        "分片扫描完成: 扫描 %d 片, 失败 %d 片, 问题 %d 条, 覆盖字符 %d/%d",
+        "分片扫描完成: 处理 %d 片（精审 %d 片 / 预筛跳过 %d 片 / 预筛调用 %d 次）, 失败 %d 片, 问题 %d 条, 覆盖字符 %d/%d",
         scanned,
+        deep_scanned,
+        skipped_by_prescreen,
+        prescreened,
         failed,
         len(issues),
         covered,
