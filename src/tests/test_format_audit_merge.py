@@ -108,3 +108,73 @@ def test_to_contex_payload_collapses_page_items() -> None:
     assert len(page_items) == 1
     assert "同类问题共 3 处" in page_items[0]["summary"]
     assert "涉及第2-4页" in page_items[0]["summary"]
+
+
+def test_non_enum_page_type_drift_merges() -> None:
+    """模型自造 type「页眉页脚顺序错误」时仍归入页眉页脚桶合并（真实线上样本回归）"""
+    samples: List[str] = [
+        "“第 222 页 共 251 页”顺序错误，规范顺序应为“共251页 第222页”",
+        "“第 223 页 共 251 页”顺序错误，规范顺序应为“共251页 第223页”",
+        "“第 224 页 共 251 页”顺序错误，规范顺序应为“共251页 第224页”",
+    ]
+    items: List[Dict[str, Any]] = []
+    for offset, summary in enumerate(samples):
+        items.append(
+            {
+                "field": f"第{226 + offset}页",
+                "match": "不通过",
+                "summary": summary,
+                "type": "页眉页脚顺序错误",
+            }
+        )
+    merged = _collapse_repeated_items(items)
+    assert len(merged) == 1
+    assert merged[0]["type"] == "页眉页脚异常"
+    assert "共 3 处" in str(merged[0]["summary"])
+    assert _infer_type(items[0]["field"], items[0]["summary"]) == "页眉页脚异常"
+
+
+def test_spaced_total_page_text_detected_without_type() -> None:
+    """type 缺失且 summary 写「共 251 页」（带空格）时仍可识别为页眉页脚类并合并"""
+    items = _build_items(
+        "",
+        [
+            "“第 222 页 共 251 页”顺序错误",
+            "“第 223 页 共 251 页”顺序错误",
+        ],
+    )
+    merged = _collapse_repeated_items(items)
+    assert len(merged) == 1
+    assert merged[0]["type"] == "页眉页脚异常"
+
+
+def test_to_contex_payload_normalizes_non_enum_page_type() -> None:
+    """端到端：模型输出白名单外 type 时，payload 中归一为「页眉页脚异常」且只保留一条"""
+    result: Dict[str, Any] = {
+        "status": "不通过",
+        "non_compliant_items": [
+            {
+                "field": f"第{226 + i}页",
+                "match": "不通过",
+                "type": "页眉页脚顺序错误",
+                "summary": f"“第 {222 + i} 页 共 251 页”顺序错误",
+            }
+            for i in range(4)
+        ],
+    }
+    payload = _to_contex_payload(result)
+    items = payload["non_compliant_items"]
+    assert len(items) == 1
+    assert items[0]["type"] == "页眉页脚异常"
+    assert items[0]["aNo"] == 1
+
+
+def test_body_problem_mentioning_total_pages_not_merged() -> None:
+    """正文类问题（field 非页范围）即使提到「共N页」也不应被误合并为页眉页脚"""
+    items: List[Dict[str, Any]] = [
+        {"field": "必要章节", "match": "不通过", "type": "章节缺失", "summary": "报告共251页，缺少目录与附件章节"},
+        {"field": "检测结论", "match": "不通过", "type": "字段缺失", "summary": "报告共251页，结论章节未填写"},
+    ]
+    merged = _collapse_repeated_items(items)
+    assert len(merged) == 2
+    assert {str(item["type"]) for item in merged} == {"章节缺失", "字段缺失"}

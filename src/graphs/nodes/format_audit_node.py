@@ -51,11 +51,48 @@ TYPE_RULES: List[Tuple[Tuple[str, ...], str]] = [
 ]
 
 
+# 页眉页脚内容形式（“第X页 共Y页”/“共Y页 第X页”），用于识别页码/页眉页脚类问题
+_PAGE_FOOTER_TEXT_RE = re.compile(r"共\s*\d+\s*页|第\s*\d+\s*页\s*共")
+# 页号文本定位（“第226页”），与顺序类关键词组合时判定为页眉页脚问题
+_PAGE_NO_TEXT_RE = re.compile(r"第\s*\d+\s*页")
+# 顺序类关键词（页脚「第X页 共Y页」顺序差异本身不构成问题，但模型常把它当问题输出，
+# 这类条目必须归入页眉页脚桶合并，不能逐页罗列）
+_PAGE_ORDER_HINTS: Tuple[str, ...] = ("顺序错误", "顺序不符", "顺序颠倒", "排序错误", "页序")
+
+
+def _is_page_scoped(field: str) -> bool:
+    """field 是否指向页码/页眉页脚（含「第226页」这类纯页号定位写法）
+
+    把「共N页」等形式正则限定在页范围字段内，避免正文类问题（如「报告共251页，缺少目录」）
+    被误判为页眉页脚异常而错误合并。
+    """
+    name = (field or "").strip()
+    if any(keyword in name for keyword in ("页码", "页眉", "页脚")):
+        return True
+    return bool(_PAGE_NO_TEXT_RE.fullmatch(name))
+
+
+def _normalize_page_type(type_name: str) -> str:
+    """把白名单外的页码/页眉页脚类 type 归一为枚举值（模型常输出「页眉页脚顺序错误」等）"""
+    if "页眉" in type_name or "页脚" in type_name:
+        return "页眉页脚异常"
+    if "页码" in type_name:
+        return "页码异常"
+    return ""
+
+
 def _infer_type(field: str, summary: str) -> str:
     """模型未给出 type 时，按关键词推导问题类型"""
     text = f"{field}{summary}"
     if "编号" in text and ("不一致" in text or "不统一" in text):
         return "编号不一致"
+    # 页眉页脚内容形式（含总页数标注）与「页号 + 顺序」组合，优先判为页眉页脚问题，
+    # 否则会被后面的「不符/不一致」抢走归入逻辑矛盾，脱离合并白名单
+    if _is_page_scoped(field):
+        if _PAGE_FOOTER_TEXT_RE.search(text):
+            return "页眉页脚异常"
+        if any(hint in text for hint in _PAGE_ORDER_HINTS) and _PAGE_NO_TEXT_RE.search(text):
+            return "页眉页脚异常"
     for keywords, type_name in TYPE_RULES:
         for keyword in keywords:
             if keyword in text:
@@ -486,12 +523,23 @@ def _merge_bucket(item: Dict[str, Any]) -> str:
     type_name = str(item.get("type", "") or "").strip()
     if type_name in _MERGE_ITEM_TYPES:
         return type_name
-    text = f"{item.get('field', '')}{item.get('summary', '')}"
+    # 白名单外 type（如「页眉页脚顺序错误」）先归一，避免模型自造 type 逃出合并
+    normalized = _normalize_page_type(type_name)
+    if normalized:
+        return normalized
+    field = str(item.get("field", "") or "")
+    text = f"{field}{item.get('summary', '')}"
+    page_scoped = _is_page_scoped(field)
+    if page_scoped and _PAGE_FOOTER_TEXT_RE.search(text):
+        # 「第X页 共Y页」这类页脚/页眉内容形式，属于页眉页脚桶
+        return "页眉页脚异常"
     if "页眉" in text:
         return "页眉页脚异常"
-    if "页码" in text or "页脚标" in text or "总页数" in text or "共Y页" in text:
+    if "页码" in text or "页脚标" in text or "页脚数字" in text or "总页数" in text:
         return "页码异常"
     if "页脚" in text:
+        return "页眉页脚异常"
+    if page_scoped and any(hint in text for hint in _PAGE_ORDER_HINTS) and _PAGE_NO_TEXT_RE.search(text):
         return "页眉页脚异常"
     return ""
 
@@ -574,7 +622,7 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
                 summary = f"{field}不通过"
             type_name = str(raw.get("type", "") or "").strip()
             if type_name not in TYPE_ENUM:
-                type_name = _infer_type(field, summary)
+                type_name = _normalize_page_type(type_name) or _infer_type(field, summary)
             items.append(
                 {
                     "field": field,
