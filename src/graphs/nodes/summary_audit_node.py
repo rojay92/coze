@@ -2,7 +2,8 @@
 并按资源库 Report_Approval2_R 结束节点变量结构输出 19 个审核结果变量"""
 import json
 import logging
-from typing import Dict, Any, List
+import re
+from typing import Dict, Any, List, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -261,6 +262,172 @@ def _contex_issues(payload: Dict[str, Any]) -> List[str]:
     return [text for text in (_item_text(item) for item in _contex_items(payload)) if text]
 
 
+# 同类型问题合并：按 type 归并成一条，summary 汇总合并前全部条目
+TYPE_ORDER: Tuple[str, ...] = (
+    "字段缺失",
+    "字段不一致",
+    "编号不一致",
+    "页眉页脚异常",
+    "页码异常",
+    "章节缺失",
+    "章节序号异常",
+    "内容不连续",
+    "格式异常",
+    "错别字",
+    "语句不通",
+    "逻辑矛盾",
+    "其他",
+)
+# 「其他」为杂桶，合并后按子类分段展示
+OTHER_SUBCLASS_ORDER: Tuple[str, ...] = ("内容重复", "内容截断", "格式杂项")
+MAX_SUMMARY_ITEMS = 20
+MAX_SUMMARY_CHARS = 1200
+MAX_ITEM_CHARS = 90
+
+
+def _shorten_text(value: Any, limit: int) -> str:
+    """压平换行并截断，避免单条明细撑爆 summary"""
+    text = str(value or "").replace("\r", " ").replace("\n", "；").strip()
+    while "；；" in text:
+        text = text.replace("；；", "；")
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + "…"
+
+
+def _item_page_numbers(item: Dict[str, Any]) -> List[int]:
+    """取条目中出现的全部页码数字"""
+    raw = f"{item.get('pages', '') or ''} {item.get('page', '') or ''}"
+    return [int(num) for num in re.findall(r"\d+", raw)]
+
+
+def _page_span(items: List[Dict[str, Any]]) -> str:
+    """合并后的页码区间：单页返回 "12"，多页返回 "3-116"，无页码返回空"""
+    numbers: List[int] = []
+    for item in items:
+        numbers.extend(_item_page_numbers(item))
+    if not numbers:
+        return ""
+    low, high = min(numbers), max(numbers)
+    return str(low) if low == high else f"{low}-{high}"
+
+
+def _other_subclass(item: Dict[str, Any]) -> str:
+    """「其他」类条目的子类判定：内容重复 / 内容截断 / 格式杂项"""
+    text = f"{item.get('field', '') or ''}{item.get('summary', '') or ''}"
+    if "重复" in text:
+        return "内容重复"
+    if any(keyword in text for keyword in ("截断", "不完整", "未完整", "仅显示")):
+        return "内容截断"
+    return "格式杂项"
+
+
+def _render_item_line(index: int, item: Dict[str, Any]) -> str:
+    """单条明细行：N) 第X页 摘要（摘要已以页码开头时不再重复加前缀）"""
+    page = str(item.get("page") or item.get("pages") or "").strip()
+    body = _shorten_text(item.get("summary") or item.get("field") or "", MAX_ITEM_CHARS)
+    prefix = ""
+    if page and not re.match(r"^(第)?\s*\d", body):
+        prefix = f"第{page}页 "
+    return f"{index}) {prefix}{body}"
+
+
+def _render_group_summary(group: List[Dict[str, Any]]) -> str:
+    """普通类型合并摘要：共 N 处：1) …；2) …"""
+    listed = group[:MAX_SUMMARY_ITEMS]
+    body = "；".join(_render_item_line(idx, item) for idx, item in enumerate(listed, start=1))
+    text = f"共 {len(group)} 处：{body}"
+    if len(group) > MAX_SUMMARY_ITEMS:
+        text += f"；…另有 {len(group) - MAX_SUMMARY_ITEMS} 处（详见明细）"
+    if len(text) > MAX_SUMMARY_CHARS:
+        text = text[: max(0, MAX_SUMMARY_CHARS - 8)] + "…（详见明细）"
+    return text
+
+
+def _render_other_summary(group: List[Dict[str, Any]]) -> str:
+    """「其他」类合并摘要：按子类分段，【内容重复】1)… 2)…【内容截断】3)…"""
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for item in group:
+        buckets.setdefault(_other_subclass(item), []).append(item)
+    segments: List[str] = []
+    index = 0
+    for subclass in OTHER_SUBCLASS_ORDER:
+        bucket_items = buckets.get(subclass) or []
+        if not bucket_items:
+            continue
+        lines: List[str] = []
+        for item in bucket_items[:MAX_SUMMARY_ITEMS]:
+            index += 1
+            lines.append(_render_item_line(index, item))
+        segments.append(f"【{subclass}】" + "；".join(lines))
+    text = f"共 {len(group)} 处：" + "".join(segments)
+    if len(text) > MAX_SUMMARY_CHARS:
+        text = text[: max(0, MAX_SUMMARY_CHARS - 8)] + "…（详见明细）"
+    return text
+
+
+def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    """把相同 type 的问题合并成一条（只有一个 aNo），summary 列出合并前所有条目
+
+    返回 (合并后的条目列表, 合并前条目总数)。
+    - 单条不包装，原样返回（仅补 count）
+    - 合并条目保留 details 字段，含合并前完整条目（可展开/导出明细）
+    - 幂等：若传入条目已带 count（已被合并过），直接返回不再二次合并
+    """
+    valid: List[Dict[str, Any]] = [item for item in items if isinstance(item, dict)]
+    total = len(valid)
+    if total <= 1:
+        single_items: List[Dict[str, Any]] = []
+        places = 0
+        for item in valid:
+            single = dict(item)
+            raw_count = single.get("count")
+            count = int(raw_count) if isinstance(raw_count, int) and raw_count > 0 else 1
+            single["count"] = count
+            places += count
+            single_items.append(single)
+        return single_items, places
+    if all(isinstance(item.get("count"), int) and int(item.get("count") or 0) > 0 for item in valid):
+        return valid, sum(int(item.get("count") or 0) for item in valid)
+
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for item in valid:
+        type_name = str(item.get("type") or "").strip() or "其他"
+        groups.setdefault(type_name, []).append(item)
+
+    ordered_types: List[str] = [name for name in TYPE_ORDER if name in groups]
+    ordered_types.extend(name for name in groups if name not in TYPE_ORDER)
+
+    merged: List[Dict[str, Any]] = []
+    for type_name in ordered_types:
+        group = groups[type_name]
+        if len(group) == 1:
+            single = dict(group[0])
+            single["type"] = type_name
+            single["count"] = 1
+            merged.append(single)
+            continue
+        summary = (
+            _render_other_summary(group)
+            if type_name == "其他"
+            else _render_group_summary(group)
+        )
+        span = _page_span(group)
+        merged.append(
+            {
+                "field": type_name,
+                "match": "不通过",
+                "type": type_name,
+                "count": len(group),
+                "summary": summary,
+                "page": span,
+                "pages": span,
+                "details": [dict(item) for item in group],
+            }
+        )
+    return merged, total
+
+
 def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:
     """将报告格式审核结果(rptContexAudit)与上下文一致性审核结果(rptContextAudit)合并，
     输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContexAudit 变量使用。
@@ -277,6 +444,10 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     # 重新编号 aNo
     for idx, item in enumerate(merged_items, start=1):
         item["aNo"] = idx
+    # 3.1 相同 type 的问题合并成一条（只保留一个 aNo），summary 汇总合并前全部条目明细
+    merged_items, total_count = _merge_by_type(merged_items)
+    for idx, item in enumerate(merged_items, start=1):
+        item["aNo"] = idx
 
     format_status = str(rpt_contex_payload.get("status", "") or "").strip()
     context_status = str(context_payload.get("status", "") or "").strip()
@@ -284,7 +455,7 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     if not merged_status:
         merged_status = "通过" if not merged_items else "待确认"
 
-    result: Dict[str, Any] = {"status": merged_status}
+    result: Dict[str, Any] = {"status": merged_status, "total_count": total_count}
     if merged_items:
         result["non_compliant_items"] = merged_items
 
@@ -887,14 +1058,35 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else "待确认：委托单一致性与原始记录一致性审核未获取到有效审核结果"
     )
 
+    # 文档内容格式审核结果（同 type 已合并）：先算出来，结论里的「类/处」口径需要用到
+    contex_final_json = _merge_contex_audit(rpt_contex_payload, state.rptContextAudit)
+    contex_final = _as_dict(contex_final_json)
+    contex_classes = len(_contex_items(contex_final))
+    contex_places = int(contex_final.get("total_count") or 0)
+    if contex_places <= 0:
+        contex_places = contex_classes
+    # 合并前的基础信息类条目数（格式审核 + 上下文一致性审核），用于把「其他维度问题」折算成处数
+    contex_before = len(_contex_items(rpt_contex_payload)) + len(
+        _contex_items(_parse_contex_audit(state.rptContextAudit))
+    )
+    other_issues = max(0, len(total_issues) - contex_before)
+    issue_classes = contex_classes + other_issues
+    issue_places = contex_places + other_issues
+
     if pending_items and failed_cats:
-        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题，另有 {len(pending_items)} 项待确认）"
+        rpt_result = (
+            f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
+            f"另有 {len(pending_items)} 项待确认）"
+        )
     elif failed_cats:
-        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
+        rpt_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
     elif pending_cats:
-        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题，{len(pending_items)} 项待确认）"
+        rpt_result = (
+            f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
+            f"{len(pending_items)} 项待确认）"
+        )
     else:
-        rpt_result = f"{conclusion}（共 {len(total_issues)} 项问题）"
+        rpt_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
 
     if number_conflict_notice:
         rpt_result = f"{rpt_result}；{number_conflict_notice}"
@@ -927,7 +1119,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=str(state.rptDateAudit or ""),
         DateAudit=_extract_issues(date_r),
-        rptContexAudit=_merge_contex_audit(rpt_contex_payload, state.rptContextAudit),
+        rptContexAudit=contex_final_json,
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
