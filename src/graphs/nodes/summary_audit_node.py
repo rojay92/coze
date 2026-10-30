@@ -412,13 +412,18 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
             else _render_group_summary(group)
         )
         span = _page_span(group)
-        places += len(group)
+        # 组内条目可能已被上游按「字段」聚合过，处数按 count 累加而不是按条目数
+        group_places = 0
+        for item in group:
+            raw_count = item.get("count")
+            group_places += int(raw_count) if isinstance(raw_count, int) and raw_count > 0 else 1
+        places += group_places
         merged.append(
             {
                 "field": type_name,
                 "match": "不通过",
                 "type": type_name,
-                "count": len(group),
+                "count": group_places,
                 "summary": summary,
                 "page": span,
                 "pages": span,

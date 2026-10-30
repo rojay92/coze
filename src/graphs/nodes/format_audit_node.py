@@ -757,8 +757,24 @@ def _build_chunked_payload(
         if key in seen:
             return
         seen.add(key)
-        pages = str(raw.get("pages", "") or raw.get("page", "") or "").strip()
-        items.append(normalize_page({"field": field, "match": "不通过", "summary": summary, "type": type_name, "page": pages}))
+        exact_page = str(raw.get("page", "") or "").strip()
+        span_pages = str(raw.get("pages", "") or "").strip()
+        # 精确页码优先，分片页范围保留在 pages，便于上下游区分「具体位置」与「扫描范围」
+        item: Dict[str, Any] = {
+            "field": field,
+            "match": "不通过",
+            "summary": summary,
+            "type": type_name,
+            "page": exact_page or span_pages,
+            "pages": span_pages or exact_page,
+        }
+        count = raw.get("count")
+        if isinstance(count, int) and count > 1:
+            item["count"] = count
+        details = raw.get("details")
+        if isinstance(details, list) and details:
+            item["details"] = details
+        items.append(normalize_page(item))
 
     # 确定性规则结论优先（页码连续性等只有通读全文才能判定的问题）
     for raw in rule_items:

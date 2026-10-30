@@ -250,6 +250,12 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - 入参缺失场景（`lyName`/`hasCover` 为空）应短路返回 `inputError`，不进入审核流程；
 - `orginfiles=[]` 时原始记录相关审核应整体跳过，不产生误判。
 
+### 页码精确化 + 同字段问题聚合（本轮变更）
+- **A. 页码精确优先**：`format_audit._build_chunked_payload.push()` 改为 `page = 精确页(raw.page) or 分片范围(raw.pages)`、`pages = 分片范围 or 精确页`，输出同时保留 `page`（模型定位的具体页）与 `pages`（所在分片覆盖页）；`count`、`details` 也一并在 push 时透传（此前会被重建丢弃）。
+- **C. 同字段同类型聚合**：`issue_reduce._merge_by_field()` 在「系统性问题合并 / 内容重复合并」之后、错别字聚合之前执行，按 `scope + type + field` 聚合多处出现的定位型问题：`count` 记处数、`page/pages` 给页范围、`summary="共 N 处：1) …（第X页）；2) …"`、`details` 保留逐处 `{page, pages, chunk_id, summary}`；字段名为空或「未命名审核项」、带 `count` 的已聚合条目、含「重复」的条目不参与聚合（避免误并）。
+- **汇总口径**：`summary_audit._merge_by_type()` 多条目分组时 `count`/`places` 改为按上游 `count` 累加，避免「字段聚合后再按类型聚合」导致处数被重复压缩。
+- **定位口径**：输出条目现在可回溯「具体第几页（page）」+「所在分片页范围（pages）」+「逐处明细（details.chunk_id/page）」，不再只有分片范围。
+
 ### 错别字按「类」聚合 + 页码归一（本轮变更）
 - **新增工具** `nodes/_issue_merge_helper.py`：`normalize_page()`（把 field/summary 里的「第 N 页」回填到 `page`/`pages`）、`typo_pair()`（从“X”应为“Y”解析错字/正字）、`merge_language_items()`（按 `type + scope` 聚合语言类问题）。
 - **聚合口径**：`LANG_MERGE_TYPES = ("错别字",)`；多条时输出一条 `field=错别字`、`count/occurrences=处数`、`page=页范围`、`summary="全文发现 N 处错别字：框加结构→框架结构（第8页）、…"`，`details` 保留逐处 `{page, wrong, right, summary}`；单条时仅补 `count`/`details`；`scope` 参与分组，避免格式/上下文两侧混并。

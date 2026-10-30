@@ -16,7 +16,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page
+from graphs.nodes._issue_merge_helper import LANG_MERGE_TYPES, merge_language_items, normalize_page
 from graphs.state import IssueReduceInput, IssueReduceOutput
 
 logger = logging.getLogger(__name__)
@@ -181,6 +181,102 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [merged_item] + others
 
 
+# 合并后摘要里最多列出的处数
+MAX_FIELD_DETAILS_IN_SUMMARY = 5
+
+
+def _page_bounds_of_item(item: Dict[str, Any]) -> Tuple[int, int]:
+    """按「精确页码」解析页范围，解析不到再退回 page/pages/summary 兜底"""
+    text = str(item.get("page", "") or "")
+    match = _PAGE_RANGE_RE.search(text)
+    if match:
+        start, end = int(match.group(1)), int(match.group(2))
+        return (min(start, end), max(start, end))
+    match = _PAGE_SINGLE_RE.search(text)
+    if match:
+        page_no = int(match.group(1))
+        return (page_no, page_no)
+    return _page_bounds(item)
+
+
+def _merge_by_field(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把「同一字段 + 同一类型」的定位型问题合并为一条
+
+    分片扫描会按「这一片里看到的那一处」上报，同一字段在多个分片/多处出现时会散成多条。
+    这里按 `scope + type + field` 聚合，`count` 记处数、`page/pages` 给出页范围、
+    `details` 保留逐处（页码 + 描述 + 分片号），便于人工复核定位。
+    页码/页眉页脚（系统性问题）、错别字（语言类）、内容重复已有各自合并策略，跳过。
+    """
+    grouped: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+    others: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        if type_name in MERGE_TYPES or type_name in LANG_MERGE_TYPES:
+            others.append(item)
+            continue
+        # 已经合并过的条目（带 count/details）或内容重复条目不再二次聚合
+        existing_count = item.get("count")
+        if isinstance(existing_count, int) and existing_count > 1:
+            others.append(item)
+            continue
+        if "重复" in str(item.get("summary", "") or ""):
+            others.append(item)
+            continue
+        scope = str(item.get("scope", "") or "format").strip() or "format"
+        field_text = str(item.get("field", "") or "").strip()
+        # 没有字段名的条目内容彼此无关，不能按名字兜底合并
+        if not field_text or field_text == "未命名审核项":
+            others.append(item)
+            continue
+        key = (scope, type_name, _norm_text(field_text))
+        grouped.setdefault(key, []).append(item)
+
+    merged: List[Dict[str, Any]] = []
+    for (scope, type_name, _field_key), group in grouped.items():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        ordered = sorted(group, key=lambda item: (_page_bounds_of_item(item)[0], _page_bounds_of_item(item)[1]))
+        details: List[Dict[str, Any]] = []
+        pieces: List[str] = []
+        for item in ordered:
+            page_text = str(item.get("page", "") or item.get("pages", "") or "").strip()
+            summary_text = str(item.get("summary", "") or "").strip()
+            details.append(
+                {
+                    "page": page_text,
+                    "pages": str(item.get("pages", "") or "").strip(),
+                    "chunk_id": int(item.get("chunk_id", 0) or 0),
+                    "summary": summary_text,
+                }
+            )
+            if len(pieces) < MAX_FIELD_DETAILS_IN_SUMMARY:
+                piece = summary_text if not page_text else f"{summary_text}（第{page_text}页）"
+                pieces.append(f"{len(pieces) + 1}) {piece}")
+        summary = f"共 {len(details)} 处：" + "；".join(pieces)
+        if len(details) > MAX_FIELD_DETAILS_IN_SUMMARY:
+            summary += f" 等 {len(details)} 处"
+        starts = sorted({start for start, _ in (_page_bounds_of_item(item) for item in ordered) if start < 10 ** 6})
+        ends = sorted({end for _, end in (_page_bounds_of_item(item) for item in ordered) if end < 10 ** 6})
+        span = f"{starts[0]}-{ends[-1]}" if starts and ends else str(ordered[0].get("page", "") or "")
+        merged.append(
+            {
+                "field": str(ordered[0].get("field", "") or "").strip() or "未命名审核项",
+                "summary": summary,
+                "type": type_name,
+                "scope": scope,
+                "match": "不通过",
+                "page": span,
+                "pages": span,
+                "count": len(details),
+                "details": details,
+            }
+        )
+    return merged + others
+
+
 def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: Runtime[Context]) -> IssueReduceOutput:
     """
     title: 问题融合裁决
@@ -213,6 +309,8 @@ def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: 
     deduped = _dedupe(items)
     merged = _merge_systematic(deduped)
     merged = _merge_duplication(merged)
+    # 同一字段同一类型的定位型问题合并（count 记处数、details 保留逐处页码与分片号）
+    merged = _merge_by_field(merged)
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     merged = merge_language_items(merged)
     merged = [normalize_page(item) for item in merged]

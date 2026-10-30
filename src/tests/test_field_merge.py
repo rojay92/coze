@@ -1,0 +1,118 @@
+"""同字段定位型问题合并 + 页码语义（page 精确页 / pages 分片范围）单元测试"""
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from graphs.nodes.format_audit_node import _build_chunked_payload
+from graphs.nodes.issue_reduce_node import _merge_by_field, issue_reduce_node
+from graphs.state import IssueReduceInput
+
+
+def _item(field: str, page: str, pages: str, summary: str, type_name: str = "字段缺失",
+          chunk_id: int = 1, scope: str = "format") -> Dict[str, Any]:
+    return {
+        "chunk_id": chunk_id,
+        "field": field,
+        "page": page,
+        "pages": pages,
+        "summary": summary,
+        "type": type_name,
+        "scope": scope,
+        "match": "不通过",
+    }
+
+
+def _entrust_items() -> List[Dict[str, Any]]:
+    return [
+        _item("委托单位", "2", "1-6", "家具城C座对应委托单位处内容残缺", chunk_id=1),
+        _item("委托单位", "5", "1-6", "家具城C座第二页委托单位名称被截断", chunk_id=2),
+        _item("委托单位", "9", "7-12", "委托单位栏位空白未填写", chunk_id=3),
+    ]
+
+
+def test_merge_by_field_aggregates_same_field():
+    """同一字段同一类型的多条问题合并为一条，count 记处数、details 保留逐处"""
+    merged = _merge_by_field(_entrust_items())
+    assert len(merged) == 1
+    item = merged[0]
+    assert item["field"] == "委托单位"
+    assert item["type"] == "字段缺失"
+    assert item["count"] == 3
+    assert len(item["details"]) == 3
+    assert item["page"] == "2-9"
+    assert item["pages"] == "2-9"
+    assert "共 3 处" in item["summary"]
+    assert [d["chunk_id"] for d in item["details"]] == [1, 2, 3]
+    json.dumps(item, ensure_ascii=False)
+
+
+def test_merge_by_field_keeps_different_types_apart():
+    """字段相同但类型不同不合并"""
+    items = [
+        _item("委托单位", "2", "1-6", "委托单位内容残缺"),
+        _item("委托单位", "2", "1-6", "委托单位名称与委托单不一致", type_name="字段不一致"),
+    ]
+    assert len(_merge_by_field(items)) == 2
+
+
+def test_merge_by_field_skips_systematic_and_language():
+    """页码/页眉页脚、错别字、已合并条目、内容重复不参与字段聚合"""
+    items = [
+        _item("页码", "1", "1-6", "未标注页码", type_name="页码异常"),
+        _item("错别字", "3", "1-6", "“异意”应为“异议”", type_name="错别字"),
+        _item("检测过程记录重复", "4", "1-6", "内容重复：同一段数据重复出现", type_name="其他"),
+    ]
+    counted = _item("委托单位", "2", "1-6", "共 2 处：委托单位内容残缺")
+    counted["count"] = 2
+    counted["details"] = [{"page": "2"}]
+    items.append(counted)
+    items.append(_item("仓库地址", "3", "1-6", "地址信息缺失"))
+
+    merged = _merge_by_field(items)
+    assert len(merged) == 5
+
+
+def test_build_chunked_payload_keeps_exact_page_and_span():
+    """page 用模型给的精确页，pages 保留分片扫描范围"""
+    chunk_items = [_item("委托单位", "3", "1-6", "家具城C座委托单位处内容残缺")]
+    payload = _build_chunked_payload(chunk_items, [], {"scanned_chunks": 1})
+    item = payload["non_compliant_items"][0]
+    assert item["page"] == "3"
+    assert item["pages"] == "1-6"
+
+
+def test_build_chunked_payload_preserves_count_and_details():
+    """已合并条目（count/details）经过输出组装时不被丢弃"""
+    merged_item = {
+        "field": "委托单位",
+        "summary": "共 3 处：1) 内容残缺（第2页）；2) 名称截断（第5页）",
+        "type": "字段缺失",
+        "page": "2-9",
+        "pages": "2-9",
+        "count": 3,
+        "details": [{"page": "2"}, {"page": "5"}, {"page": "9"}],
+    }
+    payload = _build_chunked_payload([merged_item], [], {"scanned_chunks": 1})
+    item = payload["non_compliant_items"][0]
+    assert item["count"] == 3
+    assert len(item["details"]) == 3
+    assert item["page"] == "2-9"
+
+
+def test_issue_reduce_node_merges_field_and_language():
+    """整链路：同字段问题合并 1 条，错别字合并 1 条"""
+    chunk_issues = _entrust_items() + [
+        _item("第3页", "3", "1-6", "“异意”应为“异议”", type_name="错别字"),
+        _item("第8页", "8", "7-12", "“眼境”应为“眼镜”", type_name="错别字"),
+    ]
+    output = issue_reduce_node(IssueReduceInput(chunkIssues=chunk_issues, scanCoverage={}), None, None)
+    items = output.chunkIssues
+    assert len(items) == 2
+    field_item = [item for item in items if item["type"] == "字段缺失"]
+    typo_item = [item for item in items if item["type"] == "错别字"]
+    assert len(field_item) == 1 and field_item[0]["count"] == 3
+    assert len(typo_item) == 1 and typo_item[0]["count"] == 2
+    assert output.scanCoverage["scan_issue_count"] == 2
