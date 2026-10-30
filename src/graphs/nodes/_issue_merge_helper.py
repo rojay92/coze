@@ -73,7 +73,40 @@ def typo_pair(summary: str) -> Tuple[str, str]:
         right_tokens = _quoted_tokens(right)
         if wrong_tokens and right_tokens:
             return wrong_tokens[-1], right_tokens[0]
+        # 无引号写法：错字→正字（模型与规则常用），按箭头两侧取纯文本
+        if marker in ("→", "->"):
+            raw_left = _clean_pair_side(left)
+            raw_right = _clean_pair_side(right)
+            if raw_left and raw_right:
+                return raw_left, raw_right
     return "", ""
+
+
+def _clean_pair_side(text: str) -> str:
+    """取箭头一侧的纯文本：去掉「全文发现N处…：」类前缀、页码尾注与标点"""
+    cleaned = re.sub(r"（第\s*[0-9\-–~、]+\s*页）\s*$", "", text.strip())
+    cleaned = re.split(r"[：:、，,；;]", cleaned)[-1].strip()
+    return cleaned.strip(" 「」『』“”‘’\"'。．.（）()")[:20]
+
+
+def _detail_key(detail: Dict[str, Any]) -> str:
+    """明细去重键：优先「错字|正字」，解析不到时退回原始描述"""
+    wrong = str(detail.get("wrong", "") or "").strip()
+    right = str(detail.get("right", "") or "").strip()
+    if wrong or right:
+        return f"{wrong}|{right}"
+    return str(detail.get("summary", "") or "").strip()
+
+
+def _merge_page_text(left: str, right: str) -> str:
+    """合并两处同类问题的页码文本（去重、保序），如 1 + 2 → 1、2"""
+    parts: List[str] = []
+    for raw in (left, right):
+        for part in re.split(r"[、,，]", str(raw or "")):
+            token = part.strip()
+            if token and token not in parts:
+                parts.append(token)
+    return "、".join(parts)
 
 
 def _detail_of(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -97,6 +130,95 @@ def _page_span(page_numbers: List[int], fallback: List[str]) -> str:
     return f"{page_numbers[0]}-{page_numbers[-1]}"
 
 
+# 已聚合摘要形如「全文发现 3 处错别字：A→B（第1页）、…」
+_AGGREGATED_LANG_RE = re.compile(r"^(?:全文(?:共)?发现|共)\s*\d+\s*处")
+_DETAIL_PAGE_TAIL_RE = re.compile(r"（第\s*([0-9\-–~]+)\s*页）\s*$")
+
+
+def _split_aggregated_summary(summary: str) -> List[Dict[str, str]]:
+    """把「全文发现 N 处错别字：A→B（第x页）、…」拆回逐处明细（无 details 时兜底）"""
+    if "：" not in summary:
+        return []
+    body = summary.split("：", 1)[1]
+    pieces: List[Dict[str, str]] = []
+    for segment in re.split(r"[、；;]", body):
+        text = segment.strip().strip("。")
+        if not text or text.startswith("等 "):
+            continue
+        page = ""
+        page_match = _DETAIL_PAGE_TAIL_RE.search(text)
+        if page_match:
+            page = page_match.group(1)
+            text = text[: page_match.start()].strip()
+        wrong, right = typo_pair(text)
+        pieces.append({"wrong": wrong, "right": right, "page": page, "summary": text})
+    return pieces
+
+
+def _explode_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把已聚合的语言类条目拆回逐处明细，保证「合并多次 = 合并一次」
+
+    上游（分片归并、上下文审核）可能已产出聚合条目，若直接把它当一条明细再聚合，
+    就会出现「全文发现 5 处：…、全文发现 3 处：…（第1-4页）」的套娃输出。
+    """
+    exploded: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        if type_name not in LANG_MERGE_TYPES:
+            exploded.append(item)
+            continue
+        scope = str(item.get("scope", "") or "format").strip() or "format"
+        field = str(item.get("field", "") or "").strip() or LANG_FIELD_LABELS.get(type_name, type_name)
+        match = str(item.get("match", "") or "不通过")
+        item_page = str(item.get("page", "") or "").strip()
+
+        pieces: List[Dict[str, str]] = []
+        raw_details = item.get("details")
+        if isinstance(raw_details, list) and raw_details:
+            for detail in raw_details:
+                if not isinstance(detail, dict):
+                    continue
+                detail_page = str(detail.get("page", "") or "").strip() or item_page
+                pieces.append(
+                    {
+                        "wrong": str(detail.get("wrong", "") or "").strip(),
+                        "right": str(detail.get("right", "") or "").strip(),
+                        "page": detail_page,
+                        "summary": str(detail.get("summary", "") or "").strip(),
+                    }
+                )
+        else:
+            summary = str(item.get("summary", "") or "").strip()
+            if not _AGGREGATED_LANG_RE.match(summary):
+                exploded.append(item)
+                continue
+            pieces = _split_aggregated_summary(summary)
+            if not pieces:
+                # 兜底：拆不出明细就原样保留，避免把聚合文本当成一条明细
+                exploded.append(item)
+                continue
+
+        for piece in pieces:
+            wrong = piece.get("wrong", "")
+            right = piece.get("right", "")
+            text = piece.get("summary", "") or (f"「{wrong}」应为「{right}」" if wrong and right else "")
+            if not text:
+                continue
+            exploded.append(
+                {
+                    "field": field,
+                    "match": match,
+                    "summary": text,
+                    "type": type_name,
+                    "scope": scope,
+                    "page": piece.get("page", ""),
+                }
+            )
+    return exploded
+
+
 def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """把语言类问题（错别字）按 type + scope 聚合为一条
 
@@ -106,7 +228,8 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     others: List[Dict[str, Any]] = []
-    for item in items:
+    # 先拍平已聚合条目，保证多次调用幂等（避免聚合摘要被当成一条明细再次聚合）
+    for item in _explode_language_items(items):
         if not isinstance(item, dict):
             continue
         type_name = str(item.get("type", "") or "").strip()
@@ -133,17 +256,25 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         for detail in details:
             wrong_text = str(detail.get("wrong", "") or "").strip()
             right_text = str(detail.get("right", "") or "").strip()
-            key = f"{wrong_text}|{right_text}" if (wrong_text or right_text) else str(detail.get("summary", "")).strip()
+            key = _detail_key(detail)
             if not key:
                 continue
             replaced = False
             for index, kept in enumerate(deduped):
                 kept_wrong = str(kept.get("wrong", "") or "").strip()
                 kept_right = str(kept.get("right", "") or "").strip()
-                if key == f"{kept_wrong}|{kept_right}":
+                if key == _detail_key(kept):
                     replaced = True
+                    # 同一处问题出现在多页时，页码累积展示
+                    kept_page = _merge_page_text(str(kept.get("page", "") or ""), str(detail.get("page", "") or ""))
                     if len(wrong_text) + len(right_text) > len(kept_wrong) + len(kept_right):
+                        detail = dict(detail)
+                        detail["page"] = kept_page
                         deduped[index] = detail
+                    else:
+                        kept = dict(kept)
+                        kept["page"] = kept_page
+                        deduped[index] = kept
                     break
                 # 「混泥土→混凝土」与「混泥土强度→混凝土强度」属于同一处，保留描述更完整者
                 if wrong_text and right_text and kept_wrong and kept_right:

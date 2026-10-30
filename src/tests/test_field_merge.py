@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from graphs.nodes.format_audit_node import _build_chunked_payload
+from graphs.nodes._issue_merge_helper import merge_language_items
 from graphs.nodes.issue_reduce_node import _merge_by_field, issue_reduce_node
 from graphs.state import IssueReduceInput
 
@@ -115,3 +116,27 @@ def test_issue_reduce_node_merges_field_and_language():
     assert len(field_item) == 1 and field_item[0]["count"] == 3
     assert len(typo_item) == 1 and typo_item[0]["count"] == 2
     assert output.scanCoverage["scan_issue_count"] == 2
+
+
+def test_merge_language_items_is_idempotent():
+    """已聚合条目再次聚合时不得套娃：拆回明细后合并，结果与首次一致"""
+    raw = [
+        {"field": "第4页", "type": "错别字", "match": "不通过", "summary": "框加结构→框架结构", "page": "4"},
+        {"field": "第1页", "type": "错别字", "match": "不通过", "summary": "盾钩井→盾构井", "page": "1"},
+        {"field": "第1页", "type": "错别字", "match": "不通过", "summary": "异意→异议", "page": "1"},
+    ]
+    first = merge_language_items(raw)
+    # 上游聚合结果 + 下游再补充的同类明细（含同一处不同页码）
+    second = merge_language_items(
+        first
+        + [
+            {"field": "第2页", "type": "错别字", "match": "不通过", "summary": "盾钩井→盾构井", "page": "2"},
+            {"field": "第4页", "type": "错别字", "match": "不通过", "summary": "眼境店→眼镜店", "page": "4"},
+        ]
+    )
+    summary = second[0]["summary"]
+    assert summary.count("全文发现") == 1
+    assert "（第1、2页）" in summary
+    assert second[0]["count"] == 4
+    # 再合并一次结果不再变化
+    assert merge_language_items(second)[0]["summary"] == summary
