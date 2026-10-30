@@ -8,6 +8,10 @@
 2. `merge_language_items()`：把同一语言类问题（默认「错别字」）按 `type + scope`
    聚合为一条，摘要列出各处（错字→正字 + 页码），`occurrences` 记录处数，
    `details` 保留逐处明细，便于人工复核。
+3. 跨类型重复抑制（错别字优先）：同一处文字已按「错别字」上报时，
+   `CROSS_TYPE_SUPPRESS_TYPES`（当前为「语句不通」）的条目不再重复保留——
+   模型常因文本层抽取顺序错位（如「异议」被抽到句尾）把错字导致的假语病
+   单独报一遍，这里统一收敛，并把被抑制的描述写进错别字明细的 `note` 供回溯。
 """
 import re
 from typing import Any, Dict, List, Tuple
@@ -18,6 +22,12 @@ LANG_MERGE_TYPES: Tuple[str, ...] = ("错别字",)
 LANG_FIELD_LABELS: Dict[str, str] = {"错别字": "错别字"}
 # 摘要中最多列出的处数
 MAX_DETAILS_IN_SUMMARY = 10
+# 跨类型重复抑制：同一处文字已按「错别字」上报时，这些类型不再重复上报
+CROSS_TYPE_SUPPRESS_TYPES: Tuple[str, ...] = ("语句不通",)
+# 语病条目引用原文的长度上限：超过则可能是独立语病，不做抑制（防过抑制）
+MAX_QUOTED_LEN_FOR_SUPPRESS = 80
+# 长引用提取（不截断，用于判断是否整段引用）
+_LONG_QUOTE_RE = re.compile(r"“([^”]{1,400})”|「([^」]{1,400})」|『([^』]{1,400})』")
 
 _PAGE_IN_TEXT_RE = re.compile(r"第\s*(\d{1,4})\s*页")
 _QUOTED_RE = re.compile(
@@ -219,17 +229,146 @@ def _explode_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     return exploded
 
 
+def _typo_hits(items: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """收集错别字命中（错字 / 正字 / 页码），供跨类型重复抑制使用"""
+    hits: List[Dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type", "") or "").strip() not in LANG_MERGE_TYPES:
+            continue
+        item_page = str(item.get("page", "") or "").strip() or str(item.get("pages", "") or "").strip()
+        raw_details = item.get("details")
+        if isinstance(raw_details, list) and raw_details:
+            for detail in raw_details:
+                if not isinstance(detail, dict):
+                    continue
+                wrong = str(detail.get("wrong", "") or "").strip()
+                right = str(detail.get("right", "") or "").strip()
+                if not (wrong or right):
+                    wrong, right = typo_pair(str(detail.get("summary", "") or ""))
+                if wrong or right:
+                    page = str(detail.get("page", "") or "").strip() or item_page
+                    hits.append({"wrong": wrong, "right": right, "page": page})
+            continue
+        wrong, right = typo_pair(str(item.get("summary", "") or ""))
+        if wrong or right:
+            hits.append({"wrong": wrong, "right": right, "page": item_page})
+    return hits
+
+
+def _same_span(left: str, right: str) -> bool:
+    """页码是否可能指向同一处：任一方缺失即视为未知，不阻断抑制"""
+    first = str(left or "").strip()
+    second = str(right or "").strip()
+    if not first or not second:
+        return True
+    return first == second
+
+
+def _max_quote_len(summary: str) -> int:
+    """取描述中最长引用片段的长度（用于判断是否为整段引用，防过抑制）"""
+    longest = 0
+    for match in _LONG_QUOTE_RE.finditer(summary):
+        token = (match.group(1) or match.group(2) or match.group(3) or "").strip()
+        if len(token) > longest:
+            longest = len(token)
+    return longest
+
+
+def _typo_only_issue(summary: str, hits: List[Dict[str, str]], page: str) -> Dict[str, str]:
+    """判断语病条目是否只是「错别字导致的假语病」
+
+    三个条件同时满足才抑制（避免吞掉真实语病）：
+    1. 条目描述里出现了已上报的错字，说明描述的是同一处文字；
+    2. 引用原文不超过 `MAX_QUOTED_LEN_FOR_SUPPRESS` 字，长引用可能含独立语病；
+    3. 页码一致，或双方任一侧页码缺失（无法判定位置时按同处理）。
+    命中返回该错字，否则返回空 dict。
+    """
+    if not hits:
+        return {}
+    if _max_quote_len(summary) > MAX_QUOTED_LEN_FOR_SUPPRESS:
+        return {}
+    for hit in hits:
+        wrong = str(hit.get("wrong", "") or "").strip()
+        if not wrong or len(wrong) > 4:
+            # 错字长度超过 4 字时多为整段引用，放宽容易误杀，直接跳过
+            continue
+        if wrong not in summary:
+            continue
+        if not _same_span(page, str(hit.get("page", "") or "")):
+            continue
+        return hit
+    return {}
+
+
+def _suppress_typo_duplicates(
+    items: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+    """剔除「已按错别字上报」位置上的语病类条目，返回 (保留条目, 被抑制记录)"""
+    hits = _typo_hits(items)
+    if not hits:
+        return items, []
+    kept: List[Dict[str, Any]] = []
+    suppressed: List[Dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        if type_name in CROSS_TYPE_SUPPRESS_TYPES:
+            summary = str(item.get("summary", "") or "").strip()
+            page = str(item.get("page", "") or "").strip()
+            hit = _typo_only_issue(summary, hits, page)
+            if hit:
+                suppressed.append(
+                    {
+                        "wrong": str(hit.get("wrong", "") or ""),
+                        "right": str(hit.get("right", "") or ""),
+                        "page": page,
+                        "summary": summary,
+                    }
+                )
+                continue
+        kept.append(item)
+    return kept, suppressed
+
+
+def _annotate_suppressed(merged: List[Dict[str, Any]], suppressed: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """把被抑制的语病条目挂到对应错别字明细的 note 上，保留可回溯线索"""
+    if not suppressed:
+        return merged
+    notes: Dict[str, str] = {}
+    for record in suppressed:
+        wrong = str(record.get("wrong", "") or "")
+        if wrong:
+            notes.setdefault(wrong, str(record.get("summary", "") or ""))
+    for item in merged:
+        details = item.get("details")
+        if not isinstance(details, list):
+            continue
+        for detail in details:
+            if not isinstance(detail, dict):
+                continue
+            wrong = str(detail.get("wrong", "") or "").strip()
+            if wrong in notes and not detail.get("note"):
+                detail["note"] = f"同一处文字已按错别字处理，语病条目已合并：{notes[wrong]}"
+    return merged
+
+
 def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """把语言类问题（错别字）按 type + scope 聚合为一条
 
     - 单条时保留原条目，仅补充 occurrences / details / page；
     - 多条时摘要形如「全文发现 4 处错别字：框加结构→框架结构（第8页）、…」；
-    - scope 参与分组，避免把「文档格式」与「上下文一致性」两侧问题混成一条。
+    - scope 参与分组，避免把「文档格式」与「上下文一致性」两侧问题混成一条；
+    - 同一处文字已按错别字上报时，`CROSS_TYPE_SUPPRESS_TYPES` 内的语病类条目不重复保留，
+      转为错别字明细的 note（错别字优先，避免一处文本报两遍）。
     """
     grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     others: List[Dict[str, Any]] = []
     # 先拍平已聚合条目，保证多次调用幂等（避免聚合摘要被当成一条明细再次聚合）
-    for item in _explode_language_items(items):
+    exploded, suppressed = _suppress_typo_duplicates(_explode_language_items(items))
+    for item in exploded:
         if not isinstance(item, dict):
             continue
         type_name = str(item.get("type", "") or "").strip()
@@ -318,7 +457,7 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "details": details,
             }
         )
-    return merged + others
+    return _annotate_suppressed(merged + others, suppressed)
 
 
 # 审核结果对外字段：页码、处数、明细等辅助信息统一写进 summary，不再单列字段
