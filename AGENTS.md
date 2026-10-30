@@ -143,6 +143,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - report_webview 使用对象存储技能（S3SyncStorage），将渲染的 HTML 网页上传并返回**预签名 URL（有效期 7 天，S3 上限）**，并按 `reportId` 回填 `report_records.report_url` 与 `report_key`（key 用于 URL 过期后重新签发，失败仅告警）
 - agent 节点公共工具位于 `nodes/_llm_helper.py`（call_review_llm / parse_json_response）和 `nodes/_knowledge_helper.py`（resolve_document_text：统一按"已解析文本 > 知识库"获取文档内容；fetch_full_text_from_knowledge 为内部子步骤）
 - 代码化审核公共工具位于 `nodes/_audit_utils.py`
+- 问题合并公共工具位于 `nodes/_issue_merge_helper.py`（normalize_page 页码归一 / typo_pair 错字解析 / merge_language_items 语言类按类聚合）
 - **统一字段适配层位于 `nodes/_canonical.py`**（配合 `assets/canonical_fields.json` 字段注册表）：把报告/原始记录/委托单三套异构字段映射为同一套 canonical 字段（19 个维度），提供归一化值（比对用）与原文值（展示用）、缺侧/不可比识别、三态判定（一致/疑似不一致/不一致）。核心 API：`to_canonical(side, data)`、`compare_canonical_field(dimension, canon_by_side, key)`、`compare_date_logic(canon_by_side)`。**注意**：注册表放 `assets/` 而非 `config/`，因为平台会把 `config/*.json` 当作大模型配置校验（缺 config/sp/up 会构建失败）；`_config_path()` 按 `assets/ → config/mappings/ → config/` 顺序探测。
 
 ### 统一字段适配层（canonical，本轮变更）
@@ -248,6 +249,13 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - 使用 `test_run` 传入真实报告/原始记录 URL（`assets/mock/` 下文件需先上传对象存储取 URL），确认 `rptResult`、`rptDataAudit`、`DataAudit`、`InvalidQual`、`reportUrl` 均有值；
 - 入参缺失场景（`lyName`/`hasCover` 为空）应短路返回 `inputError`，不进入审核流程；
 - `orginfiles=[]` 时原始记录相关审核应整体跳过，不产生误判。
+
+### 错别字按「类」聚合 + 页码归一（本轮变更）
+- **新增工具** `nodes/_issue_merge_helper.py`：`normalize_page()`（把 field/summary 里的「第 N 页」回填到 `page`/`pages`）、`typo_pair()`（从“X”应为“Y”解析错字/正字）、`merge_language_items()`（按 `type + scope` 聚合语言类问题）。
+- **聚合口径**：`LANG_MERGE_TYPES = ("错别字",)`；多条时输出一条 `field=错别字`、`count/occurrences=处数`、`page=页范围`、`summary="全文发现 N 处错别字：框加结构→框架结构（第8页）、…"`，`details` 保留逐处 `{page, wrong, right, summary}`；单条时仅补 `count`/`details`；`scope` 参与分组，避免格式/上下文两侧混并。
+- **接入位置**：`issue_reduce`（去重→页码/页眉页脚合并→重复内容合并→**错别字聚合**→按页排序，且入口统一 `normalize_page`）、`format_audit`（分片模式 `_build_chunked_payload` 与整篇模式 `_to_contex_payload` 均聚合）、`context_audit._merge_items`。
+- **汇总层**：`summary_audit._merge_by_type()` 单条分支保留上游已带 `count` 的处数，不再重置为 1；`places` 改为按计数累加，`total_count` 处数口径正确。
+- **排障要点**：错别字不再逐条罗列，问题数按「类」计；若需逐处明细看 `details`。
 
 ### 数据取不到时统一改判「待确认」（本轮变更）
 - **统一口径**：报告封面 / 委托单 / 原始记录 / 仪器设备 / 标准编号等维度，凡是**上游数据取不到**（接口失败、未维护、解析为空）导致无法比对的，一律 `status=待确认` + `reason`，不产出不合规项、不计入问题数；**报告自身内容缺陷仍判不合规**（如报告未标注标准编号、报告未列仪器设备）。

@@ -2,10 +2,11 @@
 
 分片扫描会按片输出问题，同一类系统性问题（页码、页眉页脚）可能被多个分片各报一次。
 本节点在进入审核结论前统一收口：
-1. 归一 match / 页码；
+1. 归一 match / 页码（「第 N 页」从 field/summary 归一到 page/pages）；
 2. 按 field + type + summary 去重；
 3. 页码 / 页眉页脚类问题合并为一条，摘要中保留涉及页范围；
-4. 按起始页排序，保证输出稳定、可供下游直接展示。
+4. 错别字等语言类问题按「类」聚合为一条，`details` 保留逐处明细；
+5. 按起始页排序，保证输出稳定、可供下游直接展示。
 """
 import logging
 import re
@@ -15,6 +16,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
+from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page
 from graphs.state import IssueReduceInput, IssueReduceOutput
 
 logger = logging.getLogger(__name__)
@@ -182,7 +184,7 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: Runtime[Context]) -> IssueReduceOutput:
     """
     title: 问题融合裁决
-    desc: 把各分片扫描出的问题统一收口：归一字段、按问题内容去重、把页码与页眉页脚类系统性问题按类型合并为一条（摘要保留涉及页范围与出现次数）、按起始页排序，输出可被格式审核与上下文一致性审核直接消费的问题清单。
+    desc: 把各分片扫描出的问题统一收口：归一字段与页码、按问题内容去重、把页码与页眉页脚类系统性问题按类型合并为一条（摘要保留涉及页范围与出现次数）、把错别字等语言类问题聚合为一条（details 保留逐处明细）、按起始页排序，输出可被格式审核与上下文一致性审核直接消费的问题清单。
     integrations: 无
     """
     raw_items: List[Dict[str, Any]] = state.chunkIssues if isinstance(state.chunkIssues, list) else []
@@ -206,9 +208,14 @@ def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: 
             }
         )
 
+    # 页码归一：「第 N 页」若写在 field / summary 中，回填到 page / pages，修复排序与聚合
+    items = [normalize_page(item) for item in items]
     deduped = _dedupe(items)
     merged = _merge_systematic(deduped)
     merged = _merge_duplication(merged)
+    # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
+    merged = merge_language_items(merged)
+    merged = [normalize_page(item) for item in merged]
     merged.sort(key=lambda item: (_page_bounds(item)[0], _page_bounds(item)[1]))
 
     coverage: Dict[str, Any] = dict(state.scanCoverage) if isinstance(state.scanCoverage, dict) else {}

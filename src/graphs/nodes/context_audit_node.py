@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._audit_utils import build_result, clip_for_llm
+from graphs.nodes._issue_merge_helper import merge_language_items
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +284,8 @@ def _merge_items(
             continue
         merged.append(item)
 
+    # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
+    merged = merge_language_items(merged)
     for idx, item in enumerate(merged, start=1):
         item["aNo"] = idx
     return merged

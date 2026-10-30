@@ -394,12 +394,16 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
     ordered_types.extend(name for name in groups if name not in TYPE_ORDER)
 
     merged: List[Dict[str, Any]] = []
+    places = 0
     for type_name in ordered_types:
         group = groups[type_name]
         if len(group) == 1:
             single = dict(group[0])
+            existing = single.get("count")
+            # 上游已按「类」聚合过（如错别字带 count），保留其处数，避免被重置为 1
+            single["count"] = int(existing) if isinstance(existing, int) and existing > 0 else 1
             single["type"] = type_name
-            single["count"] = 1
+            places += single["count"]
             merged.append(single)
             continue
         summary = (
@@ -408,6 +412,7 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
             else _render_group_summary(group)
         )
         span = _page_span(group)
+        places += len(group)
         merged.append(
             {
                 "field": type_name,
@@ -420,7 +425,7 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
                 "details": [dict(item) for item in group],
             }
         )
-    return merged, total
+    return merged, places
 
 
 def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:

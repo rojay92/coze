@@ -12,6 +12,7 @@ from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page
 
 logger = logging.getLogger(__name__)
 
@@ -705,6 +706,8 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
     unique_items = [item for item in unique_items if not _is_order_only_item(item)]
     # 页码/页眉页脚类问题合并为一条，避免逐页罗列
     unique_items = _collapse_repeated_items(unique_items)
+    # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
+    unique_items = merge_language_items(unique_items)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -755,7 +758,7 @@ def _build_chunked_payload(
             return
         seen.add(key)
         pages = str(raw.get("pages", "") or raw.get("page", "") or "").strip()
-        items.append({"field": field, "match": "不通过", "summary": summary, "type": type_name, "page": pages})
+        items.append(normalize_page({"field": field, "match": "不通过", "summary": summary, "type": type_name, "page": pages}))
 
     # 确定性规则结论优先（页码连续性等只有通读全文才能判定的问题）
     for raw in rule_items:
@@ -765,6 +768,8 @@ def _build_chunked_payload(
         if isinstance(raw, dict):
             push(raw)
 
+    # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
+    items = merge_language_items(items)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
