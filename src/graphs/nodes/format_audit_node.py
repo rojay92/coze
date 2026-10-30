@@ -243,6 +243,25 @@ _EMPTY_QUOTE_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"[‘\'][’\']"),
 )
 
+# 空槽（空括号/空项）模式：模板占位未填、量值位为空，统一归「格式异常」而非「字段缺失」
+# 只匹配高精度形态（承载位存在而内容为空），避免把正常句子误判成空槽
+_EMPTY_SLOT_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    # （含 ）/（共 ）/（详见 ）这类括号内只剩引导词，或括号内全空
+    re.compile(r"[（(【\[]\s*(?:含|共|包括|详见|如下|附)?\s*[）)】\]]"),
+    # “线路长约 。”量值引导词后直接句末标点
+    re.compile(r"(?:约)\s*[。；;]"),
+    # “共计/合计/全长/总长/总计 。”等总量位为空
+    re.compile(r"(?:共计|合计|总计|全长|总长)\s*[。；;]"),
+    # “包括/含/详见/如下 。”列举位为空
+    re.compile(r"(?:包括|含|详见|如下)\s*[。；;]"),
+    # “委托单位：。”冒号后直接句末标点
+    re.compile(r"[:：]\s*[。；;]"),
+    # “线路长度。”标签 + 判定词后无内容
+    re.compile(
+        r"(?:长度|宽度|高度|面积|数量|金额|里程|桩号|规格|型号|单位|日期|编号|名称|地址|电话)\s*(?:[:：]|为|是)\s*[。；;]"
+    ),
+)
+
 _QTY_CONTRADICTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"共[^。；\n]{0,30}?(\d+)\s*(座|个|处|根|台|套|项)[^。；\n]{0,40}?包括[^。；\n]{0,40}?(\d+)\s*\2"),
     re.compile(r"包括[^。；\n]{0,40}?(\d+)\s*(座|个|处|根|台|套|项)[^。；\n]{0,40}?共[^。；\n]{0,30}?(\d+)\s*\2"),
@@ -352,6 +371,106 @@ def _empty_quote_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
                 )
             )
     return items
+
+
+_EMPTY_SLOT_FIELD = "空括号/空项"
+_EMPTY_SLOT_TYPE = "格式异常"
+
+# 段落名/章节名类 field：这类 field 配上「内容为空」措辞时属于口径漂移，不是字段缺失
+_PARAGRAPH_FIELD_HINTS: Tuple[str, ...] = ("概况", "段落", "章节", "正文", "说明", "目录", "章节标题", "小节")
+# 「内容空缺」类措辞：说明问题在句子/括号内的内容，而不在某个具体字段
+_EMPTY_SLOT_SUMMARY_HINTS: Tuple[str, ...] = (
+    "空括号", "括号内为空", "括号为空", "空项", "内容空缺", "空缺", "疑似内容漏填", "空白项", "未填写内容",
+)
+# 段落名类 field 判定为口径漂移时，summary 需同时出现「空」语义
+_PARAGRAPH_EMPTY_HINTS: Tuple[str, ...] = ("为空", "空缺", "空括号", "空白", "未填", "漏填", "无内容")
+
+
+def _empty_slot_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
+    """检测空括号/空项（模板占位未填、量值位为空）
+
+    按提示词口径，这类问题属「格式异常（空括号/空项）」，不属于「字段缺失」；
+    确定性检出可避免模型把它们误归为字段缺失。
+    """
+    items: List[Dict[str, str]] = []
+    spans: List[Tuple[int, int]] = []
+    for pattern in _EMPTY_SLOT_PATTERNS:
+        for match in pattern.finditer(text):
+            span = (match.start(), match.end())
+            if any(span[0] < end and start < span[1] for start, end in spans):
+                continue
+            spans.append(span)
+            snippet = _snippet(text, match.start(), match.end())
+            items.append(
+                _rule_item(
+                    _EMPTY_SLOT_FIELD,
+                    _EMPTY_SLOT_TYPE,
+                    f"{_page_of(text, match.start(), offset)}“{snippet}”出现空括号/空项，疑似内容漏填",
+                )
+            )
+    return items
+
+
+def _is_empty_slot_evidence(field: str, summary: str) -> bool:
+    """判断「字段缺失」条目是否其实是空括号/空项类问题（口径漂移）"""
+    if any(hint in summary for hint in _EMPTY_SLOT_SUMMARY_HINTS):
+        return True
+    if not any(hint in field for hint in _PARAGRAPH_FIELD_HINTS):
+        return False
+    return any(hint in summary for hint in _PARAGRAPH_EMPTY_HINTS)
+
+
+def _reclassify_missing_field_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把「空括号/空项」误归成「字段缺失」的条目改判为「格式异常」
+
+    提示词 S11 口径：字段缺失只认“有字段标签/表格字段名、值为空”，field 必须是具体字段名；
+    括号内空项、量值位为空属格式异常。模型漏网时由本函数兜底改判。
+    """
+    reclassified: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        field = str(item.get("field", "") or "").strip()
+        summary = str(item.get("summary", "") or "").strip()
+        if type_name != "字段缺失" or not _is_empty_slot_evidence(field, summary):
+            reclassified.append(item)
+            continue
+        reclassified.append({**item, "type": _EMPTY_SLOT_TYPE, "field": _EMPTY_SLOT_FIELD})
+    return reclassified
+
+
+def _merge_empty_slot_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """空括号/空项按全篇合并为 1 条，避免同一段落的多处空槽各占一条"""
+    group: List[Dict[str, Any]] = []
+    merged: List[Dict[str, Any]] = []
+    insert_at: Optional[int] = None
+    for item in items:
+        if str(item.get("field", "") or "").strip() != _EMPTY_SLOT_FIELD:
+            merged.append(item)
+            continue
+        if insert_at is None:
+            insert_at = len(merged)
+        group.append(item)
+    if not group:
+        return items
+    if len(group) == 1:
+        merged.insert(insert_at if insert_at is not None else len(merged), {**group[0], "type": _EMPTY_SLOT_TYPE})
+        return merged
+    pages = _collect_page_refs(group)
+    heads: List[str] = []
+    for entry in group:
+        head = str(entry.get("summary", "") or "").strip()
+        if head and head not in heads:
+            heads.append(head)
+    empty_slot = {
+        "field": _EMPTY_SLOT_FIELD,
+        "match": "不通过",
+        "type": _EMPTY_SLOT_TYPE,
+        "summary": f"共{len(group)}处空括号/空项{_page_ref_hint(pages)}，如{heads[0] if heads else '模板占位未填写'}",
+    }
+    merged.insert(insert_at if insert_at is not None else len(merged), empty_slot)
+    return merged
 
 
 def _qty_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
@@ -641,6 +760,7 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     items: List[Dict[str, str]] = []
     items.extend(_typo_items(text, offset))
     items.extend(_empty_quote_items(text, offset))
+    items.extend(_empty_slot_items(text, offset))
     items.extend(_qty_items(text, offset))
     items.extend(_page_number_items(text))
     items.extend(_page_missing_items(text))
@@ -920,10 +1040,14 @@ def _to_contex_payload(
         unique_items.append(item)
     # 仅描述页脚书写先后的条目不属于不符合项，先剔除再合并，避免合并后仍带顺序类措辞
     unique_items = [item for item in unique_items if not _is_order_only_item(item)]
+    # 空括号/空项被模型误归为「字段缺失」时改判为格式异常（S11 口径）
+    unique_items = _reclassify_missing_field_items(unique_items)
     # 页码/页眉页脚类问题合并为一条，避免逐页罗列
     unique_items = _collapse_repeated_items(unique_items)
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     unique_items = merge_language_items(unique_items)
+    # 空括号/空项全篇合并为一条，避免同一段落多处空槽各占一条
+    unique_items = _merge_empty_slot_items(unique_items)
     # 封面字段缺失/不一致由「封面审核」节点判定：合并后再过滤一次，避免合并摘要重新引入封面条目
     unique_items = drop_cover_items(unique_items, has_cover)
     for index, item in enumerate(unique_items, start=1):
@@ -998,12 +1122,16 @@ def _build_chunked_payload(
     for raw in rule_items:
         if isinstance(raw, dict):
             push(raw)
+    # 空括号/空项被模型误归为「字段缺失」时改判为格式异常（S11 口径）
+    chunk_items = _reclassify_missing_field_items(chunk_items)
     for raw in chunk_items:
         if isinstance(raw, dict):
             push(raw)
 
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     items = merge_language_items(items)
+    # 空括号/空项全篇合并为一条，避免同一段落多处空槽各占一条
+    items = _merge_empty_slot_items(items)
     # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
     items = drop_cover_items(items, has_cover)
     for index, item in enumerate(items, start=1):
