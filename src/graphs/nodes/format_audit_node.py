@@ -448,11 +448,17 @@ def _body_offset(layout: List[Dict[str, Any]]) -> int:
     因此「物理页序 - 印刷页码」的多数取值即为正文起始偏移，目录后第1页为正文第1页。
     """
     diffs: List[int] = []
+    first_body_physical: Optional[int] = None
     for entry in layout:
         physical = int(entry.get("physical", 0) or 0)
         printed = entry.get("printed")
         if physical > 0 and isinstance(printed, int) and printed > 0:
             diffs.append(physical - printed)
+            if printed == 1:
+                first_body_physical = physical if first_body_physical is None else min(first_body_physical, physical)
+    # 优先以「页脚标注第1页」的物理位置确定正文起点：多数页页码错标时众数会失真
+    if first_body_physical is not None and first_body_physical > 1:
+        return first_body_physical - 1
     if not diffs:
         return 0
     counts: Dict[int, int] = {}
@@ -465,6 +471,26 @@ def _body_offset(layout: List[Dict[str, Any]]) -> int:
     return best
 
 
+def _body_page_bounds(layout: List[Dict[str, Any]]) -> Tuple[int, int, int]:
+    """计算正文页界：返回（前置页数量, 正文实际总页数, 正文最后一页的物理页序）
+
+    前置页（封面/声明/目录）不计入正文，用「物理页序 - 印刷页码」的众数推定；
+    后置页（封底/签字表等无页码页）同样不计入：正文末尾取最后一个标注了页码的物理页，
+    避免把尾部无页码页算进正文总页数（否则会出现 251 → 253 这类虚高）。
+    """
+    offset = _body_offset(layout)
+    labeled = [
+        int(entry.get("physical", 0) or 0)
+        for entry in layout
+        if isinstance(entry.get("printed"), int)
+    ]
+    last_body_physical = max(labeled) if labeled else len(layout)
+    if last_body_physical <= offset:
+        last_body_physical = len(layout)
+    body_total = max(last_body_physical - offset, 1)
+    return offset, body_total, last_body_physical
+
+
 def _page_number_items(text: str) -> List[Dict[str, str]]:
     """核对页脚印刷页码与正文页序、标注总页数与正文实际页数
 
@@ -474,12 +500,14 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
     layout = _page_layout(text)
     if not layout:
         return []
-    offset = _body_offset(layout)
-    body_total = max(len(layout) - offset, 1)
+    offset, body_total, last_body_physical = _body_page_bounds(layout)
     wrong: List[Tuple[int, int]] = []
     totals: List[int] = []
     for entry in layout:
         physical = int(entry.get("physical", 0) or 0)
+        if physical > last_body_physical:
+            # 后置页（封底/签字表等）不参与正文页码与总页数校验
+            continue
         expected = physical - offset
         printed = entry.get("printed")
         if isinstance(printed, int) and expected >= 1 and printed != expected:
@@ -519,19 +547,18 @@ def _page_missing_items(text: str) -> List[Dict[str, str]]:
         return []
     layout = _page_layout(text)
     if len(layout) >= 2:
-        offset = _body_offset(layout)
+        offset, body_pages, last_body_physical = _body_page_bounds(layout)
         missing: List[int] = []
         for entry in layout:
             physical = int(entry.get("physical", 0) or 0)
-            if physical <= offset:
-                # 封面/声明/目录等前置页不要求页码标注
+            if physical <= offset or physical > last_body_physical:
+                # 封面/声明/目录等前置页、封底/签字表等后置页不要求页码标注
                 continue
             if entry.get("printed") is not None or entry.get("total") is not None:
                 continue
             missing.append(physical - offset)
         if not missing:
             return []
-        body_pages = max(len(layout) - offset, 1)
         if len(missing) >= body_pages:
             return [
                 _rule_item(

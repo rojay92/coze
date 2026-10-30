@@ -180,3 +180,14 @@ def test_build_slices_skips_cover_page_when_has_cover() -> None:
     assert stats["page_count"] == 3
     assert all("封面" not in chunk["text"] for chunk in chunks)
     assert any("正文一" in chunk["text"] for chunk in chunks)
+
+
+def test_trailing_pages_without_page_label_not_counted_as_body() -> None:
+    """封底/签字表等后置页不计入正文：正文 3 页不得算成 5 页"""
+    pages = [("封面", ""), ("目录", "")]
+    pages += [(f"正文{i}", f"第{i}页 共3页") for i in range(1, 4)]
+    pages += [("声明页（无页码）", ""), ("封底（无页码）", "")]
+    text = _paged_doc(pages)
+    assert _page_number_items(text) == []
+    # 后置页缺页码也不得报「页码标注缺失」
+    assert _page_missing_items(text) == []
