@@ -25,8 +25,8 @@ def test_wrong_page_numbers_collapse_into_single_item():
     item = items[0]
     assert item["field"] == "页码"
     assert item["type"] == "页码异常"
-    assert "共 59 页" in item["summary"]
-    assert "第2页" in item["summary"]
+    assert "共59处" in item["summary"]
+    assert "正文第2-60页" in item["summary"]
 
 
 def test_wrong_total_pages_collapse_into_single_item():
@@ -51,7 +51,7 @@ def test_merge_layer_collapses_model_per_page_items():
     assert len(items) == 1
     assert items[0]["field"] == "页码"
     assert items[0]["aNo"] == 1
-    assert "同类问题共 10 处" in items[0]["summary"]
+    assert "共10处" in items[0]["summary"]
 
 
 def test_merge_layer_keeps_distinct_types():

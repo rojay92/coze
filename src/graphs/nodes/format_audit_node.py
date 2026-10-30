@@ -2,7 +2,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -107,12 +107,20 @@ def _is_footer_label_item(field: str, summary: str) -> bool:
     """判断是否为「页脚页码标注」类问题
 
     该类问题由确定性规则（_page_number_items/_page_missing_items）统一判定，
-    模型侧条目一律丢弃，避免同一问题出现两套口径或逐页罗列。
+    模型侧同类条目一律丢弃，避免同一问题出现两套口径或逐页罗列。
+    注意：页眉页脚**内容**问题（缺失/错位/冲突）不属于此列，必须保留模型结论。
     """
     text = f"{field}{summary}"
     if not _is_page_scoped(field):
         return False
-    return "页脚" in text or "页码标注" in text or bool(_PAGE_FOOTER_TEXT_RE.search(text))
+    # 只丢弃「逐页罗列型」条目（规则已按正文页序统一判定）：
+    # 形如「页脚标注第6页」「第6页 共250页」，避免同一问题两套口径；
+    # 已按「共N处……」合并过的条目、总页数结论必须保留模型输出。
+    if "页脚标" in text or "页码标注" in text:
+        return True
+    if _COUNTED_SUMMARY_RE.match(summary.strip()):
+        return False
+    return bool(_PAGE_FOOTER_TEXT_RE.search(text))
 
 
 def _is_order_only_item(item: Dict[str, Any]) -> bool:
@@ -258,12 +266,37 @@ _TOTAL_FLOOR_PATTERNS: Tuple[re.Pattern[str], ...] = (
 _FLOOR_NO_PATTERN = re.compile(r"楼层号[:：]?\s*(\d+|[零一二两三四五六七八九十]+)\s*层")
 
 
-def _page_of(text: str, pos: int) -> str:
-    """返回文本位置所在的页码标记（无标记时返回“全文”）"""
-    page = ""
+def _page_span_text(pages: List[int]) -> str:
+    """把页码列表压缩为「2-247」「2、5、8-10」形式（正文页序）"""
+    if not pages:
+        return ""
+    ordered = sorted(set(pages))
+    ranges: List[str] = []
+    start: int = ordered[0]
+    prev: int = ordered[0]
+    for value in ordered[1:]:
+        if value == prev + 1:
+            prev = value
+            continue
+        ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+        start = value
+        prev = value
+    ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
+    return "、".join(ranges)
+
+
+def _page_of(text: str, pos: int, offset: int = 0) -> str:
+    """返回文本位置所在的正文页码（无页标记时返回“全文”）
+
+    offset 为前置页数量（封面/声明/目录/签字表），正文页码 = 物理页序 - offset，
+    与审核提示词「目录后第1页为正文第1页」的口径保持一致。
+    """
+    physical: int = 0
     for match in _PAGE_MARKER_RE.finditer(text, 0, max(pos, 0)):
-        page = f"第{match.group(1)}页"
-    return page or "全文"
+        physical = int(match.group(1))
+    if physical <= 0:
+        return "全文"
+    return f"第{max(physical - offset, 1)}页"
 
 
 def _snippet(text: str, start: int, end: int, window: int = 30) -> str:
@@ -284,7 +317,7 @@ def _rule_item(field: str, type_name: str, summary: str) -> Dict[str, str]:
     return {"field": field or "全文", "match": "不通过", "summary": summary, "type": type_name}
 
 
-def _typo_items(text: str) -> List[Dict[str, str]]:
+def _typo_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
     """按内置错别字词表逐项扫描，避免模型漏检常见同音/形近字"""
     items: List[Dict[str, str]] = []
     spans: List[Tuple[int, int]] = []
@@ -297,7 +330,7 @@ def _typo_items(text: str) -> List[Dict[str, str]]:
             snippet = _snippet(text, match.start(), match.end())
             items.append(
                 _rule_item(
-                    _page_of(text, match.start()),
+                    _page_of(text, match.start(), offset),
                     "错别字",
                     f"“{snippet}”中“{wrong}”应为“{right}”",
                 )
@@ -305,7 +338,7 @@ def _typo_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
-def _empty_quote_items(text: str) -> List[Dict[str, str]]:
+def _empty_quote_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
     """检测空引号/空括号，提示疑似内容漏填"""
     items: List[Dict[str, str]] = []
     for pattern in _EMPTY_QUOTE_PATTERNS:
@@ -313,7 +346,7 @@ def _empty_quote_items(text: str) -> List[Dict[str, str]]:
             snippet = _snippet(text, match.start(), match.end())
             items.append(
                 _rule_item(
-                    _page_of(text, match.start()),
+                    _page_of(text, match.start(), offset),
                     "格式异常",
                     f"“{snippet}”中出现空引号，疑似内容漏填",
                 )
@@ -321,7 +354,7 @@ def _empty_quote_items(text: str) -> List[Dict[str, str]]:
     return items
 
 
-def _qty_items(text: str) -> List[Dict[str, str]]:
+def _qty_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
     """检测“共X座，包括Y座”类总数/分项数量矛盾"""
     items: List[Dict[str, str]] = []
     for pattern in _QTY_CONTRADICTION_PATTERNS:
@@ -339,7 +372,7 @@ def _qty_items(text: str) -> List[Dict[str, str]]:
             snippet = _snippet(text, match.start(), match.end())
             items.append(
                 _rule_item(
-                    _page_of(text, match.start()),
+                    _page_of(text, match.start(), offset),
                     "逻辑矛盾",
                     f"“{snippet}”中前文总数为{total}{unit}，后文分项为{part}{unit}，分项数大于总数，前后矛盾",
                 )
@@ -358,129 +391,157 @@ def _match_page_label(text_segment: str) -> Tuple[int, int, str, str] | None:
     return None
 
 
-def _page_number_items(text: str) -> List[Dict[str, str]]:
-    """按「【第N页】」标记核对页脚标注页码/总页数"""
-    mismatch_pages: List[int] = []
-    total_mismatch_pages: List[int] = []
-    declared_totals: List[int] = []
+# 页脚标注的宽松匹配：文本抽取换行可能把「第X页 共Y页」拆开，拆断不判异常
+_SIMPLE_PAGE_NO_RE = re.compile(r"第\s*(\d{1,4})\s*页")
+_SIMPLE_TOTAL_RE = re.compile(r"共\s*(\d{1,4})\s*页")
+
+
+def _label_of(page_text: str) -> Tuple[Optional[int], Optional[int]]:
+    """从单页文本解析页脚标注，返回 (印刷页码, 标注总页数)
+
+    先按页首/页尾的完整标注匹配；未命中时整页宽松查找（允许两段被换行拆断），
+    避免文本抽取换行导致「第X页 共Y页」拆开后误判为缺页码。
+    """
+    head, tail = page_text[:120], page_text[-160:]
+    for candidate in (head, tail):
+        label = _match_page_label(candidate)
+        if label:
+            return label[0], label[1]
+    printed: Optional[int] = None
+    total: Optional[int] = None
+    page_match = _SIMPLE_PAGE_NO_RE.search(page_text)
+    if page_match:
+        printed = int(page_match.group(1))
+    total_match = _SIMPLE_TOTAL_RE.search(page_text)
+    if total_match:
+        total = int(total_match.group(1))
+    if printed is None and total is None:
+        fraction = _PAGE_FRACTION_RE.search(tail) or _PAGE_FRACTION_RE.search(page_text)
+        if fraction:
+            printed = int(fraction.group(1))
+            total = int(fraction.group(2))
+    return printed, total
+
+
+def _page_layout(text: str) -> List[Dict[str, Any]]:
+    """按「【第N页】」标记切页，返回 [{"physical":物理页序,"printed":印刷页码,"total":标注总页数}]"""
     markers = list(_PAGE_MARKER_RE.finditer(text))
-    if not markers:
-        return []
-    total_pages = len(markers)
+    layout: List[Dict[str, Any]] = []
     for idx, marker in enumerate(markers):
-        actual = int(marker.group(1))
         start = marker.end()
         end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
-        page_text = text[start:end]
-        head = page_text[:120]
-        tail = page_text[-120:]
-        found = False
-        for candidate in (head, tail):
-            label = _match_page_label(candidate)
-            if not label:
-                continue
-            printed, declared_total, _order, _raw = label
-            if printed != actual:
-                if actual not in mismatch_pages:
-                    mismatch_pages.append(actual)
-            if declared_total != total_pages:
-                if actual not in total_mismatch_pages:
-                    total_mismatch_pages.append(actual)
-                if declared_total not in declared_totals:
-                    declared_totals.append(declared_total)
-            found = True
-            break
-        if found:
-            continue
-        # 兼容页脚仅写“第X页”或纯数字页码的常见形式
-        tail_lines = [line.strip() for line in page_text.strip().splitlines() if line.strip()]
-        if tail_lines:
-            last_line = tail_lines[-1]
-            simple = re.fullmatch(r"第\s*(\d+)\s*页", last_line)
-            pure = re.fullmatch(r"(\d{1,4})", last_line)
-            printed_simple = 0
-            if simple:
-                printed_simple = int(simple.group(1))
-            elif pure:
-                printed_simple = int(pure.group(1))
-            if printed_simple and printed_simple != actual:
-                if actual not in mismatch_pages:
-                    mismatch_pages.append(actual)
-                continue
-        fraction = _PAGE_FRACTION_RE.search(tail)
-        if not fraction:
-            continue
-        printed = int(fraction.group(1))
-        declared_total = int(fraction.group(2))
-        if declared_total > 2000 or printed > declared_total:
-            continue
-        if printed != actual:
-            if actual not in mismatch_pages:
-                mismatch_pages.append(actual)
-        if declared_total != total_pages:
-            if actual not in total_mismatch_pages:
-                total_mismatch_pages.append(actual)
-            if declared_total not in declared_totals:
-                declared_totals.append(declared_total)
+        printed, total = _label_of(text[start:end])
+        layout.append(
+            {
+                "physical": int(marker.group(1)),
+                "printed": printed,
+                "total": total,
+            }
+        )
+    return layout
+
+
+def _body_offset(layout: List[Dict[str, Any]]) -> int:
+    """正文起点偏移（前置页数）：物理页序与印刷页码之差的众数
+
+    封面、声明、目录、签字表等前置页通常不标注页码或使用其他编号，
+    因此「物理页序 - 印刷页码」的多数取值即为正文起始偏移，目录后第1页为正文第1页。
+    """
+    diffs: List[int] = []
+    for entry in layout:
+        physical = int(entry.get("physical", 0) or 0)
+        printed = entry.get("printed")
+        if physical > 0 and isinstance(printed, int) and printed > 0:
+            diffs.append(physical - printed)
+    if not diffs:
+        return 0
+    counts: Dict[int, int] = {}
+    for diff in diffs:
+        counts[diff] = counts.get(diff, 0) + 1
+    best = max(counts.items(), key=lambda pair: (pair[1], -pair[0]))[0]
+    # 负偏移说明整篇页码整体前移（属页码错误而非前置页），按 0 处理以便报出
+    if best < 0 or best >= len(layout):
+        return 0
+    return best
+
+
+def _page_number_items(text: str) -> List[Dict[str, str]]:
+    """核对页脚印刷页码与正文页序、标注总页数与正文实际页数
+
+    口径与审核提示词一致：封面/声明/目录/签字表/封底不计入正文，
+    正文页码 = 物理页序 - 前置页数，正文实际页数 = 物理总页数 - 前置页数。
+    """
+    layout = _page_layout(text)
+    if not layout:
+        return []
+    offset = _body_offset(layout)
+    body_total = max(len(layout) - offset, 1)
+    wrong: List[Tuple[int, int]] = []
+    totals: List[int] = []
+    for entry in layout:
+        physical = int(entry.get("physical", 0) or 0)
+        expected = physical - offset
+        printed = entry.get("printed")
+        if isinstance(printed, int) and expected >= 1 and printed != expected:
+            wrong.append((expected, printed))
+        declared = entry.get("total")
+        if isinstance(declared, int):
+            totals.append(declared)
     items: List[Dict[str, str]] = []
-    if mismatch_pages:
-        sample = "、".join(f"第{page}页" for page in mismatch_pages[:5])
-        extra = f"，另有 {len(mismatch_pages) - 5} 页同类问题" if len(mismatch_pages) > 5 else ""
+    if wrong:
+        expected_pages = [pair[0] for pair in wrong]
+        first_expected, first_printed = wrong[0]
+        span = _page_span_text(expected_pages)
         items.append(
             _rule_item(
                 "页码",
                 "页码异常",
-                f"页码标注与实际页序不一致（共 {len(mismatch_pages)} 页，如 {sample}{extra}），请统一核对页脚页码",
+                f"共{len(wrong)}处，涉及正文第{span}页，如正文第{first_expected}页标为第{first_printed}页（应为第{first_expected}页）",
             )
         )
-    if total_mismatch_pages:
-        declared = "、".join(str(total) for total in declared_totals[:3])
-        items.append(
-            _rule_item(
-                "页码",
-                "页码异常",
-                f"页脚标注总页数为 {declared} 页，文档实际共 {total_pages} 页，总页数标注不一致",
-            )
-        )
+    if totals:
+        mismatched = [value for value in totals if value != body_total]
+        if mismatched:
+            counts: Dict[int, int] = {}
+            for value in mismatched:
+                counts[value] = counts.get(value, 0) + 1
+            declared_show = max(counts.items(), key=lambda pair: (pair[1], -pair[0]))[0]
+            summary = f"全文总页数写的是{declared_show}，正文实际总页数是{body_total}"
+            if len(set(totals)) > 1:
+                summary = f"{summary}，且全篇标注不一致"
+            items.append(_rule_item("页码", "页码异常", summary))
     return items
 
 
 def _page_missing_items(text: str) -> List[Dict[str, str]]:
-    """页脚页码标注缺失的确定性判定（全篇缺失 / 部分页缺失），避免交由模型逐页猜"""
+    """页脚页码标注缺失的确定性判定（正文页缺失才报，前置/后置页不要求标注）"""
     if not text:
         return []
-    markers = list(_PAGE_MARKER_RE.finditer(text))
-    if len(markers) >= 2:
+    layout = _page_layout(text)
+    if len(layout) >= 2:
+        offset = _body_offset(layout)
         missing: List[int] = []
-        for idx, marker in enumerate(markers):
-            actual = int(marker.group(1))
-            start = marker.end()
-            end = markers[idx + 1].start() if idx + 1 < len(markers) else len(text)
-            page_text = text[start:end]
-            head, tail = page_text[:120], page_text[-120:]
-            if any(_match_page_label(candidate) for candidate in (head, tail)):
+        for entry in layout:
+            physical = int(entry.get("physical", 0) or 0)
+            if physical <= offset:
+                # 封面/声明/目录等前置页不要求页码标注
                 continue
-            if _PAGE_FRACTION_RE.search(tail):
+            if entry.get("printed") is not None or entry.get("total") is not None:
                 continue
-            lines = [line.strip() for line in page_text.strip().splitlines() if line.strip()]
-            if lines and (
-                re.fullmatch(r"第\s*\d+\s*页", lines[-1]) or re.fullmatch(r"\d{1,4}", lines[-1])
-            ):
-                continue
-            missing.append(actual)
+            missing.append(physical - offset)
         if not missing:
             return []
-        if len(missing) == len(markers):
+        body_pages = max(len(layout) - offset, 1)
+        if len(missing) >= body_pages:
             return [
                 _rule_item(
                     "页码",
                     "页码异常",
-                    f"全文共 {len(markers)} 页均未标注页码与总页数，无法核实页码连续性及总页数一致性",
+                    f"正文共{body_pages}页均未标注页码与总页数，无法核实页码连续性及总页数一致性",
                 )
             ]
-        sample = "、".join(f"第{page}页" for page in missing[:5])
-        extra = f" 等 {len(missing)} 页" if len(missing) > 5 else ""
-        return [_rule_item("页码", "页码异常", f"部分页缺少页码标注（{sample}{extra}），请统一补齐页脚页码")]
+        span = _page_span_text(missing)
+        return [_rule_item("页码", "页码异常", f"共{len(missing)}处，涉及正文第{span}页，页脚缺少页码标注")]
     # 无分页标记（如 DOCX 未按页切分）：仅在长文档且全文找不到任何页码标注时判定
     if len(text) < 3000:
         return []
@@ -488,6 +549,8 @@ def _page_missing_items(text: str) -> List[Dict[str, str]]:
         _PAGE_LABEL_PAGE_FIRST_RE.search(text)
         or _PAGE_LABEL_TOTAL_FIRST_RE.search(text)
         or _PAGE_FRACTION_RE.search(text)
+        or _SIMPLE_PAGE_NO_RE.search(text)
+        or _SIMPLE_TOTAL_RE.search(text)
     ):
         return []
     return [
@@ -516,7 +579,7 @@ def _cn_to_int(value: str) -> int:
     return _CN_DIGITS.get(value, 0)
 
 
-def _floor_items(text: str) -> List[Dict[str, str]]:
+def _floor_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
     """核对“楼层号”是否超过报告总层数"""
     items: List[Dict[str, str]] = []
     totals: List[int] = []
@@ -535,7 +598,7 @@ def _floor_items(text: str) -> List[Dict[str, str]]:
         snippet = _snippet(text, match.start(), match.end())
         items.append(
             _rule_item(
-                _page_of(text, match.start()),
+                _page_of(text, match.start(), offset),
                 "逻辑矛盾",
                 f"“{snippet}”中楼层号为{floor_no}层，但报告总层数为{max_total}层，楼层号超出总层数",
             )
@@ -544,16 +607,17 @@ def _floor_items(text: str) -> List[Dict[str, str]]:
 
 
 def _rule_based_items(text: str) -> List[Dict[str, str]]:
-    """汇总确定性规则检查结果"""
+    """汇总确定性规则检查结果（页码/描述中的页号统一按正文页序输出）"""
     if not text:
         return []
+    offset = _body_offset(_page_layout(text))
     items: List[Dict[str, str]] = []
-    items.extend(_typo_items(text))
-    items.extend(_empty_quote_items(text))
-    items.extend(_qty_items(text))
+    items.extend(_typo_items(text, offset))
+    items.extend(_empty_quote_items(text, offset))
+    items.extend(_qty_items(text, offset))
     items.extend(_page_number_items(text))
     items.extend(_page_missing_items(text))
-    items.extend(_floor_items(text))
+    items.extend(_floor_items(text, offset))
     return items
 
 
@@ -571,21 +635,25 @@ def _merge_bucket(item: Dict[str, Any]) -> str:
     因此增加 field+summary 关键词兜底，作为最后一道防线。
     """
     type_name = str(item.get("type", "") or "").strip()
+    field = str(item.get("field", "") or "")
+    text = f"{field}{item.get('summary', '')}"
+    if "总页数" in text and (type_name in _MERGE_ITEM_TYPES or _is_page_scoped(field) or "页码" in text):
+        # 提示词 P1.2：总页数错单独成条、不按页合并、不列页范围，
+        # 因此必须在白名单归一之前拆桶，否则会被 X 值错条目吞并
+        return "页码异常·总页数"
     if type_name in _MERGE_ITEM_TYPES:
         return type_name
     # 白名单外 type（如「页眉页脚顺序错误」）先归一，避免模型自造 type 逃出合并
     normalized = _normalize_page_type(type_name)
     if normalized:
         return normalized
-    field = str(item.get("field", "") or "")
-    text = f"{field}{item.get('summary', '')}"
     page_scoped = _is_page_scoped(field)
     if page_scoped and _PAGE_FOOTER_TEXT_RE.search(text):
         # 「第X页 共Y页」这类页脚/页眉内容形式，属于页眉页脚桶
         return "页眉页脚异常"
     if "页眉" in text:
         return "页眉页脚异常"
-    if "页码" in text or "页脚标" in text or "页脚数字" in text or "总页数" in text:
+    if "页码" in text or "页脚标" in text or "页脚数字" in text:
         return "页码异常"
     if "页脚" in text:
         return "页眉页脚异常"
@@ -611,43 +679,86 @@ def _collect_page_refs(group: List[Dict[str, Any]]) -> List[int]:
 
 
 def _page_ref_hint(pages: List[int]) -> str:
-    """把页号列表压缩为「，涉及第2、3、5-8页」形式，保留可追溯性"""
+    """把页号列表压缩为「，涉及正文第2、3、5-8页」形式，保留可追溯性"""
     if not pages:
         return ""
-    ranges: List[str] = []
-    start: int = pages[0]
-    prev: int = pages[0]
-    for value in pages[1:]:
-        if value == prev + 1:
-            prev = value
-            continue
-        ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
-        start = value
-        prev = value
-    ranges.append(f"{start}" if start == prev else f"{start}-{prev}")
-    return f"，涉及第{'、'.join(ranges)}页"
+    return f"，涉及正文第{_page_span_text(pages)}页"
+
+
+# 已按「共N处，涉及正文第A-B页，如……」口径合并过的摘要
+_COUNTED_SUMMARY_RE = re.compile(r"^共\s*\d+\s*处")
+
+
+def _merge_summary(group: List[Dict[str, Any]]) -> str:
+    """把同组条目压成一条摘要，避免出现「共1处，涉及…，如共246处，涉及…」的嵌套
+
+    模型已按新口径合并过的摘要直接沿用；否则补「共N处，涉及正文第A-B页，如……」前缀。
+    """
+    heads: List[str] = []
+    for entry in group:
+        head = str(entry.get("summary", "") or "").strip()
+        if head:
+            heads.append(head)
+    if not heads:
+        return ""
+    for head in heads:
+        if _COUNTED_SUMMARY_RE.match(head) and "涉及正文第" in head:
+            return head
+    pages = _collect_page_refs(group)
+    return f"共{len(group)}处{_page_ref_hint(pages)}，如{heads[0]}"
 
 
 def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """页码/页眉页脚的系统性同类异常合并为一条，避免逐页罗列造成冗长"""
+    """页码/页眉页脚的系统性同类异常合并，避免逐页罗列造成冗长
+
+    口径与提示词 P1 一致：总页数错单独成条、不按页合并；
+    X 值错/跳重与页眉页脚类各自全篇合并为 1 条，摘要写「共N处，涉及正文第A-B页，如……」。
+    """
     merged: List[Dict[str, Any]] = []
     grouped: Dict[str, List[Dict[str, Any]]] = {}
+    order: List[str] = []
     for item in items:
         bucket = _merge_bucket(item)
-        if bucket:
-            grouped.setdefault(bucket, []).append(item)
-        else:
+        if not bucket:
             merged.append(item)
-    for type_name, group in grouped.items():
+            continue
+        if bucket not in grouped:
+            order.append(bucket)
+        grouped.setdefault(bucket, []).append(item)
+    for bucket in order:
+        group = grouped[bucket]
+        type_name = "页码异常" if bucket.startswith("页码") else "页眉页脚异常"
+        field_label = "页码" if type_name == "页码异常" else "页眉页脚"
         if len(group) == 1:
             single: Dict[str, Any] = dict(group[0])
             single["type"] = type_name
+            single["field"] = field_label
             merged.append(single)
             continue
-        head = str(group[0].get("summary", "") or "").strip()
-        field_label = "页码" if type_name == "页码异常" else "页眉页脚"
-        summary = f"{head}（同类问题共 {len(group)} 处{_page_ref_hint(_collect_page_refs(group))}）"
-        merged.append({"field": field_label, "match": "不通过", "summary": summary, "type": type_name})
+        if bucket == "页码异常·总页数":
+            # 总页数不按页合并、不列页范围，优先保留含「总页数」口径的条目
+            candidate: Dict[str, Any] = group[0]
+            for entry in group:
+                if "总页数" in str(entry.get("summary", "")):
+                    candidate = entry
+                    break
+            merged.append(
+                {
+                    "field": field_label,
+                    "match": "不通过",
+                    "summary": str(candidate.get("summary", "") or "").strip(),
+                    "type": type_name,
+                }
+            )
+            continue
+        merged.append(
+            {
+                "field": field_label,
+                "match": "不通过",
+                "summary": _merge_summary(group),
+                "type": type_name,
+            }
+        )
     return merged
 
 
@@ -719,10 +830,6 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
     }
 
 
-# 分片模式下需要按类型合并的系统性问题（与 issue_reduce 保持一致的口径）
-_CHUNK_MERGE_TYPES: Tuple[str, ...] = ("页码异常", "页眉页脚异常")
-
-
 def _key_text(value: Any) -> str:
     """归一化文本用于去重"""
     return re.sub(r"[\s，。；：、（）()《》【】\[\]\"'“”‘’,.:;!?\-_/]+", "", str(value or "")).lower()
@@ -749,10 +856,12 @@ def _build_chunked_payload(
             return
         type_raw = str(raw.get("type", "") or "").strip()
         type_name = type_raw if type_raw in TYPE_ENUM else (_normalize_page_type(type_raw) or _infer_type(field, summary))
-        if type_name in _CHUNK_MERGE_TYPES:
-            if type_name in merged_types:
+        # 页码/页眉页脚属系统性问题：按合并桶去重（总页数与页序号错误分属不同桶，避免互相顶掉）
+        merge_key = _merge_bucket({"type": type_name, "field": field, "summary": summary})
+        if merge_key:
+            if merge_key in merged_types:
                 return
-            merged_types.add(type_name)
+            merged_types.add(merge_key)
         key = (_key_text(field), type_name, _key_text(summary))
         if key in seen:
             return

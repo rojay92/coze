@@ -32,8 +32,8 @@ def test_merge_when_type_is_page_number_error() -> None:
     assert len(merged) == 1
     assert merged[0]["type"] == "页码异常"
     assert merged[0]["field"] == "页码"
-    assert "同类问题共 3 处" in merged[0]["summary"]
-    assert "涉及第2-4页" in merged[0]["summary"]
+    assert "共3处" in merged[0]["summary"]
+    assert "涉及正文第2-4页" in merged[0]["summary"]
 
 
 def test_merge_when_type_drifts_to_format_error() -> None:
@@ -45,7 +45,7 @@ def test_merge_when_type_drifts_to_format_error() -> None:
     merged = _collapse_repeated_items(items)
     assert len(merged) == 1
     assert merged[0]["type"] == "页码异常"
-    assert "同类问题共 3 处" in merged[0]["summary"]
+    assert "共3处" in merged[0]["summary"]
 
 
 def test_merge_when_type_drifts_to_field_inconsistency() -> None:
@@ -151,7 +151,7 @@ def test_non_enum_page_type_drift_merges() -> None:
     merged = _collapse_repeated_items(items)
     assert len(merged) == 1
     assert merged[0]["type"] == "页眉页脚异常"
-    assert "共 3 处" in str(merged[0]["summary"])
+    assert "共3处" in str(merged[0]["summary"])
     assert _infer_type(items[0]["field"], items[0]["summary"]) == "页眉页脚异常"
 
 

@@ -20,8 +20,10 @@ LANG_FIELD_LABELS: Dict[str, str] = {"错别字": "错别字"}
 MAX_DETAILS_IN_SUMMARY = 10
 
 _PAGE_IN_TEXT_RE = re.compile(r"第\s*(\d{1,4})\s*页")
-_QUOTED_RE = re.compile(r"“([^”]{1,20})”|「([^」]{1,20})」|『([^』]{1,20})』")
-_PAIR_MARKERS: Tuple[str, ...] = ("应改为", "应更正为", "应写作", "应为", "改成", "当作")
+_QUOTED_RE = re.compile(
+    r"“([^”]{1,20})”|「([^」]{1,20})」|『([^』]{1,20})』|‘([^’]{1,20})’|\"([^\"]{1,20})\""
+)
+_PAIR_MARKERS: Tuple[str, ...] = ("应改为", "应更正为", "应写作", "应为", "改成", "当作", "→", "->")
 
 
 def _first_page(text: str) -> str:
@@ -46,10 +48,10 @@ def normalize_page(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _quoted_tokens(text: str) -> List[str]:
-    """提取文本中被引号包裹的片段（支持 “”／「」／『』）"""
+    """提取文本中被引号包裹的片段（支持 “”／「」／『』／‘’／""）"""
     tokens: List[str] = []
     for match in _QUOTED_RE.finditer(text):
-        token = (match.group(1) or match.group(2) or match.group(3) or "").strip()
+        token = (match.group(1) or match.group(2) or match.group(3) or match.group(4) or match.group(5) or "").strip()
         if token:
             tokens.append(token)
     return tokens
@@ -126,6 +128,36 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
 
         details: List[Dict[str, Any]] = [_detail_of(item) for item in normalized]
+        # 同一处问题可能同时由模型与确定性规则给出，按「原文→应为」去重，避免重复计数
+        deduped: List[Dict[str, Any]] = []
+        for detail in details:
+            wrong_text = str(detail.get("wrong", "") or "").strip()
+            right_text = str(detail.get("right", "") or "").strip()
+            key = f"{wrong_text}|{right_text}" if (wrong_text or right_text) else str(detail.get("summary", "")).strip()
+            if not key:
+                continue
+            replaced = False
+            for index, kept in enumerate(deduped):
+                kept_wrong = str(kept.get("wrong", "") or "").strip()
+                kept_right = str(kept.get("right", "") or "").strip()
+                if key == f"{kept_wrong}|{kept_right}":
+                    replaced = True
+                    if len(wrong_text) + len(right_text) > len(kept_wrong) + len(kept_right):
+                        deduped[index] = detail
+                    break
+                # 「混泥土→混凝土」与「混泥土强度→混凝土强度」属于同一处，保留描述更完整者
+                if wrong_text and right_text and kept_wrong and kept_right:
+                    wrong_overlap = wrong_text in kept_wrong or kept_wrong in wrong_text
+                    right_overlap = right_text in kept_right or kept_right in right_text
+                    if wrong_overlap and right_overlap:
+                        replaced = True
+                        if len(wrong_text) + len(right_text) > len(kept_wrong) + len(kept_right):
+                            deduped[index] = detail
+                        break
+            if not replaced:
+                deduped.append(detail)
+        if deduped:
+            details = deduped
         raw_pages: List[str] = [str(item.get("page", "") or "").strip() for item in normalized]
         page_numbers: List[int] = sorted({int(page) for page in raw_pages if page.isdigit()})
         pieces: List[str] = []
