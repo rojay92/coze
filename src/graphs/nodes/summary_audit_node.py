@@ -195,6 +195,11 @@ def _cover_issues(payload: Dict[str, Any]) -> List[str]:
         matched = str(item.get("matched", "") or "").strip()
         if matched in _COVER_OK_MATCHED or matched in _COVER_PENDING_MATCHED:
             continue
+        # 封面必填字段缺失等场景由封面审核直接给出可读说明，优先透出
+        detail = str(item.get("summary", "") or "").strip()
+        if detail:
+            issues.append(detail)
+            continue
         cover = str(item.get("cover", "") or "").strip()
         system = str(item.get("system", "") or "").strip()
         issues.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]不一致（{matched or '未标注'}）")

@@ -191,3 +191,25 @@ def test_trailing_pages_without_page_label_not_counted_as_body() -> None:
     assert _page_number_items(text) == []
     # 后置页缺页码也不得报「页码标注缺失」
     assert _page_missing_items(text) == []
+
+
+def test_cover_items_with_home_page_wording_are_dropped() -> None:
+    """模型把封面写成「报告首页顶部…（第1页）」时同样归封面审核，格式审核不得重复报"""
+    items = [
+        {"field": "报告编号", "match": "不通过", "type": "字段缺失", "summary": "报告首页顶部报告编号字段为空（第1页）"},
+        {"field": "工程名称", "match": "不通过", "type": "字段缺失", "summary": "报告首页顶部工程名称字段为空（第1页）"},
+        {"field": "第5章", "match": "不通过", "type": "错别字", "summary": "第5页‘混泥土’→‘混凝土’"},
+    ]
+    kept = drop_cover_items(items, has_cover=True)
+    assert [item["field"] for item in kept] == ["第5章"]
+
+
+def test_first_page_cover_field_without_keyword_dropped_when_has_cover() -> None:
+    """有封面时，只写「第1页页首」的封面条目按封面审核归属剔除（封面整体不属格式审核范围）"""
+    items = [
+        {"field": "工程名称", "match": "不通过", "type": "字段缺失", "summary": "第1页页首工程名称为空", "page": "1"},
+        {"field": "报告标题", "match": "不通过", "type": "内容格式", "summary": "第1页页首标题字号不规范", "page": "1"},
+        {"field": "第2章", "match": "不通过", "type": "内容格式", "summary": "正文第5页标题字号不规范", "page": "5"},
+    ]
+    kept = drop_cover_items(items, has_cover=True)
+    assert [item["field"] for item in kept] == ["第2章"]

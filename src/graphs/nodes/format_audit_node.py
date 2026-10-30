@@ -789,22 +789,62 @@ def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return merged
 
 
-_COVER_KEYWORD = "封面"
 _COVER_PAGE_MARK_RE = re.compile(r"【\s*第\s*1\s*页\s*】")
 _SECOND_PAGE_MARK_RE = re.compile(r"【\s*第\s*2\s*页\s*】")
 
+# 封面页的其它常见写法（模型常写成「报告首页顶部…（第1页）」，不含「封面」二字）
+_COVER_PAGE_KEYWORDS: Tuple[str, ...] = ("封面", "扉页", "报告首页", "首页", "封面页")
+# 封面字段（与「报告封面内容审核」节点的比对字段一致），用于识别只写「第1页/页首」的封面条目
+_COVER_FIELD_KEYWORDS: Tuple[str, ...] = (
+    "报告编号",
+    "工程名称",
+    "委托单位",
+    "检测单位",
+    "样品名称",
+    "检测类别",
+    "签发日期",
+    "检测项目",
+)
+# 封面版式位置提示：出现在这些位置上的封面字段问题归属封面审核
+_COVER_POSITION_HINTS: Tuple[str, ...] = ("顶部", "页首", "抬头", "扉页")
+_FIRST_PAGE_TEXT_RE = re.compile(r"第\s*1\s*页|第一页|P\s*1\b", re.IGNORECASE)
 
-def is_cover_item(item: Dict[str, Any]) -> bool:
-    """判断审核条目是否针对封面页（封面由「封面审核」节点单独审核，格式审核不重复判定）"""
+
+def _is_first_page_item(item: Dict[str, Any], text: str) -> bool:
+    """条目是否指向物理第 1 页（封面页）：优先看页码字段，其次看文本里的「第1页」"""
+    page = str(item.get("page") or item.get("pages") or "").strip()
+    if page == "1":
+        return True
+    return bool(_FIRST_PAGE_TEXT_RE.search(text))
+
+
+def is_cover_item(item: Dict[str, Any], has_cover: bool = False) -> bool:
+    """判断审核条目是否针对封面页（封面由「封面审核」节点单独审核，格式审核不重复判定）
+
+    has_cover 为 True（报告确实识别到封面）时，除显式写「封面」的条目外，
+    把「首页/页首/第1页顶部」上的封面字段类条目（如「报告首页顶部报告编号字段为空（第1页）」）
+    也归入封面审核，避免同一问题在格式审核与封面审核两处重复判定。
+    """
     if not isinstance(item, dict):
         return False
-    text = f"{item.get('field', '')}{item.get('summary', '')}"
-    return _COVER_KEYWORD in text
+    field = str(item.get("field", "") or "")
+    summary = str(item.get("summary", "") or "")
+    text = f"{field}{summary}"
+    # 显式指向封面页的写法（封面/扉页/报告首页/首页）一律归封面审核
+    if any(keyword in text for keyword in _COVER_PAGE_KEYWORDS):
+        return True
+    if not has_cover:
+        return False
+    if not _is_first_page_item(item, text):
+        return False
+    if any(hint in text for hint in _COVER_POSITION_HINTS):
+        return True
+    return any(keyword in field for keyword in _COVER_FIELD_KEYWORDS)
 
 
-def drop_cover_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def drop_cover_items(items: List[Dict[str, Any]], has_cover: bool = False) -> List[Dict[str, Any]]:
     """过滤封面相关条目，保证格式审核范围不含封面"""
-    return [item for item in items if isinstance(item, dict) and not is_cover_item(item)]
+    return [item for item in items if isinstance(item, dict) and not is_cover_item(item, has_cover)]
 
 
 def strip_cover_page(text: str) -> str:
@@ -823,7 +863,11 @@ def strip_cover_page(text: str) -> str:
     return stripped if stripped.strip() else text
 
 
-def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
+def _to_contex_payload(
+    result: Dict[str, Any],
+    extra_items: List[Dict[str, str]] | None = None,
+    has_cover: bool = False,
+) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）"""
     items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
     items: List[Dict[str, Any]] = []
@@ -880,6 +924,8 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
     unique_items = _collapse_repeated_items(unique_items)
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     unique_items = merge_language_items(unique_items)
+    # 封面字段缺失/不一致由「封面审核」节点判定：合并后再过滤一次，避免合并摘要重新引入封面条目
+    unique_items = drop_cover_items(unique_items, has_cover)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -901,6 +947,7 @@ def _build_chunked_payload(
     chunk_items: List[Dict[str, Any]],
     rule_items: List[Dict[str, Any]],
     coverage: Dict[str, Any],
+    has_cover: bool = False,
 ) -> Dict[str, Any]:
     """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
 
@@ -957,6 +1004,8 @@ def _build_chunked_payload(
 
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     items = merge_language_items(items)
+    # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
+    items = drop_cover_items(items, has_cover)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
@@ -997,14 +1046,14 @@ def _report_valid(report_text: str, report_data: Any) -> bool:
     return _has_structured_content(report_data)
 
 
-def _drop_cover_from_result(result: Dict[str, Any]) -> Dict[str, Any]:
+def _drop_cover_from_result(result: Dict[str, Any], has_cover: bool = False) -> Dict[str, Any]:
     """从大模型结果中剔除封面类条目（封面由封面审核节点单独审核）"""
     if not isinstance(result, dict):
         return result
     items = result.get("non_compliant_items")
     if isinstance(items, list):
         result = dict(result)
-        result["non_compliant_items"] = drop_cover_items(items)
+        result["non_compliant_items"] = drop_cover_items(items, has_cover)
     return result
 
 
@@ -1038,7 +1087,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     has_cover = str(state.hasCover or "").strip() == "是"
 
     # 确定性规则始终扫全文（零 token，可判定页码连续性、错别字词表等）
-    rule_items = drop_cover_items(_rule_based_items(report_text))
+    rule_items = drop_cover_items(_rule_based_items(report_text), has_cover)
     if rule_items:
         logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
 
@@ -1051,8 +1100,8 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             for item in (state.chunkIssues if isinstance(state.chunkIssues, list) else [])
             if isinstance(item, dict) and str(item.get("scope", "") or "format") in ("format", "language")
         ]
-        chunk_items = drop_cover_items(chunk_items)
-        payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage))
+        chunk_items = drop_cover_items(chunk_items, has_cover)
+        payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage), has_cover)
         logger.info(
             "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
             scanned_chunks,
@@ -1073,7 +1122,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     )
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
-    payload = _to_contex_payload(_drop_cover_from_result(result), rule_items)
+    payload = _to_contex_payload(_drop_cover_from_result(result, has_cover), rule_items, has_cover)
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
         payload["status"] = "待确认"

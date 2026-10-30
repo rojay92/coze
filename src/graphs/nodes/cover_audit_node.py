@@ -32,6 +32,9 @@ _COMPARE_FIELDS: List[Tuple[str, Tuple[str, ...]]] = [
 _PUNCT_PATTERN = re.compile(r"[\s\u3000,，。.;；:：、/\\|\-_—－()（）\[\]【】<>《》\"'“”‘’]+")
 _DATE_PATTERN = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
 
+# 封面必填字段：报告侧为空即属「字段缺失」，属确定性问题（不降级为待确认）
+_REQUIRED_COVER_FIELDS: Tuple[str, ...] = ("报告编号", "工程名称")
+
 
 def _normalize_key(key: str) -> str:
     """归一化字段名：去空白/下划线/连字符并转小写"""
@@ -246,6 +249,60 @@ def _fallback_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict[str, An
     return items
 
 
+def _cover_field_count(cover_data: Dict[str, Any]) -> int:
+    """统计封面有效字段数（不含 isCover/coverMessage）"""
+    return len([key for key in cover_data.keys() if key not in ("isCover", "coverMessage")])
+
+
+def _required_missing_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """封面必填字段（报告编号/工程名称）报告侧为空 → 字段缺失，判定为不一致
+
+    「报告缺失」原本一律归入待确认，导致封面空字段无人判定（此前散落在格式审核里）。
+    封面必填字段为空是确定性问题，由封面审核直接判不通过；LIMS 侧同样为空时
+    result 为「双方缺失」，仍按待确认处理，不在此处产出条目。
+    """
+    items: List[Dict[str, Any]] = []
+    for item in field_diff:
+        field_name: str = str(item.get("field") or "").strip()
+        if field_name not in _REQUIRED_COVER_FIELDS:
+            continue
+        if str(item.get("result") or "") != "报告缺失":
+            continue
+        system_value: str = str(item.get("lims") or "").strip()
+        summary: str = f"报告封面「{field_name}」字段为空（字段缺失）"
+        if system_value:
+            summary = f"{summary}，LIMS：{system_value}"
+        items.append({
+            "field": field_name,
+            "cover": "",
+            "system": system_value,
+            "matched": "不一致",
+            "summary": summary,
+        })
+    return items
+
+
+def _merge_required_comparisons(
+    comparisons: List[Dict[str, Any]],
+    required_items: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """把必填字段缺失项并入 comparisons：同字段以确定性结论覆盖模型结论"""
+    if not required_items:
+        return comparisons
+    required_index: Dict[str, Dict[str, Any]] = {
+        str(item.get("field") or "").strip(): item for item in required_items
+    }
+    merged: List[Dict[str, Any]] = []
+    for item in comparisons:
+        field_name: str = str(item.get("field") or "").strip()
+        if field_name in required_index:
+            merged.append(required_index.pop(field_name))
+        else:
+            merged.append(item)
+    merged.extend(required_index.values())
+    return merged
+
+
 def _payload(
     status: str,
     comparisons: List[Dict[str, Any]],
@@ -275,7 +332,7 @@ def cover_audit_node(
 ) -> CoverAuditOutput:
     """
     title: 报告封面内容审核
-    desc: 读取报告全文与 LIMS 封面数据（由「报告封面获取(LIMS)」节点提供），先用代码做字段级一致性比对（编号/工程名称/委托单位/检测单位/样品/检测项目/日期等），再把比对结果与原文交给大模型给出审核结论；输出 rptCoverAudit（JSON 字符串：status + comparisons[field,cover,system,matched]），LIMS 无数据或接口异常时输出待确认并记录原因。
+    desc: 读取报告全文与 LIMS 封面数据（由「报告封面获取(LIMS)」节点提供），先用代码做字段级一致性比对（编号/工程名称/委托单位/检测单位/样品/检测项目/日期等），并对封面必填字段（报告编号、工程名称）做完整性判定：报告封面上该字段为空即判「字段缺失」不通过（LIMS 侧也为空时按待确认）；再把比对结果与原文交给大模型给出审核结论；输出 rptCoverAudit（JSON 字符串：status + comparisons[field,cover,system,matched]，缺失项附 summary），LIMS 无数据或接口异常时输出待确认并记录原因。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -312,6 +369,12 @@ def cover_audit_node(
         logger.warning(f"封面审核跳过: {reason}")
         return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(f"未识别到报告封面：{reason}")))
 
+    # 识别到封面但一个字段都没抽到：属抽取失败，不得据此判字段缺失
+    if _cover_field_count(cover_data) == 0:
+        reason = "封面已识别但未抽取到任何字段，无法判定字段是否为空"
+        logger.warning(f"封面审核跳过: {reason}")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(reason)))
+
     field_diff: List[Dict[str, Any]] = _build_field_diff(cover_data, lims_cover)
     diff_summary: Dict[str, int] = _diff_summary(field_diff)
     logger.info(
@@ -345,6 +408,12 @@ def cover_audit_node(
         comparisons = _fallback_comparisons(field_diff)
         status = _normalize_status("", comparisons)
 
+    # 封面必填字段（报告编号/工程名称）为空：确定性判不通过，不被模型/兜底口径降级为待确认
+    required_items: List[Dict[str, Any]] = _required_missing_comparisons(field_diff)
+    if required_items:
+        comparisons = _merge_required_comparisons(comparisons, required_items)
+        status = _normalize_status("不通过", comparisons)
+
     payload: Dict[str, Any] = _payload(status, comparisons)
-    logger.info(f"封面审核完成: status={status} comparisons={len(comparisons)}")
+    logger.info(f"封面审核完成: status={status} comparisons={len(comparisons)} requiredMissing={len(required_items)}")
     return CoverAuditOutput(rptCoverAudit=_to_json_text(payload))
