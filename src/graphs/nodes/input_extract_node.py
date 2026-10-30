@@ -6,8 +6,18 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ExtractInputsInput, ExtractInputsOutput
-from graphs.nodes._input_extract_helper import extract_file_text, store_knowledge_doc, build_report_id
+from graphs.nodes._input_extract_helper import (
+    extract_file_text,
+    store_knowledge_doc,
+    build_report_id,
+    collect_alt_texts,
+)
 from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
+from graphs.nodes._extract_quality_helper import (
+    find_empty_slots,
+    verify_and_fill_empty_slots,
+    page_quality_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +29,7 @@ def extract_inputs_node(
 ) -> ExtractInputsOutput:
     """
     title: 报告数据提取
-    desc: 对检测报告文件做健壮文本提取（文字层/多模态OCR/扫描版PDF逐页OCR兜底），产出报告全文 reportText 与知识库文档ID，并生成报告侧关联键 reportId；原始记录文件由并行的「原始记录数据提取」节点处理
+    desc: 对检测报告文件做健壮文本提取（文字层/多模态OCR/扫描版PDF逐页OCR兜底），产出报告全文 reportText 与知识库文档ID，并生成报告侧关联键 reportId；同时做空槽二次核实与页级抽取质量自检，避免抽取残缺被下游当成内容漏填；原始记录文件由并行的「原始记录数据提取」节点处理
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -27,12 +37,27 @@ def extract_inputs_node(
 
     report_text = ""
     table_fields: dict = {}
+    extraction_quality: dict = {}
     if state.reportfiles is not None:
         report_text = extract_file_text(ctx, state.reportfiles)
         # 版式还原：标签/值与括号内容被换行拆开时先拼回，避免下游把抽取丢失当成内容未填
         report_text = normalize_layout_text(report_text)
+        # 空槽二次核实：括号内为空时用第二通道（DOCX 全结构 / PDF 文本层）交叉核对并回填
+        slots = find_empty_slots(report_text)
+        alt_texts = collect_alt_texts(state.reportfiles, report_text) if slots else []
+        repair = verify_and_fill_empty_slots(report_text, alt_texts, slots)
+        repaired_text = repair.get("text")
+        if isinstance(repaired_text, str) and repaired_text:
+            report_text = repaired_text
         # 表格结构化：抽取「标签→值」，供格式审核做真假缺失交叉校验
         table_fields = extract_table_fields(state.reportfiles, report_text)
+        # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整）
+        extraction_quality = page_quality_report(
+            report_text,
+            alt_texts,
+            find_empty_slots(report_text),
+            int(repair.get("fill_count", 0) or 0),
+        )
 
     report_library = []
     if report_text and report_text.strip():
@@ -40,15 +65,17 @@ def extract_inputs_node(
 
     report_id = build_report_id(report_text)
     logger.info(
-        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个",
+        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个，抽取质量[%s]",
         len(report_text),
         len(report_library),
         report_id,
         len(table_fields),
+        str(extraction_quality.get("summary", "")),
     )
     return ExtractInputsOutput(
         reportText=report_text,
         reportLibrary=report_library,
         reportId=report_id,
         reportTableFields=table_fields,
+        extractionQuality=extraction_quality,
     )

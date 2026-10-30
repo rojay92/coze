@@ -13,6 +13,8 @@ import hashlib
 import logging
 import re
 import uuid
+import zipfile
+import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional
 from PIL import Image
 import pypdf
@@ -29,6 +31,107 @@ logger = logging.getLogger(__name__)
 OCR_CFG_PATH = "config/report_parse_llm_cfg.json"
 # 按页文本的最小有效长度：低于该值视为无文字层，继续走 OCR/URL 解析兜底
 MIN_PAGED_TEXT_LEN = 20
+
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _docx_paragraph_text(paragraph: ET.Element) -> str:
+    """取一个段落内的全部文字（含修订插入 w:ins、域 w:fldSimple、超链接 w:hyperlink、文本框 w:txbxContent）"""
+    parts: List[str] = []
+    for node in paragraph.iter():
+        if node.tag == f"{_W_NS}t":
+            text = node.text
+            if text:
+                parts.append(text)
+        elif node.tag == f"{_W_NS}tab":
+            parts.append("\t")
+        elif node.tag in (f"{_W_NS}br", f"{_W_NS}cr"):
+            parts.append("\n")
+    return "".join(parts)
+
+
+def extract_docx_full_text(file_obj: File) -> str:
+    """按 document.xml 全结构抽取 DOCX 文字（第二通道，用于空槽交叉核对）
+
+    与按 run 抽取的常规通道相比，本通道会覆盖：
+    - 修订插入 w:ins（常规段落 run 抽取会漏）
+    - 域 w:fldSimple、超链接 w:hyperlink、智能标记 w:smartTag
+    - 文本框 w:txbxContent（随宿主段落一起取出）
+    表格按「单元格 | 单元格」输出，与表格结构化字段的解析口径保持一致。
+    """
+    if file_obj is None:
+        return ""
+    try:
+        raw = FileOps.read_bytes(file_obj)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("DOCX 第二通道读取失败: %s", e)
+        return ""
+    if not raw:
+        return ""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            xml_bytes = archive.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("DOCX 第二通道解析失败: %s", e)
+        return ""
+    body = root.find(f"{_W_NS}body")
+    if body is None:
+        return ""
+    lines: List[str] = []
+    for child in body:
+        if child.tag == f"{_W_NS}p":
+            text = _docx_paragraph_text(child).strip()
+            if text:
+                lines.append(text)
+        elif child.tag == f"{_W_NS}tbl":
+            for row in child.findall(f"{_W_NS}tr"):
+                cells: List[str] = []
+                for cell in row.findall(f"{_W_NS}tc"):
+                    cell_text = " ".join(
+                        [item.strip() for item in (_docx_paragraph_text(p) for p in cell.findall(f"{_W_NS}p")) if item.strip()]
+                    )
+                    cells.append(cell_text)
+                line = " | ".join(cells).strip(" |")
+                if line.strip(" |"):
+                    lines.append(line)
+    return "\n".join(lines)
+
+
+def collect_alt_texts(file_obj: Optional[File], base_text: str) -> List[str]:
+    """采集与主通道彼此独立的第二抽取通道，用于空槽交叉核对与漏字检测
+
+    - DOCX：走 document.xml 全结构通道（覆盖修订/域/超链接/文本框）
+    - PDF：走 FileOps 文本层通道（与主通道的 pypdf 逐页抽取是不同实现）
+    返回的通道内容与主通道完全一致时会被丢弃，避免自我印证。
+    """
+    if file_obj is None:
+        return []
+    base_visible = re.sub(r"\s+", "", base_text or "")
+    alts: List[str] = []
+    url = str(getattr(file_obj, "url", "") or "").lower()
+    is_docx = url.endswith(".docx") or url.endswith(".doc")
+    if is_docx:
+        full_text = extract_docx_full_text(file_obj)
+        if full_text:
+            alts.append(full_text)
+    else:
+        try:
+            raw = FileOps.extract_text(file_obj)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("第二通道文本层提取失败: %s", e)
+            raw = ""
+        if isinstance(raw, str) and raw.strip() and not raw.strip().startswith("[FileOps Error]"):
+            alts.append(raw.strip())
+    usable: List[str] = []
+    for alt in alts:
+        if not re.sub(r"\s+", "", alt):
+            continue
+        if re.sub(r"\s+", "", alt) == base_visible:
+            continue
+        usable.append(alt)
+    return usable
 
 
 def build_report_id(report_text: str) -> str:

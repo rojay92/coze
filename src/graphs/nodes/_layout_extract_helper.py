@@ -84,6 +84,31 @@ def _join_open_brackets(lines: List[str]) -> List[str]:
     return joined
 
 
+# 成对括号（括号内含可见内容），用于「配平感知」的换行规整
+_PAIRED_BRACKET_RE = re.compile(r"[（(][^（）()]{1,300}[）)]")
+
+
+def _normalize_bracket_newlines(text: str) -> str:
+    """配平感知的括号换行规整
+
+    只有「左右括号成对、且括号内去空白后非空」时才抹掉括号内的换行；
+    括号内为空（如「（含 \\n）」）说明该处内容确实不在本抽取通道，保留原样，
+    交抽取自检与二次核实处理，避免把「内容被抽到别处」的残缺文本洗成标准空括号，
+    进而误导审核规则判成「空括号/空项」。
+    """
+    if not isinstance(text, str) or not text:
+        return text if isinstance(text, str) else ""
+
+    def _fix(matched: "re.Match[str]") -> str:
+        raw: str = matched.group(0)
+        inner: str = raw[1:-1]
+        if not inner.strip():
+            return raw
+        return f"{raw[0]}{re.sub(r'[ \t]*\n+[ \t]*', '', inner)}{raw[-1]}"
+
+    return _PAIRED_BRACKET_RE.sub(_fix, text)
+
+
 def normalize_layout_text(text: str) -> str:
     """还原「标签-值被换行拆开」「括号内容被拆行」的版式假象
 
@@ -110,10 +135,8 @@ def normalize_layout_text(text: str) -> str:
 
     merged = _join_open_brackets(merged)
     result: str = "\n".join(merged)
-    # 括号内容被换行拆断：左括号后紧跟换行 / 右括号前有换行
-    result = re.sub(r"[（(]\s*\n+\s*", "（", result)
-    result = re.sub(r"[ \t]*\n+\s*([）)])", r"\1", result)
-    return result
+    # 括号内容被换行拆断：只在「括号配平且括号内确有内容」时规整换行
+    return _normalize_bracket_newlines(result)
 
 
 def _pair_cells(cells: List[str], fields: Dict[str, List[str]]) -> None:
