@@ -75,17 +75,17 @@ def test_merge_by_field_skips_systematic_and_language():
     assert len(merged) == 5
 
 
-def test_build_chunked_payload_keeps_exact_page_and_span():
-    """page 用模型给的精确页，pages 保留分片扫描范围"""
+def test_build_chunked_payload_moves_page_into_summary():
+    """页码并入 summary，不再单列 page/pages 字段"""
     chunk_items = [_item("委托单位", "3", "1-6", "家具城C座委托单位处内容残缺")]
     payload = _build_chunked_payload(chunk_items, [], {"scanned_chunks": 1})
     item = payload["non_compliant_items"][0]
-    assert item["page"] == "3"
-    assert item["pages"] == "1-6"
+    assert set(item) == {"aNo", "field", "type", "match", "summary"}
+    assert "（第3页）" in item["summary"]
 
 
-def test_build_chunked_payload_preserves_count_and_details():
-    """已合并条目（count/details）经过输出组装时不被丢弃"""
+def test_build_chunked_payload_keeps_count_info_in_summary():
+    """已合并条目的处数信息保留在 summary 中，count/details 字段不再输出"""
     merged_item = {
         "field": "委托单位",
         "summary": "共 3 处：1) 内容残缺（第2页）；2) 名称截断（第5页）",
@@ -97,9 +97,8 @@ def test_build_chunked_payload_preserves_count_and_details():
     }
     payload = _build_chunked_payload([merged_item], [], {"scanned_chunks": 1})
     item = payload["non_compliant_items"][0]
-    assert item["count"] == 3
-    assert len(item["details"]) == 3
-    assert item["page"] == "2-9"
+    assert set(item) == {"aNo", "field", "type", "match", "summary"}
+    assert "共 3 处" in item["summary"]
 
 
 def test_issue_reduce_node_merges_field_and_language():

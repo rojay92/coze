@@ -188,3 +188,34 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             }
         )
     return merged + others
+
+
+# 审核结果对外字段：页码、处数、明细等辅助信息统一写进 summary，不再单列字段
+AUDIT_ITEM_FIELDS: Tuple[str, ...] = ("aNo", "field", "type", "match", "summary")
+_PAGE_REF_IN_SUMMARY_RE = re.compile(r"第\s*\d{1,4}\s*页|\d{1,4}\s*[-–~—]\s*\d{1,4}\s*页")
+
+
+def slim_audit_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """裁剪审核条目字段，仅保留 aNo/field/type/match/summary
+
+    - 页码（page/pages）若未出现在 summary 中，追加「（第X页）」后输出；
+    - scope/occurrences/count/details 等辅助字段一律丢弃，页码与明细已在 summary 里体现。
+    """
+    slim: List[Dict[str, Any]] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        summary = str(raw.get("summary", "") or "").strip()
+        page = str(raw.get("page", "") or "").strip() or str(raw.get("pages", "") or "").strip()
+        if page and not _PAGE_REF_IN_SUMMARY_RE.search(summary):
+            summary = f"{summary}（第{page}页）" if summary else f"第{page}页内容异常"
+        slim.append(
+            {
+                "aNo": len(slim) + 1,
+                "field": str(raw.get("field", "") or "").strip(),
+                "type": str(raw.get("type", "") or "").strip() or "其他",
+                "match": str(raw.get("match", "") or "").strip() or "不通过",
+                "summary": summary,
+            }
+        )
+    return slim

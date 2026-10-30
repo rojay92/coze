@@ -299,10 +299,31 @@ def _shorten_text(value: Any, limit: int) -> str:
     return text[: max(0, limit - 1)] + "…"
 
 
+_COUNT_IN_SUMMARY_RE = re.compile(r"共\s*(\d+)\s*处")
+_PAGE_REF_RE = re.compile(r"第\s*(\d{1,4})\s*页")
+_PAGE_RANGE_RE = re.compile(r"(\d{1,4})\s*[-–~—]\s*(\d{1,4})\s*页")
+
+
+def _item_count(item: Dict[str, Any]) -> int:
+    """条目处数：优先取 count 字段，缺失时解析 summary 中的「共N处」"""
+    raw = item.get("count")
+    if isinstance(raw, int) and raw > 0:
+        return raw
+    match = _COUNT_IN_SUMMARY_RE.search(str(item.get("summary", "") or ""))
+    if match:
+        return max(1, int(match.group(1)))
+    return 1
+
+
 def _item_page_numbers(item: Dict[str, Any]) -> List[int]:
-    """取条目中出现的全部页码数字"""
-    raw = f"{item.get('pages', '') or ''} {item.get('page', '') or ''}"
-    return [int(num) for num in re.findall(r"\d+", raw)]
+    """取条目中出现的全部页码数字（page/pages 缺失时从 summary 中解析）"""
+    raw = f"{item.get('pages', '') or ''} {item.get('page', '') or ''}".strip()
+    numbers: List[int] = [int(num) for num in re.findall(r"\d+", raw)]
+    summary = str(item.get("summary", "") or "")
+    numbers.extend(int(num) for num in _PAGE_REF_RE.findall(summary))
+    for start, end in _PAGE_RANGE_RE.findall(summary):
+        numbers.extend([int(start), int(end)])
+    return numbers
 
 
 def _page_span(items: List[Dict[str, Any]]) -> str:
@@ -376,9 +397,8 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
         places = 0
         for item in valid:
             single = dict(item)
-            raw_count = single.get("count")
-            count = int(raw_count) if isinstance(raw_count, int) and raw_count > 0 else 1
-            single["count"] = count
+            single["count"] = _item_count(single)
+            count = single["count"]
             places += count
             single_items.append(single)
         return single_items, places
@@ -415,8 +435,7 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
         # 组内条目可能已被上游按「字段」聚合过，处数按 count 累加而不是按条目数
         group_places = 0
         for item in group:
-            raw_count = item.get("count")
-            group_places += int(raw_count) if isinstance(raw_count, int) and raw_count > 0 else 1
+            group_places += _item_count(item)
         places += group_places
         merged.append(
             {
@@ -431,6 +450,31 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
             }
         )
     return merged, places
+
+
+def _slim_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """裁剪最终审核条目字段，仅保留 aNo/field/type/match/summary
+
+    页码与逐处明细已在 summary 中体现，page/pages/scope/count/occurrences/details 不再输出。
+    """
+    slim: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        summary = str(item.get("summary", "") or "").strip()
+        page = str(item.get("page", "") or "").strip() or str(item.get("pages", "") or "").strip()
+        if page and not _PAGE_REF_RE.search(summary) and not _PAGE_RANGE_RE.search(summary):
+            summary = f"{summary}（第{page}页）" if summary else f"第{page}页内容异常"
+        slim.append(
+            {
+                "aNo": len(slim) + 1,
+                "field": str(item.get("field", "") or "").strip(),
+                "type": str(item.get("type", "") or "").strip(),
+                "match": str(item.get("match", "") or "").strip() or "不通过",
+                "summary": summary,
+            }
+        )
+    return slim
 
 
 def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:
@@ -462,7 +506,8 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
 
     result: Dict[str, Any] = {"status": merged_status, "total_count": total_count}
     if merged_items:
-        result["non_compliant_items"] = merged_items
+        # 页码、处数与明细均已写入 summary，对外仅保留 aNo/field/type/match/summary
+        result["non_compliant_items"] = _slim_items(merged_items)
 
     return json.dumps(result, ensure_ascii=False)
 

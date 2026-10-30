@@ -168,11 +168,9 @@ def test_merge_contex_audit_output_shape() -> None:
     assert len(items) == 2
     assert [item["aNo"] for item in items] == [1, 2]
     typo = [item for item in items if item["type"] == "错别字"][0]
-    assert typo["count"] == 3
+    assert set(typo) == {"aNo", "field", "type", "match", "summary"}
     assert typo["summary"].startswith("共 3 处：1) 第3页「检侧」")
     assert "2) 第12页「检则」" in typo["summary"]
-    assert typo["page"] == "3-45"
-    assert len(typo["details"]) == 3
 
 
 def test_single_item_truncated_at_max_item_chars() -> None:

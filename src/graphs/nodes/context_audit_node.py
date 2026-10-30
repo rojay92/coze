@@ -11,7 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._audit_utils import build_result, clip_for_llm
-from graphs.nodes._issue_merge_helper import merge_language_items
+from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
 
 logger = logging.getLogger(__name__)
 
@@ -412,7 +412,8 @@ def context_audit_node(
 
     payload: Dict[str, Any] = {"status": status}
     if items:
-        payload["non_compliant_items"] = items
+        # 页码等信息已写入 summary，对外仅保留 aNo/field/type/match/summary
+        payload["non_compliant_items"] = slim_audit_items(items)
     if payload_failed_note:
         payload["partial_scan"] = True
         payload["error"] = "部分分片未成功扫描，一致性结论可能不完整"

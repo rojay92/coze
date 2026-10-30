@@ -12,7 +12,7 @@ from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page
+from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
 
 logger = logging.getLogger(__name__)
 
@@ -825,7 +825,8 @@ def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]]
     # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
     status = "通过" if not unique_items and _normalize_match(raw_status) == "不通过" else _normalize_status(raw_status, len(unique_items))
     return {
-        "non_compliant_items": unique_items,
+        # 页码等信息已写入 summary，对外仅保留 aNo/field/type/match/summary
+        "non_compliant_items": slim_audit_items(unique_items),
         "status": status,
     }
 
@@ -906,7 +907,7 @@ def _build_chunked_payload(
     else:
         status = "通过"
     return {
-        "non_compliant_items": items,
+        "non_compliant_items": slim_audit_items(items),
         "status": status,
     }
 
