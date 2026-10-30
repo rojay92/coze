@@ -125,6 +125,81 @@ def _is_footer_label_item(field: str, summary: str) -> bool:
     return bool(_PAGE_FOOTER_TEXT_RE.search(text))
 
 
+# 页码连续性类关键词：页码值、跳号/缺号/重号、缺页、空白页/重复页由确定性规则统一判定，
+# 模型侧同类条目一律丢弃，避免同一处缺陷被规则与模型各报一条
+_PAGE_CONTINUITY_HINTS: Tuple[str, ...] = (
+    "跳号",
+    "缺号",
+    "跳页",
+    "缺页",
+    "重号",
+    "页码不连续",
+    "页码连续",
+    "页序断裂",
+    "页序不连续",
+    "页序连续",
+    "编号中断",
+    "缺失页",
+    "跳转至",
+    "直接跳转",
+)
+# 页码「书写形式」白名单：这类矛盾规则判不了（拆断、格式、位置等），必须保留模型结论
+_PAGE_FORM_HINTS: Tuple[str, ...] = (
+    "拆断",
+    "拆开",
+    "断开",
+    "截断",
+    "续表",
+    "衔接",
+    "字号",
+    "字体",
+    "位置",
+    "居中",
+    "乱码",
+    "排版",
+    "空格",
+    "格式",
+    "书写",
+    "偏移",
+)
+
+
+def _page_owner_flags(rule_items: List[Dict[str, Any]]) -> Dict[str, bool]:
+    """规则是否已产出空白页/重复页结论（只有规则已判时，才丢弃模型同类条目）"""
+    text = "".join(str(item.get("summary", "") or "") for item in rule_items)
+    return {"blank": "空白页" in text, "duplicate": "重复页" in text}
+
+
+def _is_page_continuity_item(
+    field: str,
+    summary: str,
+    blank_owned: bool = False,
+    duplicate_owned: bool = False,
+) -> bool:
+    """判断是否为「页码连续性/缺页/重号/空白页/重复页」类条目
+
+    这类问题只有通读全文才能判定，统一由确定性规则（_page_number_items /
+    _page_missing_items / _blank_duplicate_page_items）产出，模型侧条目丢弃，
+    避免出现「页码标错」与「第N页缺失」两条同源结论。
+    书写形式矛盾（拆断、格式、位置等）不在丢弃范围内。
+    """
+    text = f"{field}{summary}"
+    page_scoped = _is_page_scoped(field) or bool(_PAGE_NO_TEXT_RE.search(text)) or "页码" in text or "页序" in text
+    if not page_scoped:
+        return False
+    if any(hint in text for hint in _PAGE_FORM_HINTS):
+        return False
+    if any(hint in text for hint in _PAGE_CONTINUITY_HINTS):
+        return True
+    if "不连续" in text and "页" in text:
+        return True
+    if blank_owned and "空白页" in text:
+        return True
+    if duplicate_owned and "重复页" in text:
+        return True
+    return False
+
+
 def _is_order_only_item(item: Dict[str, Any]) -> bool:
     """判断条目是否仅在描述页脚标注的书写先后差异（不构成不符合项）"""
     text = f"{item.get('field', '')}{item.get('summary', '')}"
@@ -757,6 +832,62 @@ def _body_page_bounds(layout: List[Dict[str, Any]]) -> Tuple[int, int, int]:
     return offset, body_total, last_body_physical
 
 
+def _body_printed_sequence(
+    layout: List[Dict[str, Any]], offset: int, last_body_physical: int
+) -> List[int]:
+    """取正文页范围内、按物理页序排列的印刷页码序列（缺标注的页跳过）"""
+    sequence: List[int] = []
+    for entry in layout:
+        physical = int(entry.get("physical", 0) or 0)
+        printed = entry.get("printed")
+        if physical <= offset or physical > last_body_physical:
+            continue
+        if isinstance(printed, int) and printed > 0:
+            sequence.append(printed)
+    return sequence
+
+
+def _sequence_defects(sequence: List[int]) -> Tuple[Dict[int, int], List[int]]:
+    """检测印刷页码序列的重号与缺号：返回（{重号页码: 出现次数}, 缺号列表）
+
+    与「逐页值比对」互补：逐页比对只能发现「某页标错」，
+    真实缺页（物理页被删除/合并）时逐页比对仍对齐，只能靠序列断裂发现。
+    """
+    counts: Dict[int, int] = {}
+    for value in sequence:
+        counts[value] = counts.get(value, 0) + 1
+    duplicates = {value: count for value, count in counts.items() if count > 1}
+    if not counts:
+        return duplicates, []
+    upper = max(counts)
+    missing = [number for number in range(1, upper + 1) if number not in counts]
+    return duplicates, missing
+
+
+def _duplicate_hint(duplicates: Dict[int, int]) -> str:
+    """重号描述：如「第15页出现2次」"""
+    return "、".join(
+        f"第{number}页出现{count}次" for number, count in sorted(duplicates.items())
+    )
+
+
+def _missing_hint(missing: List[int], sequence: List[int]) -> str:
+    """缺号位置描述：如「（第15页后直接为第17页）」，便于直接定位断点"""
+    if not missing:
+        return ""
+    first = missing[0]
+    before = [value for value in sequence if value < first]
+    after = [value for value in sequence if value > first]
+    parts: List[str] = []
+    if before:
+        parts.append(f"第{max(before)}页后")
+    if after:
+        parts.append(f"直接为第{min(after)}页")
+    if not parts:
+        return ""
+    return f"（{''.join(parts)}）"
+
+
 def _page_number_items(text: str) -> List[Dict[str, str]]:
     """核对页脚印刷页码与正文页序、标注总页数与正文实际页数
 
@@ -782,17 +913,33 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
         if isinstance(declared, int):
             totals.append(declared)
     items: List[Dict[str, str]] = []
+    sequence = _body_printed_sequence(layout, offset, last_body_physical)
+    duplicates, missing = _sequence_defects(sequence)
     if wrong:
         expected_pages = [pair[0] for pair in wrong]
         first_expected, first_printed = wrong[0]
         span = _page_span_text(expected_pages)
-        items.append(
-            _rule_item(
-                "页码",
-                "页码异常",
-                f"共{len(wrong)}处，涉及正文第{span}页，如正文第{first_expected}页标为第{first_printed}页（应为第{first_expected}页）",
-            )
+        summary = (
+            f"共{len(wrong)}处，涉及正文第{span}页，"
+            f"如正文第{first_expected}页标为第{first_printed}页（应为第{first_expected}页）"
         )
+        # 标错会连带产生重号/缺号，属同一处缺陷的不同表现：合并进同一条摘要，避免重复计数
+        side_effects: List[str] = []
+        if duplicates:
+            side_effects.append("并造成重号（" + _duplicate_hint(duplicates) + "）")
+        if missing:
+            side_effects.append(f"因此正文第{_page_span_text(missing)}页缺号{_missing_hint(missing, sequence)}")
+        if side_effects:
+            summary = f"{summary}；{'，'.join(side_effects)}"
+        items.append(_rule_item("页码", "页码异常", summary))
+    elif duplicates or missing:
+        # 无逐页标错但印刷页码序列本身断裂（真实缺页/重号），同样属页码异常
+        parts: List[str] = []
+        if duplicates:
+            parts.append(f"重号：{_duplicate_hint(duplicates)}")
+        if missing:
+            parts.append(f"缺号：正文第{_page_span_text(missing)}页缺失{_missing_hint(missing, sequence)}")
+        items.append(_rule_item("页码", "页码异常", "，".join(parts)))
     if totals:
         mismatched = [value for value in totals if value != body_total]
         if mismatched:
@@ -855,6 +1002,106 @@ def _page_missing_items(text: str) -> List[Dict[str, str]]:
     ]
 
 
+def _is_page_label_line(line: str) -> bool:
+    """该行是否仅为页脚/页眉的页码标注（「第X页 共Y页」「X/Y」「- X -」）
+
+    只认「整行几乎就是页码标注」的行：先去掉页码标注片段，再看残留字符数，
+    避免把「第5页正文：……」这类正常正文行当成页脚行删掉（否则整页会被误判为空白页）。
+    """
+    stripped = line.strip()
+    if not stripped or len(stripped) > 30:
+        return False
+    residual = stripped
+    for pattern in (_SIMPLE_PAGE_NO_RE, _SIMPLE_TOTAL_RE, _PAGE_FRACTION_RE):
+        residual = pattern.sub("", residual)
+    residual = re.sub(r"[\s\-—–_/\\、，,。.:：第页共]", "", residual)
+    return len(residual) <= 6
+
+
+def _strip_page_label_lines(body: str) -> str:
+    """去掉页脚/页眉的页码标注行（「第X页 共Y页」「X/Y」），只保留正文用于空白页判定"""
+    kept: List[str] = [line for line in body.split("\n") if not _is_page_label_line(line)]
+    return "\n".join(kept)
+
+
+def _page_body_texts(text: str) -> List[Tuple[int, Optional[int], str]]:
+    """按页标记切出（物理页序, 印刷页码, 去页码行后的页正文）"""
+    markers = list(_PAGE_MARKER_RE.finditer(text))
+    result: List[Tuple[int, Optional[int], str]] = []
+    for index, marker in enumerate(markers):
+        start = marker.end()
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(text)
+        body = text[start:end]
+        printed, _total = _label_of(body)
+        result.append((int(marker.group(1)), printed, _strip_page_label_lines(body)))
+    return result
+
+
+# 空白页判定阈值：去页码行后正文可见字符数少于该值视为页面无正文
+_BLANK_PAGE_MIN_CHARS = 15
+# 重复页判定的正文指纹最小长度（过短的页面正文不参与比对，避免空页互撞）
+_PAGE_FP_MIN_LEN = 40
+
+
+def _looks_like_figure_page(body: str) -> bool:
+    """含图/表/照片等版式内容的页面不判空白页（避免把插图页误判为空白）"""
+    return any(hint in body for hint in ("图", "表", "照片", "示意", "曲线"))
+
+
+def _blank_duplicate_page_items(text: str) -> List[Dict[str, str]]:
+    """空白页 / 重复页的确定性判定（页面物理性问题，由规则统一判定）
+
+    判定前提：该页页脚能抽出页码标注，说明该页文本层可用，
+    因此「有页码但无正文」才是真空白页，避免把扫描插图页误判为空白。
+    """
+    if not text:
+        return []
+    layout = _page_layout(text)
+    if len(layout) < 2:
+        return []
+    offset, body_total, last_body_physical = _body_page_bounds(layout)
+    if body_total < 2:
+        return []
+    blank_pages: List[int] = []
+    fingerprints: Dict[str, List[int]] = {}
+    for physical, printed, body in _page_body_texts(text):
+        if physical <= offset or physical > last_body_physical:
+            continue
+        expected = physical - offset
+        visible = re.sub(r"\s+", "", body)
+        if isinstance(printed, int) and len(visible) < _BLANK_PAGE_MIN_CHARS and not _looks_like_figure_page(body):
+            blank_pages.append(expected)
+        if len(visible) >= _PAGE_FP_MIN_LEN and not visible.startswith("续表"):
+            fingerprints.setdefault(visible[:80], []).append(expected)
+    items: List[Dict[str, str]] = []
+    # 全篇都「空白」说明是抽取失败而非页面空白，交给抽取质量通道处理，不在此误报
+    if blank_pages and len(blank_pages) < body_total:
+        span = _page_span_text(blank_pages)
+        items.append(
+            _rule_item(
+                "内容连续性",
+                "内容不连续",
+                f"共{len(blank_pages)}处，涉及正文第{span}页，页脚有页码标注但页面无正文内容，疑似空白页",
+            )
+        )
+    repeated = [pages for pages in fingerprints.values() if len(pages) > 1]
+    if repeated:
+        flat: List[int] = []
+        detail: List[str] = []
+        for pages in repeated:
+            flat.extend(pages)
+            detail.append("第" + "、第".join(str(page) for page in sorted(pages)) + "页正文完全一致")
+        span = _page_span_text(flat)
+        items.append(
+            _rule_item(
+                "内容连续性",
+                "内容不连续",
+                f"共{len(repeated)}处，涉及正文第{span}页，{'；'.join(detail)}，疑似重复页",
+            )
+        )
+    return items
+
+
 def _cn_to_int(value: str) -> int:
     """中文数字/阿拉伯数字转整数"""
     value = value.strip()
@@ -911,6 +1158,7 @@ def _rule_based_items(text: str) -> List[Dict[str, str]]:
     items.extend(_qty_items(text, offset))
     items.extend(_page_number_items(text))
     items.extend(_page_missing_items(text))
+    items.extend(_blank_duplicate_page_items(text))
     items.extend(_floor_items(text, offset))
     return items
 
@@ -931,6 +1179,10 @@ def _merge_bucket(item: Dict[str, Any]) -> str:
     type_name = str(item.get("type", "") or "").strip()
     field = str(item.get("field", "") or "")
     text = f"{field}{item.get('summary', '')}"
+    # 页码书写形式类问题（拆断/格式/位置）与值错误不是同一处缺陷，不并入页码合并桶，
+    # 否则会被「标错页码」的合并摘要吞掉而丢失
+    if any(hint in text for hint in _PAGE_FORM_HINTS) and ("页码" in text or "页脚" in text or "页眉" in text):
+        return ""
     if "总页数" in text and (type_name in _MERGE_ITEM_TYPES or _is_page_scoped(field) or "页码" in text):
         # 提示词 P1.2：总页数错单独成条、不按页合并、不列页范围，
         # 因此必须在白名单归一之前拆桶，否则会被 X 值错条目吞并
@@ -1142,6 +1394,7 @@ def _to_contex_payload(
     table_fields / extraction_quality 非空时对「字段缺失/空括号空项」类条目做真假缺失交叉校验（E）。
     """
     items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
+    owner_flags = _page_owner_flags(list(extra_items or []))
     items: List[Dict[str, Any]] = []
     if isinstance(items_raw, list):
         for raw in items_raw:
@@ -1160,6 +1413,9 @@ def _to_contex_payload(
                 summary = f"{field}不通过"
             if _is_footer_label_item(field, summary):
                 # 页脚页码标注类问题由规则统一判定，模型条目丢弃
+                continue
+            if _is_page_continuity_item(field, summary, owner_flags.get("blank", False), owner_flags.get("duplicate", False)):
+                # 页码连续性/缺页/重号/空白页/重复页由规则统一判定（单一 owner），模型条目丢弃
                 continue
             type_name = str(raw.get("type", "") or "").strip()
             if type_name not in TYPE_ENUM:
@@ -1280,9 +1536,19 @@ def _build_chunked_payload(
             push(raw)
     # 空括号/空项被模型误归为「字段缺失」时改判为格式异常（S11 口径）
     chunk_items = _reclassify_missing_field_items(chunk_items)
+    owner_flags = _page_owner_flags(rule_items)
     for raw in chunk_items:
-        if isinstance(raw, dict):
-            push(raw)
+        if not isinstance(raw, dict):
+            continue
+        # 页码连续性/缺页/重号/空白页/重复页由规则统一判定，模型条目丢弃（书写形式矛盾仍保留）
+        if _is_page_continuity_item(
+            str(raw.get("field", "") or ""),
+            str(raw.get("summary", "") or ""),
+            owner_flags.get("blank", False),
+            owner_flags.get("duplicate", False),
+        ):
+            continue
+        push(raw)
 
     # 错别字等语言类问题按「类」聚合为一条（details 保留逐处明细）
     items = merge_language_items(items)
