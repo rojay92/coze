@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 def doc_slice_node(state: DocSliceInput, config: RunnableConfig, runtime: Runtime[Context]) -> DocSliceOutput:
     """
     title: 报告长文档分片
-    desc: 按「页标记 > 换行 + 目标字符数」把报告全文切分为带页码定位的分片（目标 4500 字符/片，硬上限 6000），分片正文写入 /tmp 缓存，图状态只保留缓存键与统计。后续分片扫描节点按批次读取缓存逐片审核，解决长文档被头尾截断导致中间内容漏审的问题。
+    desc: 按「页标记 > 换行 + 目标字符数」把报告全文切分为带页码定位的分片（目标 4500 字符/片，硬上限 6000；有封面时不切分封面页，封面由封面审核节点单独审核），分片正文写入 /tmp 缓存，图状态只保留缓存键与统计。后续分片扫描节点按批次读取缓存逐片审核，解决长文档被头尾截断导致中间内容漏审的问题。
     integrations: 无
     """
     ctx = runtime.context
@@ -30,7 +30,8 @@ def doc_slice_node(state: DocSliceInput, config: RunnableConfig, runtime: Runtim
     if not isinstance(report_text, str):
         report_text = ""
 
-    chunks, stats = build_slices(report_text, fallback_key=state.reportId)
+    has_cover = str(state.hasCover or "").strip() == "是"
+    chunks, stats = build_slices(report_text, fallback_key=state.reportId, skip_cover=has_cover)
     key = str(stats.get("cache_key", "") or "")
     chunk_count = int(stats.get("chunk_count", 0) or 0)
     batch_count = int(stats.get("batch_count", 0) or 0)

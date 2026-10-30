@@ -762,6 +762,40 @@ def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]
     return merged
 
 
+_COVER_KEYWORD = "封面"
+_COVER_PAGE_MARK_RE = re.compile(r"【\s*第\s*1\s*页\s*】")
+_SECOND_PAGE_MARK_RE = re.compile(r"【\s*第\s*2\s*页\s*】")
+
+
+def is_cover_item(item: Dict[str, Any]) -> bool:
+    """判断审核条目是否针对封面页（封面由「封面审核」节点单独审核，格式审核不重复判定）"""
+    if not isinstance(item, dict):
+        return False
+    text = f"{item.get('field', '')}{item.get('summary', '')}"
+    return _COVER_KEYWORD in text
+
+
+def drop_cover_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """过滤封面相关条目，保证格式审核范围不含封面"""
+    return [item for item in items if isinstance(item, dict) and not is_cover_item(item)]
+
+
+def strip_cover_page(text: str) -> str:
+    """从全文文本中剔除封面页（【第1页】段），避免格式审核重复判断封面字段"""
+    if not isinstance(text, str) or not text:
+        return ""
+    match = _COVER_PAGE_MARK_RE.search(text)
+    if not match:
+        return text
+    start = match.start()
+    rest = text[start:]
+    second = _SECOND_PAGE_MARK_RE.search(rest)
+    end = start + second.start() if second else len(text)
+    stripped = text[:start] + text[end:]
+    # 只有封面一页时不做剔除，避免把整篇文本清空
+    return stripped if stripped.strip() else text
+
+
 def _to_contex_payload(result: Dict[str, Any], extra_items: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）"""
     items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
@@ -936,10 +970,21 @@ def _report_valid(report_text: str, report_data: Any) -> bool:
     return _has_structured_content(report_data)
 
 
+def _drop_cover_from_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """从大模型结果中剔除封面类条目（封面由封面审核节点单独审核）"""
+    if not isinstance(result, dict):
+        return result
+    items = result.get("non_compliant_items")
+    if isinstance(items, list):
+        result = dict(result)
+        result["non_compliant_items"] = drop_cover_items(items)
+    return result
+
+
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -962,8 +1007,11 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             InvalidRpt=invalid_flag,
         )
 
+    # 封面由「封面审核」节点单独审核，格式审核范围不含封面；页码基准仍按全文计算
+    has_cover = str(state.hasCover or "").strip() == "是"
+
     # 确定性规则始终扫全文（零 token，可判定页码连续性、错别字词表等）
-    rule_items = _rule_based_items(report_text)
+    rule_items = drop_cover_items(_rule_based_items(report_text))
     if rule_items:
         logger.info("文档内容格式审核：确定性规则命中 %d 项", len(rule_items))
 
@@ -976,6 +1024,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             for item in (state.chunkIssues if isinstance(state.chunkIssues, list) else [])
             if isinstance(item, dict) and str(item.get("scope", "") or "format") in ("format", "language")
         ]
+        chunk_items = drop_cover_items(chunk_items)
         payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage))
         logger.info(
             "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
@@ -990,13 +1039,14 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         )
 
     # ---- 回退模式：无分片结果时沿用整篇审核（头尾截断 + 覆盖度提示） ----
+    llm_text = strip_cover_page(report_text) if has_cover else report_text
     result, llm_error = safe_call_review_llm(
         ctx, config,
-        {"reportText": clip_for_llm(report_text, title="报告全文"), "structured_data": state.reportData},
+        {"reportText": clip_for_llm(llm_text, title="报告全文"), "structured_data": state.reportData},
     )
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
-    payload = _to_contex_payload(result, rule_items)
+    payload = _to_contex_payload(_drop_cover_from_result(result), rule_items)
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
         payload["status"] = "待确认"

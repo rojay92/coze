@@ -149,8 +149,15 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
     return chunks
 
 
-def build_slices(text: str, fallback_key: str = "") -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+def build_slices(
+    text: str,
+    fallback_key: str = "",
+    skip_cover: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """构建分片列表与统计信息
+
+    skip_cover: 为 True 时不把封面页（第1页）切进任何分片——封面由「封面审核」节点单独审核，
+    避免内容格式审核重复判断封面字段（如把封面字段判成缺失）。
 
     返回：
     - chunks: [{chunk_id, pages, page_start, page_end, char_start, char_end, text, meaningful_chars, skip}]
@@ -163,6 +170,9 @@ def build_slices(text: str, fallback_key: str = "") -> Tuple[List[Dict[str, Any]
     if segments:
         page_source = "marker"
         page_count = max(page_no for page_no, _ in segments)
+        if skip_cover:
+            # 封面页不参与切分（页数统计仍按全文，保证页码基准不变）
+            segments = [(page_no, page_text) for page_no, page_text in segments if page_no != 1]
         raw_chunks = _merge_pages_into_chunks(segments)
     else:
         page_source = "estimated"

@@ -329,6 +329,7 @@ class CoverAuditOutput(BaseModel):
 class FormatAuditInput(BaseModel):
     """文档内容格式审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为是时格式审核范围不含封面，封面由封面审核节点单独审核")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，不再整篇入模）")
@@ -806,6 +807,7 @@ class EntrustFetchOutput(BaseModel):
 class DocSliceInput(BaseModel):
     """长文档分片节点输入"""
     reportText: str = Field(default="", description="报告全文文本（优先复用已解析内容）")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为是时分片不包含封面页，封面由封面审核节点单独审核")
     reportLibrary: list = Field(default=[], description="报告知识库文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（用于缓存键兜底）")
 

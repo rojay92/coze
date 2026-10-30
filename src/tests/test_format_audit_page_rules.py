@@ -1,8 +1,14 @@
 """格式审核页码/总页数确定性规则单测（P1：页码类问题不再依赖大模型）"""
 from typing import List, Tuple
 
+from graphs.nodes._doc_slice_helper import build_slices
 from graphs.nodes._input_extract_helper import _paginate_by_footer
-from graphs.nodes.format_audit_node import _page_missing_items, _page_number_items
+from graphs.nodes.format_audit_node import (
+    _page_missing_items,
+    _page_number_items,
+    drop_cover_items,
+    strip_cover_page,
+)
 
 
 def _paged_doc(pages: List[Tuple[str, str]]) -> str:
@@ -146,3 +152,31 @@ def test_footer_split_by_newline_not_reported_missing() -> None:
     text = _paged_doc([("正文一", "第1\n页 共\n2\n页"), ("正文二", "第\n2\n页 共2页")])
     assert _page_missing_items(text) == []
     assert _page_number_items(text) == []
+
+
+def test_strip_cover_page_removes_first_page_only() -> None:
+    """格式审核不审封面：整篇入模前剔除【第1页】封面段，正文页保留"""
+    text = _paged_doc([("封面 报告编号：BG001", ""), ("正文一", "第1页 共1页")])
+    stripped = strip_cover_page(text)
+    assert "封面 报告编号" not in stripped
+    assert "正文一" in stripped
+
+
+def test_drop_cover_items_filters_cover_findings() -> None:
+    """封面类问题条目被过滤，正文页问题保留"""
+    items = [
+        {"field": "报告编号、工程名称", "match": "不通过", "summary": "第1页封面处报告编号、工程名称字段为空", "type": "字段缺失"},
+        {"field": "第3章", "match": "不通过", "summary": "‘混泥土强度’→‘混凝土强度’", "type": "错别字"},
+    ]
+    kept = drop_cover_items(items)
+    assert len(kept) == 1
+    assert kept[0]["field"] == "第3章"
+
+
+def test_build_slices_skips_cover_page_when_has_cover() -> None:
+    """有封面时分片不包含封面页，页数统计仍按全文"""
+    text = _paged_doc([("封面", ""), ("正文一", "第1页 共2页"), ("正文二", "第2页 共2页")])
+    chunks, stats = build_slices(text, fallback_key="cover_case", skip_cover=True)
+    assert stats["page_count"] == 3
+    assert all("封面" not in chunk["text"] for chunk in chunks)
+    assert any("正文一" in chunk["text"] for chunk in chunks)
