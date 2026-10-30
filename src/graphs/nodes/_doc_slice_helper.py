@@ -31,6 +31,8 @@ MIN_MEANINGFUL_CHARS = 40
 AVG_CHARS_PER_PAGE = 1200
 # 每个批次并发扫描的分片数
 BATCH_SIZE = 4
+# 分片结构版本：新增 page_spans 后递增，读缓存时据此判断是否为旧结构（旧缓存无页内偏移）
+CHUNK_SCHEMA = 2
 
 # 扫描件 OCR 链路写入的页标记： 【第3页】
 _PAGE_MARKER_RE = re.compile(r"【\s*第\s*(\d+)\s*页\s*】")
@@ -98,16 +100,35 @@ def _split_by_chars(text: str, target: int = TARGET_CHARS, hard_limit: int = MAX
     return [piece for piece in pieces if piece.strip()]
 
 
+def _estimated_spans(piece_len: int, page_start: int, page_end: int) -> List[Dict[str, int]]:
+    """无页标记时按页数均分字符区间，生成近似 page_spans（页码本身为估算值）"""
+    if piece_len <= 0 or page_start <= 0 or page_end < page_start:
+        return []
+    page_total: int = page_end - page_start + 1
+    step: float = piece_len / page_total
+    spans: List[Dict[str, int]] = []
+    for index in range(page_total):
+        start: int = int(round(index * step))
+        end: int = piece_len if index == page_total - 1 else int(round((index + 1) * step))
+        spans.append({"page": page_start + index, "start": start, "end": end})
+    return spans
+
+
 def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, Any]]:
-    """把页文本按目标字符数合并为分片，记录页码范围"""
+    """把页文本按目标字符数合并为分片，记录页码范围与页内字符区间
+
+    page_spans 记录「分片正文中该页所占的 [start, end) 偏移」，供下游判重规则把命中的行
+    反查回真实页码，避免拿「分片页范围」冒充「问题所在页」。
+    """
     chunks: List[Dict[str, Any]] = []
     buffer: List[str] = []
     buffer_len = 0
     page_start = 0
     page_end = 0
+    spans: List[Dict[str, int]] = []
 
     def flush() -> None:
-        nonlocal buffer, buffer_len, page_start, page_end
+        nonlocal buffer, buffer_len, page_start, page_end, spans
         if not buffer:
             return
         content = "".join(buffer)
@@ -116,6 +137,7 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
                 "pages": str(page_start) if page_start == page_end else f"{page_start}-{page_end}",
                 "page_start": page_start,
                 "page_end": page_end,
+                "page_spans": spans,
                 "text": content,
             }
         )
@@ -123,6 +145,7 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
         buffer_len = 0
         page_start = 0
         page_end = 0
+        spans = []
 
     for page_no, page_text in segments:
         if len(page_text) > MAX_CHUNK_CHARS:
@@ -134,6 +157,7 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
                         "pages": str(page_no),
                         "page_start": page_no,
                         "page_end": page_no,
+                        "page_spans": [{"page": page_no, "start": 0, "end": len(piece)}],
                         "text": piece,
                     }
                 )
@@ -143,10 +167,30 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
         if not buffer:
             page_start = page_no
         page_end = page_no
+        spans.append({"page": page_no, "start": buffer_len, "end": buffer_len + len(page_text)})
         buffer.append(page_text)
         buffer_len += len(page_text)
     flush()
     return chunks
+
+
+def _clean_spans(raw: Any) -> List[Dict[str, int]]:
+    """校验并归一页内字符区间，丢弃脏数据（缺页号/区间非法）"""
+    spans: List[Dict[str, int]] = []
+    if not isinstance(raw, list):
+        return spans
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        page = item.get("page")
+        start = item.get("start")
+        end = item.get("end")
+        if not isinstance(page, int) or page <= 0:
+            continue
+        if not isinstance(start, int) or not isinstance(end, int) or end <= start:
+            continue
+        spans.append({"page": page, "start": start, "end": end})
+    return spans
 
 
 def build_slices(
@@ -188,6 +232,8 @@ def build_slices(
                     "pages": str(page_start) if page_start == page_end else f"{page_start}-{page_end}",
                     "page_start": page_start,
                     "page_end": page_end,
+                    # 无页标记时页码本身是估算值，按页数均分字符区间作为近似映射
+                    "page_spans": _estimated_spans(piece_len, page_start, page_end),
                     "text": piece,
                 }
             )
@@ -206,6 +252,7 @@ def build_slices(
                 "pages": str(item.get("pages", "") or ""),
                 "page_start": int(item.get("page_start", 0) or 0),
                 "page_end": int(item.get("page_end", 0) or 0),
+                "page_spans": _clean_spans(item.get("page_spans")),
                 "char_start": cursor,
                 "char_end": cursor + len(content),
                 "text": content,
@@ -224,6 +271,7 @@ def build_slices(
         "skipped_chunks": sum(1 for chunk in chunks if chunk.get("skip")),
         "target_chars": TARGET_CHARS,
         "cache_key": cache_key(raw, fallback_key),
+        "chunk_schema": CHUNK_SCHEMA,
     }
     return chunks, stats
 

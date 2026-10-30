@@ -58,8 +58,11 @@ def test_similar_line_groups_ignores_varied_content() -> None:
     assert similar_line_groups(_normal_text(8)) == []
 
 
-def test_rule_signals_flags_duplication() -> None:
-    assert rule_signals(_dup_text(12))
+def test_rule_signals_ignores_template_duplication() -> None:
+    """同模板、不同编号的记录行只作提示（模板化重复），不再作为「内容重复」强信号"""
+    repeated = [signal for signal in rule_signals(_dup_text(12)) if "重复" in signal]
+    assert repeated == []
+    assert any("模板化" in hint for hint in hint_signals(_dup_text(12)))
 
 
 def test_rule_signals_clean_on_normal_text() -> None:
@@ -125,19 +128,28 @@ def test_field_level_excerpt_includes_head_and_anchor() -> None:
 # ---------------- 重复问题融合 ----------------
 
 
-def test_merge_duplication_collapses_duplicate_items() -> None:
-    raw = [
-        {
-            "chunk_id": i,
-            "pages": f"{i * 4}-{i * 4 + 4}",
-            "field": "检测过程记录条文",
-            "summary": "本片段内存在 30 条同源重复条文（1 组，最长一组 30 条）",
-            "type": "其他",
-            "scope": "context",
-            "match": "不通过",
-        }
-        for i in range(1, 6)
-    ]
+def test_merge_duplication_collapses_rule_groups() -> None:
+    """规则条目按组指纹跨分片去重：同一组重复只算一处，页码取真实命中页"""
+    raw = []
+    for i in range(1, 6):
+        key = "shared-key" if i <= 3 else f"key-{i}"
+        raw.append(
+            {
+                "chunk_id": i,
+                "pages": f"{i * 4}-{i * 4 + 4}",
+                "field": "检测过程记录重复",
+                "summary": "本片段检出 2 条文字一致的重复行（1 组）：A：某条记录；B：某条记录",
+                "type": "其他",
+                "scope": "context",
+                "match": "不通过",
+                "source": "rule",
+                "dup_key": [key],
+                "dup_evidence": "verbatim",
+                "dup_pages": [i * 4, i * 4 + 2],
+                "dup_group_size": [2],
+                "dup_samples": [["某条记录文字", "某条记录文字"]],
+            }
+        )
     raw.append(
         {
             "chunk_id": 9,
@@ -150,8 +162,32 @@ def test_merge_duplication_collapses_duplicate_items() -> None:
         }
     )
     merged = _merge_duplication(raw)
-    dup_items = [m for m in merged if "重复" in str(m.get("field", "")) and "检测过程" in str(m.get("field", ""))]
+    dup_items = [item for item in merged if item.get("field") == "检测过程记录重复"]
     assert len(dup_items) == 1
-    assert "150" in str(dup_items[0].get("summary")) or "共 5" in str(dup_items[0].get("summary")) or "5" in str(dup_items[0].get("summary"))
-    assert any("章节标题" == str(m.get("field")) for m in merged)
+    # 分片 1-3 属同一组（去重后 1 组），分片 4、5 各 1 组 → 共 3 组
+    assert "3 组" in str(dup_items[0].get("summary"))
+    assert "第 4、6" in str(dup_items[0].get("summary"))
+    assert dup_items[0].get("match") == "不通过"
+    assert dup_items[0].get("dup_pages") == [4, 6, 8, 10, 12, 14, 16, 18, 20, 22]
+    assert any("章节标题" == str(item.get("field")) for item in merged)
     assert len(merged) == 2
+
+
+def test_merge_duplication_downgrades_model_items() -> None:
+    """模型自报的重复条目（无 dup_key/无证据）不计处数，一律降级为待确认"""
+    raw = [
+        {
+            "chunk_id": i,
+            "pages": f"{i * 4}-{i * 4 + 4}",
+            "field": "检测过程记录条文",
+            "summary": "本片段内存在 30 条同源重复条文（1 组，最长一组 30 条）",
+            "type": "其他",
+            "scope": "context",
+            "match": "不通过",
+        }
+        for i in range(1, 6)
+    ]
+    merged = _merge_duplication(raw)
+    assert len(merged) == 5
+    assert all(item.get("match") == "待确认" for item in merged)
+    assert all(str(item.get("summary")).startswith("【模型疑点·未核实】") for item in merged)

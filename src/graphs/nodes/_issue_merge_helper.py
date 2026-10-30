@@ -462,7 +462,9 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 # 审核结果对外字段：页码、处数、明细等辅助信息统一写进 summary，不再单列字段
 AUDIT_ITEM_FIELDS: Tuple[str, ...] = ("aNo", "field", "type", "match", "summary")
-_PAGE_REF_IN_SUMMARY_RE = re.compile(r"第\s*\d{1,4}\s*页|\d{1,4}\s*[-–~—]\s*\d{1,4}\s*页")
+_PAGE_REF_IN_SUMMARY_RE = re.compile(
+    r"第\s*\d{1,4}(?:\s*[、,，]\s*\d{1,4})*\s*页|\d{1,4}\s*[-–~—]\s*\d{1,4}\s*页"
+)
 
 
 def slim_audit_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

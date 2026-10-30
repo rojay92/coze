@@ -20,8 +20,8 @@ from graphs.nodes._prescreen_helper import (
     data_duplicate_groups,
     hint_signals,
     is_low_value,
+    load_dup_config,
     rule_signals,
-    similar_line_groups,
 )
 from graphs.nodes._doc_slice_helper import BATCH_SIZE, get_batch
 from graphs.nodes._llm_helper import call_review_llm
@@ -126,6 +126,7 @@ def _normalize_item(raw: Any, chunk: Dict[str, Any]) -> Optional[Dict[str, Any]]
         "page": page,
         "scope": scope,
         "match": "不通过",
+        "source": "model",
     }
 
 
@@ -270,14 +271,87 @@ def _scan_whole_chunk(
     return outcome
 
 
+def _page_text(pages: List[int]) -> str:
+    """把真实页码集合拼成可读页范围（用于 page/pages 字段与排序）"""
+    clean: List[int] = sorted({page for page in pages if page > 0})
+    if not clean:
+        return ""
+    if len(clean) == 1:
+        return str(clean[0])
+    return f"{clean[0]}-{clean[-1]}"
+
+
+def _sample_page(group: Dict[str, Any], index: int) -> str:
+    """取组内第 index 行的真实页码文案"""
+    pages = group.get("pages")
+    if not isinstance(pages, list) or index >= len(pages):
+        return ""
+    page = pages[index]
+    if isinstance(page, int) and page > 0:
+        return f"（第{page}页）"
+    return ""
+
+
+def _build_dup_issue(chunk: Dict[str, Any], groups: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """把数据级重复组转成一条「检测过程记录重复」问题（含真实页码与原文样本）"""
+    real_pages: List[int] = []
+    keys: List[str] = []
+    counts: List[int] = []
+    samples: List[List[str]] = []
+    for group in groups:
+        pages = group.get("real_pages")
+        if isinstance(pages, list):
+            for page in pages:
+                if isinstance(page, int) and page > 0 and page not in real_pages:
+                    real_pages.append(page)
+        keys.append(str(group.get("key", "") or ""))
+        counts.append(int(group.get("count", 0) or 0))
+        lines = group.get("lines")
+        samples.append([str(line) for line in lines[:2]] if isinstance(lines, list) else [])
+
+    first: Dict[str, Any] = groups[0] if groups else {}
+    first_lines = first.get("lines")
+    sample_a: str = str(first_lines[0]) if isinstance(first_lines, list) and first_lines else ""
+    sample_b: str = str(first_lines[1]) if isinstance(first_lines, list) and len(first_lines) > 1 else sample_a
+    evidence: str = str(first.get("evidence", "data") or "data")
+    total_lines: int = sum(counts)
+    summary: str = (
+        f"本片段检出 {total_lines} 条文字一致的重复行（{len(groups)} 组，最长一组 {max(counts) if counts else 0} 条）："
+        f"A：{sample_a}{_sample_page(first, 0)}；B：{sample_b}{_sample_page(first, 1)}"
+    )
+    if evidence != "verbatim":
+        summary += "；A、B 仅空格/标点差异，数值与文字一致"
+
+    real_page_text: str = _page_text(real_pages)
+    return {
+        "chunk_id": int(chunk.get("chunk_id", 0) or 0),
+        "pages": str(chunk.get("pages", "") or ""),
+        "field": "检测过程记录重复",
+        "summary": summary,
+        "type": "其他",
+        "page": real_page_text or str(chunk.get("pages", "") or ""),
+        "scope": "context",
+        "match": "不通过",
+        "source": "rule",
+        "dup_key": keys,
+        "dup_evidence": evidence,
+        "dup_pages": sorted(real_pages),
+        "dup_group_size": counts,
+        "dup_samples": samples,
+    }
+
+
 def _process_chunk(
     ctx: Context,
     deep_config: RunnableConfig,
     prescreen_config: RunnableConfig,
     chunk: Dict[str, Any],
+    dup_cfg: Dict[str, Any],
 ) -> Dict[str, Any]:
     """两阶段处理单个分片：规则强信号 → 低信息量 → 轻量模型标记可疑点 → 强模型只确认可疑窗口"""
     text = str(chunk.get("text", "") or "")
+    raw_spans = chunk.get("page_spans")
+    page_spans: List[Dict[str, Any]] = raw_spans if isinstance(raw_spans, list) else []
     outcome: Dict[str, Any] = {
         "status": "scan",
         "issues": [],
@@ -287,38 +361,14 @@ def _process_chunk(
     }
 
     # 阶段一之 A：强信号命中 → 精审；仅「数据级重复」由规则确定性产出问题
-    signals = rule_signals(text)
-    hints = hint_signals(text) + signals
+    signals = rule_signals(text, page_spans, dup_cfg)
+    hints = hint_signals(text, page_spans, dup_cfg) + signals
     if signals:
-        dup_groups: List[Dict[str, Any]] = data_duplicate_groups(text)
+        dup_groups: List[Dict[str, Any]] = data_duplicate_groups(text, page_spans, dup_cfg)
         if dup_groups:
-            # 只有「数值也相同」的重复才由规则确定性判定；模板相同（记录表）不再产出问题
-            pages: str = str(chunk.get("pages", "") or "")
-            first: List[str] = list(dup_groups[0].get("lines", []))
-            head_line: str = first[0] if first else ""
-            second_line: str = first[1] if len(first) > 1 else head_line
-            evidence: str = str(dup_groups[0].get("evidence", "data"))
-            total_lines: int = sum(int(group.get("count", 0) or 0) for group in dup_groups)
-            summary = (
-                f"本片段检出 {total_lines} 条文字一致的重复行（{len(dup_groups)} 组）："
-                f"A：{head_line}（第{pages}页）；B：{second_line}（第{pages}页）"
-            )
-            if evidence != "verbatim":
-                summary += "；A、B 仅空格/标点差异，数值与文字一致"
-            outcome["issues"] = [
-                {
-                    "chunk_id": int(chunk.get("chunk_id", 0) or 0),
-                    "pages": pages,
-                    "field": "检测过程记录重复",
-                    "summary": summary,
-                    "type": "其他",
-                    "page": pages,
-                    "scope": "context",
-                    "match": "不通过",
-                    "dup_key": [str(group.get("key", "")) for group in dup_groups],
-                    "dup_evidence": evidence,
-                }
-            ]
+            # 只有「整行文字与数值都一致（且跨页）」的重复才由规则确定性判定；
+            # 模板相同（记录表）、同页重复（抽取伪影）均不产出结论。
+            outcome["issues"] = [_build_dup_issue(chunk, dup_groups)]
             focus_chunk: Dict[str, Any] = dict(chunk)
             focus_chunk["text"] = _build_repeat_focus_text(
                 text, [list(group.get("lines", [])) for group in dup_groups]
@@ -378,6 +428,8 @@ def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runt
     prescreen_config: Dict[str, Any] = {"metadata": {"llm_cfg": prescreen_cfg_path}}
 
     target = [chunk for chunk in batch if not bool(chunk.get("skip"))]
+    # 判重阈值每批次加载一次（配置缺失/非法时内部回退默认值，不阻断审核）
+    dup_cfg: Dict[str, Any] = load_dup_config()
     # 跳过的分片（空白/目录点线）仍计入覆盖度，但不产生模型调用
     for chunk in batch:
         if bool(chunk.get("skip")):
@@ -385,7 +437,10 @@ def scan_batch_node(state: ChunkLoopState, config: RunnableConfig, runtime: Runt
 
     if target:
         with ThreadPoolExecutor(max_workers=min(BATCH_WORKERS, len(target))) as executor:
-            futures = [executor.submit(_process_chunk, ctx, deep_config, prescreen_config, chunk) for chunk in target]
+            futures = [
+                executor.submit(_process_chunk, ctx, deep_config, prescreen_config, chunk, dup_cfg)
+                for chunk in target
+            ]
             for index, future in enumerate(futures):
                 chunk = target[index]
                 try:

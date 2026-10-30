@@ -1,0 +1,11 @@
+{
+  "min_len": 25,
+  "min_group": 2,
+  "max_groups": 3,
+  "cross_page_only": true,
+  "fixed_line_min_pages": 3,
+  "fixed_line_edge_lines": 3,
+  "similar_ratio": 0.95,
+  "similar_max_pairs": 20,
+  "note": "「检测过程记录重复」判定阈值。min_len：参与判重的最短行字符数；min_group：成组判重的最少行数；max_groups：单条结论最多列出的组数；cross_page_only：只把跨页重复判为复制粘贴（同页重复多为表格/版式抽取伪影，仅提示）；fixed_line_min_pages / fixed_line_edge_lines：一行在多页的页首页尾出现即视为页眉页脚等固定行，不参与判重；similar_ratio / similar_max_pairs：近似重复仅作提示的相似度阈值与最大对数。判重指纹为整行归一化文本（保留数字），不截断，因此仅模板相同、数值不同的记录行不会被判重复。"
+}

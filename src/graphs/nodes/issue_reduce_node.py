@@ -128,13 +128,27 @@ _DUPLICATION_KEYWORDS = (
 )
 # 合并后摘要里最多列出的页码个数
 MAX_PAGES_IN_SUMMARY = 8
+# 这些类型的「重复」是各自维度的独立问题（页码重号、编号重号等），不并入「内容重复」
+_DUP_EXCLUDE_TYPES = ("页码异常", "页眉页脚异常", "编号不一致", "章节序号异常", "字段缺失")
 
 
 def _is_duplication_item(item: Dict[str, Any]) -> bool:
-    """判断是否为「内容重复」类问题"""
+    """判断是否为「内容重复」类问题
+
+    - 带 dup_key 的规则条目：直接认定（规则是重复判定的单一 owner）；
+    - 模型条目：要求 field 或 summary 明确指向内容重复，且不属于页码/编号等独立维度。
+    """
+    if _dup_group_keys(item):
+        return True
     summary = str(item.get("summary", "") or "")
     if "重复" not in summary:
         return False
+    type_name = str(item.get("type", "") or "").strip()
+    if type_name in _DUP_EXCLUDE_TYPES:
+        return False
+    field_text = str(item.get("field", "") or "")
+    if "重复" in field_text:
+        return True
     return any(keyword in summary for keyword in _DUPLICATION_KEYWORDS)
 
 
@@ -147,70 +161,121 @@ def _dup_group_keys(item: Dict[str, Any]) -> List[str]:
 
 
 def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """把各分片各报一次的「内容重复」问题合并成一条，按重复组指纹去重并保留并列证据"""
-    duplicated: List[Dict[str, Any]] = []
+    """把各分片各报一次的「内容重复」问题合并成一条
+
+    口径（与规则侧单一 owner 对齐）：
+    1. 带 `dup_key` 的规则条目：按组指纹跨分片去重，组数即「处数」；
+    2. 无 `dup_key` 的模型条目：不计处数、一律降级为「待确认（未核实）」；
+    3. 只有拿到 verbatim/data 级证据才判「不通过」，否则「待确认」。
+    """
+    rule_items: List[Tuple[Dict[str, Any], List[str]]] = []
+    model_items: List[Dict[str, Any]] = []
     others: List[Dict[str, Any]] = []
     for item in items:
-        if _is_duplication_item(item):
-            duplicated.append(item)
-        else:
+        if not _is_duplication_item(item):
             others.append(item)
-
-    if not duplicated:
-        return others
-
-    # 跨分片按 dup_key 去重：同一组重复只算一处，避免「共 N 处」被重复计数
-    unique_keys: List[str] = []
-    unkeyed_count = 0
-    evidences: List[str] = []
-    for item in duplicated:
+            continue
         keys = _dup_group_keys(item)
         if keys:
-            for key in keys:
-                if key not in unique_keys:
-                    unique_keys.append(key)
+            rule_items.append((item, keys))
         else:
-            unkeyed_count += 1
-        evidence = str(item.get("dup_evidence", "") or "")
+            model_items.append(item)
+
+    if not rule_items and not model_items:
+        return others
+
+    unique_keys: List[str] = []
+    evidences: List[str] = []
+    pages: List[int] = []
+    samples: List[List[str]] = []
+    group_sizes: List[int] = []
+    details: List[Dict[str, Any]] = []
+    for item, keys in rule_items:
+        for key in keys:
+            if key not in unique_keys:
+                unique_keys.append(key)
+        evidence = str(item.get("dup_evidence", "") or "").strip()
         if evidence and evidence not in evidences:
             evidences.append(evidence)
+        item_pages = item.get("dup_pages")
+        if isinstance(item_pages, list):
+            for page in item_pages:
+                if isinstance(page, int) and page > 0 and page not in pages:
+                    pages.append(page)
+        item_samples = item.get("dup_samples")
+        if isinstance(item_samples, list):
+            for sample in item_samples:
+                if isinstance(sample, list) and sample:
+                    samples.append([str(text) for text in sample[:2]])
+        item_sizes = item.get("dup_group_size")
+        if isinstance(item_sizes, list):
+            for size in item_sizes:
+                if isinstance(size, int) and size > 0:
+                    group_sizes.append(size)
+        details.append(
+            {
+                "chunk_id": int(item.get("chunk_id", 0) or 0),
+                "pages": str(item.get("pages", "") or ""),
+                "evidence": evidence,
+                "group_size": item_sizes if isinstance(item_sizes, list) else [],
+                "keys": keys,
+            }
+        )
 
-    group_count = len(unique_keys) + unkeyed_count
-    if len(duplicated) == 1 and group_count <= 1:
-        return duplicated + others
-
-    bounds = [_page_bounds(item) for item in duplicated]
-    starts = sorted({start for start, _ in bounds if start < 10 ** 6})
-    ends = sorted({end for _, end in bounds if end < 10 ** 6})
-    page_numbers: List[str] = []
-    for item in duplicated:
-        page_text = str(item.get("page", "") or item.get("pages", "") or "").strip()
-        if page_text and page_text not in page_numbers:
-            page_numbers.append(page_text)
-    page_hint = "、".join(page_numbers[:MAX_PAGES_IN_SUMMARY])
-    if len(page_numbers) > MAX_PAGES_IN_SUMMARY:
-        page_hint += " 等"
-
-    head = str(duplicated[0].get("summary", "") or "").strip()
     # 证据分级：有 verbatim/data 级证据才判「不通过」，证据缺失一律「待确认」
-    verbatim_evidenced = any(evidence in ("verbatim", "data") for evidence in evidences)
-    if evidences:
-        evidence_text = "其中含逐字重复" if verbatim_evidenced else "仅空格/标点存在差异，数值与文字一致"
+    verbatim_evidenced: bool = any(evidence in ("verbatim", "data") for evidence in evidences)
+    if verbatim_evidenced:
+        evidence_text = "其中含逐字重复" if "verbatim" in evidences else "仅空格/标点存在差异，数值与文字一致"
     else:
         evidence_text = "未提供逐条并列证据，需人工核对"
-    merged_item: Dict[str, Any] = {
-        "field": "检测过程记录重复",
-        "summary": (
-            f"全文检出 {group_count} 组文字一致的重复（涉及第 {page_hint} 页），"
-            f"{evidence_text}。示例：{head}"
-        ),
-        "type": "其他",
-        "page": f"{starts[0]}-{ends[-1]}" if starts and ends else (page_numbers[0] if page_numbers else ""),
-        "pages": f"{starts[0]}-{ends[-1]}" if starts and ends else "",
-        "scope": "context",
-        "match": "不通过" if verbatim_evidenced else "待确认",
-    }
-    return [merged_item] + others
+
+    result: List[Dict[str, Any]] = []
+    if unique_keys:
+        page_numbers: List[int] = sorted({page for page in pages})
+        page_hint = "、".join(str(page) for page in page_numbers[:MAX_PAGES_IN_SUMMARY])
+        if len(page_numbers) > MAX_PAGES_IN_SUMMARY:
+            page_hint += " 等"
+        if not page_hint:
+            page_hint = "未定位"
+        summary = (
+            f"全文检出 {len(unique_keys)} 组内容重复（涉及第 {page_hint} 页），{evidence_text}"
+        )
+        if samples:
+            first = samples[0]
+            sample_a = first[0] if first else ""
+            sample_b = first[1] if len(first) > 1 else sample_a
+            summary += f"。A：{sample_a}；B：{sample_b}"
+        span = ""
+        if page_numbers:
+            span = str(page_numbers[0]) if len(page_numbers) == 1 else f"{page_numbers[0]}-{page_numbers[-1]}"
+        result.append(
+            {
+                "field": "检测过程记录重复",
+                "summary": summary,
+                "type": "其他",
+                "page": span,
+                "pages": span,
+                "scope": "context",
+                "match": "不通过" if verbatim_evidenced else "待确认",
+                "source": "rule",
+                "dup_key": unique_keys,
+                "dup_evidence": ",".join(evidences),
+                "dup_pages": page_numbers,
+                "dup_group_size": group_sizes,
+                "dup_samples": samples,
+                "details": details,
+            }
+        )
+
+    # 模型自报的重复疑点：不计处数，仅作为待人工核实的线索保留
+    for item in model_items:
+        downgraded: Dict[str, Any] = dict(item)
+        downgraded["match"] = "待确认"
+        downgraded["source"] = "model"
+        downgraded["summary"] = "【模型疑点·未核实】" + str(item.get("summary", "") or "").strip()
+        result.append(downgraded)
+
+    return result + others
 
 
 # 合并后摘要里最多列出的处数
@@ -323,18 +388,44 @@ def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: 
         summary = str(raw.get("summary", "") or "").strip()
         if not summary:
             continue
-        items.append(
-            {
-                "chunk_id": int(raw.get("chunk_id", 0) or 0),
-                "pages": str(raw.get("pages", "") or ""),
-                "page": str(raw.get("page", "") or ""),
-                "field": str(raw.get("field", "") or "").strip() or "未命名审核项",
-                "summary": summary,
-                "type": str(raw.get("type", "") or "").strip() or "其他",
-                "scope": str(raw.get("scope", "") or "").strip() or "format",
-                "match": "不通过",
-            }
-        )
+        raw_match = str(raw.get("match", "") or "").strip()
+        match = raw_match if raw_match in ("通过", "不通过", "待确认") else "不通过"
+        item: Dict[str, Any] = {
+            "chunk_id": int(raw.get("chunk_id", 0) or 0),
+            "pages": str(raw.get("pages", "") or ""),
+            "page": str(raw.get("page", "") or ""),
+            "field": str(raw.get("field", "") or "").strip() or "未命名审核项",
+            "summary": summary,
+            "type": str(raw.get("type", "") or "").strip() or "其他",
+            "scope": str(raw.get("scope", "") or "").strip() or "format",
+            "match": match,
+        }
+        # 判重证据透传（合并层按 dup_key 跨分片去重、按 evidence 分级）
+        raw_keys = raw.get("dup_key")
+        if isinstance(raw_keys, list):
+            item["dup_key"] = [str(key) for key in raw_keys if str(key).strip()]
+        elif isinstance(raw_keys, str) and raw_keys.strip():
+            item["dup_key"] = [raw_keys.strip()]
+        raw_evidence = raw.get("dup_evidence")
+        if isinstance(raw_evidence, str) and raw_evidence.strip():
+            item["dup_evidence"] = raw_evidence.strip()
+        raw_pages = raw.get("dup_pages")
+        if isinstance(raw_pages, list):
+            item["dup_pages"] = [page for page in raw_pages if isinstance(page, int) and page > 0]
+        raw_sizes = raw.get("dup_group_size")
+        if isinstance(raw_sizes, list):
+            item["dup_group_size"] = [size for size in raw_sizes if isinstance(size, int)]
+        raw_samples = raw.get("dup_samples")
+        if isinstance(raw_samples, list):
+            item["dup_samples"] = [
+                [str(text) for text in sample[:2]]
+                for sample in raw_samples
+                if isinstance(sample, list) and sample
+            ]
+        raw_source = raw.get("source")
+        if isinstance(raw_source, str) and raw_source.strip():
+            item["source"] = raw_source.strip()
+        items.append(item)
 
     # 页码归一：「第 N 页」若写在 field / summary 中，回填到 page / pages，修复排序与聚合
     items = [normalize_page(item) for item in items]

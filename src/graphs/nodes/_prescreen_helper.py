@@ -6,8 +6,14 @@
 
 这样可以把「强模型精审」的分片量压到原来的 20%~40%，同时不降低覆盖面。
 """
+import difflib
+import json
+import logging
+import os
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+logger = logging.getLogger(__name__)
 
 # 目录点线行（如「1.2 检测项目 ......... 12」）
 _TOC_DOT = re.compile(r"[.·‥…]{4,}\s*\d+\s*$", re.MULTILINE)
@@ -28,6 +34,140 @@ MIN_DUPLICATE_LINE_LEN = 12
 MIN_NUMBER_ANOMALY = 2
 # 有效信息占比阈值
 MIN_INFO_DENSITY = 0.35
+
+# ---- 重复判定阈值（可通过 assets/rules/dup_check_cfg.json 覆盖）----
+# 注意：不能放 config/ —— 平台会把 config/*.json 全部当作大模型配置校验（要求 config/sp/up）
+DUP_CONFIG_RELPATH = os.path.join("assets", "rules", "dup_check_cfg.json")
+DUP_DEFAULTS: Dict[str, Any] = {
+    "min_len": 25,               # 参与判重的最短行
+    "min_group": 2,              # 成组判重的最少行数
+    "max_groups": 3,             # 单条结论最多列出的组数
+    "cross_page_only": True,     # 只把「跨页重复」判为复制粘贴（同页重复多为抽取伪影）
+    "fixed_line_min_pages": 3,   # 一行在多少个不同页的页首页尾出现即视为固定行
+    "fixed_line_edge_lines": 3,  # 页首页尾参与判定的行数
+    "similar_ratio": 0.95,       # 近似重复提示阈值（仅提示，不构成结论）
+    "similar_max_pairs": 20,     # 近似重复最多提示的对数
+}
+
+
+def _as_int(raw: Any, default: int, low: int, high: int) -> int:
+    """读取整数配置，非法值回退默认值并裁剪到区间内"""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return default
+    return min(high, max(low, raw))
+
+
+def _as_bool(raw: Any, default: bool) -> bool:
+    """读取布尔配置，非法值回退默认值"""
+    return raw if isinstance(raw, bool) else default
+
+
+def _as_float(raw: Any, default: float, low: float, high: float) -> float:
+    """读取浮点配置，非法值回退默认值并裁剪到区间内"""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    return min(high, max(low, float(raw)))
+
+
+def _dup_config_path(path: str = "") -> str:
+    """解析判重配置文件路径：显式路径 > 工作目录下的默认相对路径"""
+    if path:
+        return path
+    base = os.getenv("COZE_WORKSPACE_PATH", "")
+    if not base:
+        return ""
+    return os.path.join(base, DUP_CONFIG_RELPATH)
+
+
+def load_dup_config(path: str = "") -> Dict[str, Any]:
+    """读取判重阈值配置（文件缺失/JSON 非法/字段非法时回退默认值，不阻断审核）"""
+    config: Dict[str, Any] = dict(DUP_DEFAULTS)
+    target = _dup_config_path(path)
+    if not target or not os.path.exists(target):
+        return config
+    try:
+        with open(target, "r", encoding="utf-8") as fd:
+            raw: Any = json.load(fd)
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("判重配置读取失败(%s)，改用默认阈值: %s", target, exc)
+        return config
+    if not isinstance(raw, dict):
+        logger.warning("判重配置结构非法(%s)，改用默认阈值", target)
+        return config
+    config["min_len"] = _as_int(raw.get("min_len"), DUP_DEFAULTS["min_len"], 4, 200)
+    config["min_group"] = _as_int(raw.get("min_group"), DUP_DEFAULTS["min_group"], 2, 50)
+    config["max_groups"] = _as_int(raw.get("max_groups"), DUP_DEFAULTS["max_groups"], 1, 10)
+    config["cross_page_only"] = _as_bool(raw.get("cross_page_only"), DUP_DEFAULTS["cross_page_only"])
+    config["fixed_line_min_pages"] = _as_int(
+        raw.get("fixed_line_min_pages"), DUP_DEFAULTS["fixed_line_min_pages"], 2, 20
+    )
+    config["fixed_line_edge_lines"] = _as_int(
+        raw.get("fixed_line_edge_lines"), DUP_DEFAULTS["fixed_line_edge_lines"], 1, 10
+    )
+    config["similar_ratio"] = _as_float(raw.get("similar_ratio"), DUP_DEFAULTS["similar_ratio"], 0.8, 1.0)
+    config["similar_max_pairs"] = _as_int(
+        raw.get("similar_max_pairs"), DUP_DEFAULTS["similar_max_pairs"], 0, 200
+    )
+    return config
+
+
+def page_at_offset(page_spans: List[Dict[str, Any]], offset: int) -> int:
+    """把分片内字符偏移反查为真实页码；无映射返回 0"""
+    for span in page_spans:
+        start = span.get("start")
+        end = span.get("end")
+        page = span.get("page")
+        if not isinstance(start, int) or not isinstance(end, int) or not isinstance(page, int):
+            continue
+        if start <= offset < end:
+            return page
+    return 0
+
+
+def iter_lines_with_page(
+    text: str, page_spans: List[Dict[str, Any]]
+) -> List[Tuple[int, str, int]]:
+    """逐行返回 (行首偏移, 行文本, 页码)；页码在无映射时为 0
+
+    偏移按 splitlines(keepends=True) 累计真实长度计算，保证跨页拼接（页间无换行）时也能反查到正确页码。
+    """
+    result: List[Tuple[int, str, int]] = []
+    offset: int = 0
+    for raw_line in (text or "").splitlines(keepends=True):
+        stripped: str = raw_line.strip()
+        line_offset: int = offset + (len(raw_line) - len(raw_line.lstrip()))
+        result.append((line_offset, stripped, page_at_offset(page_spans, line_offset)))
+        offset += len(raw_line)
+    return result
+
+
+def fixed_line_keys(
+    text: str,
+    page_spans: List[Dict[str, Any]],
+    min_pages: int = 3,
+    edge_lines: int = 3,
+) -> Set[str]:
+    """识别页眉/页脚/表头等固定行：位于多页的页首页尾、且文本跨页重复
+
+    单靠关键词（报告编号/页码）无法覆盖「××公司 检测报告」「××普查报告（续）」这类页眉，
+    因此改用「位置 + 跨页频次」判定，避免把所有每页都出现的行当成复制粘贴的正文。
+    """
+    per_page: Dict[int, List[str]] = {}
+    for _offset, line, page in iter_lines_with_page(text, page_spans):
+        if page <= 0 or not line:
+            continue
+        per_page.setdefault(page, []).append(_normalize_fingerprint(line))
+    if len(per_page) < min_pages:
+        return set()
+    counts: Dict[str, int] = {}
+    for _page, lines in per_page.items():
+        if not lines:
+            continue
+        edge: List[str] = lines[:edge_lines] + lines[-edge_lines:]
+        for fingerprint in set(edge):
+            if fingerprint:
+                counts[fingerprint] = counts.get(fingerprint, 0) + 1
+    return {fingerprint for fingerprint, count in counts.items() if count >= min_pages}
 
 
 # 行首编号前缀（「第8部分第6条：」「第3条、」等），做重复指纹前先剔除，
@@ -101,48 +241,126 @@ def _is_fixed_line(line: str) -> bool:
 
 def data_duplicate_groups(
     text: str,
-    min_len: int = 25,
-    min_group: int = 2,
-    head: int = 64,
-    max_groups: int = 3,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """数据级重复检测：只有「数值也相同」才算真重复，并排除页眉页脚/表头行
+    """数据级重复检测：只有「整行文字与数值都一致」才算真重复
 
-    与 similar_line_groups 的区别（后者只代表「模板相同」）：
-    1. 指纹**保留数字**，因此「同一模板、不同编号/数值」的记录行不会命中；
-    2. 排除报告编号、页码区间、「共N页」等固定行；
-    3. 只返回可自证分组的证据（组内原文 + 是否逐字一致）。
+    与 similar_line_groups 的区别（后者只代表「模板相同」，仅作提示）：
+    1. 指纹为**整行**归一化文本（去空白/标点，保留数字），不做前缀截断，避免长条文前缀碰撞；
+    2. 排除报告编号/页码/共N页等关键词固定行，以及「跨页高频 + 位于页首页尾」的页眉页脚行；
+    3. 默认只认跨页重复（同页重复多为表格/版式抽取伪影），可用 cross_page_only 关闭；
+    4. 返回可自证分组的证据：组内原文、逐行真实页码、是否逐字一致。
     """
-    buckets: Dict[str, List[str]] = {}
-    for line in (text or "").splitlines():
-        stripped: str = line.strip()
-        if len(stripped) < min_len or _is_fixed_line(stripped):
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
+    min_len: int = int(cfg.get("min_len", DUP_DEFAULTS["min_len"]) or DUP_DEFAULTS["min_len"])
+    min_group: int = int(cfg.get("min_group", DUP_DEFAULTS["min_group"]) or DUP_DEFAULTS["min_group"])
+    max_groups: int = int(cfg.get("max_groups", DUP_DEFAULTS["max_groups"]) or DUP_DEFAULTS["max_groups"])
+    cross_page_only: bool = bool(cfg.get("cross_page_only", DUP_DEFAULTS["cross_page_only"]))
+    spans: List[Dict[str, Any]] = page_spans if isinstance(page_spans, list) else []
+
+    fixed_keys: Set[str] = fixed_line_keys(
+        text,
+        spans,
+        int(cfg.get("fixed_line_min_pages", DUP_DEFAULTS["fixed_line_min_pages"]) or 3),
+        int(cfg.get("fixed_line_edge_lines", DUP_DEFAULTS["fixed_line_edge_lines"]) or 3),
+    )
+
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for offset, line, page in iter_lines_with_page(text, spans):
+        if len(line) < min_len or _is_fixed_line(line):
             continue
-        fingerprint: str = _data_fingerprint(stripped, head)
-        if not fingerprint:
+        fingerprint: str = _normalize_fingerprint(line)
+        if len(fingerprint) < 8 or fingerprint in fixed_keys:
             continue
-        buckets.setdefault(fingerprint, []).append(stripped)
+        buckets.setdefault(fingerprint, []).append({"line": line, "offset": offset, "page": page})
 
     groups: List[Dict[str, Any]] = []
-    for key, lines in buckets.items():
-        if len(lines) < min_group:
+    for key, items in buckets.items():
+        if len(items) < min_group:
             continue
-        normalized: List[str] = [_normalize_fingerprint(item) for item in lines]
-        verbatim: bool = len(set(normalized)) == 1
-        same_length: bool = len(set(len(item) for item in normalized)) == 1
-        if not (verbatim or same_length):
+        lines: List[str] = [str(item.get("line", "") or "") for item in items]
+        pages: List[int] = [int(item.get("page", 0) or 0) for item in items]
+        real_pages: List[int] = sorted({page for page in pages if page > 0})
+        same_page: bool = len(real_pages) == 1
+        if cross_page_only and same_page:
+            # 同页重复不判复制粘贴（多为抽取伪影），由 repeat_hints 单独提示
             continue
+        verbatim: bool = len(set(lines)) == 1
         groups.append(
             {
                 "key": key,
                 "lines": lines,
+                "pages": pages,
+                "real_pages": real_pages,
                 "count": len(lines),
-                "verbatim": verbatim,
+                "same_page": same_page,
                 "evidence": "verbatim" if verbatim else "data",
             }
         )
     groups.sort(key=lambda group: int(group.get("count", 0)), reverse=True)
     return groups[:max_groups]
+
+
+def same_page_repeat_groups(
+    text: str,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """同页内重复（不产出结论，仅提示：多为表格/版式抽取伪影）"""
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
+    cfg["cross_page_only"] = False
+    groups = data_duplicate_groups(text, page_spans, cfg)
+    return [group for group in groups if bool(group.get("same_page"))]
+
+
+def near_duplicate_pairs(
+    text: str,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[Tuple[str, str, float]]:
+    """近似重复（相似度达阈值但不完全一致）：仅作提示，不构成「不通过」结论
+
+    用于 OCR/空格差异导致的「几乎相同」条文，避免规则直接判重造成误报；
+    限定在同长度桶内比较，最多返回 similar_max_pairs 对。
+    """
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
+    min_len: int = int(cfg.get("min_len", DUP_DEFAULTS["min_len"]) or DUP_DEFAULTS["min_len"])
+    ratio_threshold: float = float(cfg.get("similar_ratio", DUP_DEFAULTS["similar_ratio"]) or 0.95)
+    max_pairs: int = int(cfg.get("similar_max_pairs", DUP_DEFAULTS["similar_max_pairs"]) or 0)
+    if max_pairs <= 0:
+        return []
+
+    buckets: Dict[Tuple[int, str], List[str]] = {}
+    for _offset, line, _page in iter_lines_with_page(text, page_spans if isinstance(page_spans, list) else []):
+        if len(line) < min_len or _is_fixed_line(line):
+            continue
+        fingerprint: str = _normalize_fingerprint(line)
+        if len(fingerprint) < min_len:
+            continue
+        buckets.setdefault((len(fingerprint), fingerprint[:12]), []).append(line)
+
+    pairs: List[Tuple[str, str, float]] = []
+    for _bucket_key, lines in buckets.items():
+        if len(lines) < 2 or len(lines) > 20:
+            continue
+        for index in range(len(lines)):
+            for other in range(index + 1, len(lines)):
+                if lines[index] == lines[other]:
+                    continue
+                ratio: float = difflib.SequenceMatcher(None, lines[index], lines[other]).ratio()
+                if ratio >= ratio_threshold:
+                    pairs.append((lines[index], lines[other], round(ratio, 3)))
+                    if len(pairs) >= max_pairs:
+                        return pairs
+    return pairs
+
 
 
 def template_only_groups(text: str, min_len: int = 25, need: int = 6, min_ratio: float = 0.5) -> List[List[str]]:
@@ -156,29 +374,47 @@ def template_only_groups(text: str, min_len: int = 25, need: int = 6, min_ratio:
     return groups
 
 
-def rule_signals(text: str) -> List[str]:
+def rule_signals(
+    text: str,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[str]:
     """返回该分片命中的「强信号」（命中即直接精审，不再走轻量模型预筛）
 
-    强信号要求低误报：重复行、数据级重复、空值待填、下划线留白、占位符。
-    「模板化重复」只作提示（hint_signals），不再单独触发精审；编号重复/跳号同理。
+    强信号要求低误报：数据级重复（整行文字与数值一致）、完全重复行、空值待填、
+    下划线留白、占位符。页眉页脚/表头等固定行不参与统计。
+    「模板化重复」「同页重复」「近似重复」只作提示（hint_signals），不单独触发精审。
     """
     signals: List[str] = []
     if not text:
         return signals
 
-    lines: List[str] = [line.strip() for line in text.splitlines()]
-    meaningful: List[str] = [line for line in lines if len(line) >= MIN_DUPLICATE_LINE_LEN]
+    spans: List[Dict[str, Any]] = page_spans if isinstance(page_spans, list) else []
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
+    fixed_keys: Set[str] = fixed_line_keys(
+        text,
+        spans,
+        int(cfg.get("fixed_line_min_pages", DUP_DEFAULTS["fixed_line_min_pages"]) or 3),
+        int(cfg.get("fixed_line_edge_lines", DUP_DEFAULTS["fixed_line_edge_lines"]) or 3),
+    )
 
-    # 1) 完全重复行：同一段落在分片内多次出现
+    # 1) 完全重复行：同一段落在分片内多次出现（排除页眉页脚等固定行）
     counter: Dict[str, int] = {}
-    for line in meaningful:
-        counter[line] = counter.get(line, 0) + 1
+    for _offset, line, _page in iter_lines_with_page(text, spans):
+        if len(line) < MIN_DUPLICATE_LINE_LEN or _is_fixed_line(line):
+            continue
+        fingerprint: str = _normalize_fingerprint(line)
+        if not fingerprint or fingerprint in fixed_keys:
+            continue
+        counter[fingerprint] = counter.get(fingerprint, 0) + 1
     duplicated: int = sum(1 for count in counter.values() if count >= MIN_DUPLICATE_LINES)
     if duplicated:
         signals.append(f"重复行{duplicated}处")
 
-    # 2) 数据级重复（数值也相同的长行成组出现；仅模板相同的记录行不算）
-    dup_groups: List[Dict[str, Any]] = data_duplicate_groups(text)
+    # 2) 数据级重复（整行文字与数值一致，默认要求跨页）
+    dup_groups: List[Dict[str, Any]] = data_duplicate_groups(text, spans, cfg)
     if dup_groups:
         signals.append(f"数据重复{len(dup_groups)}组")
 
@@ -191,16 +427,35 @@ def rule_signals(text: str) -> List[str]:
     return signals
 
 
-def hint_signals(text: str) -> List[str]:
-    """返回弱信号（编号重复/跳号/模板化重复等），仅作精审提示线索，不单独触发精审"""
+def hint_signals(
+    text: str,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """返回弱信号（模板化重复/同页重复/近似重复/编号重复跳号），仅作精审提示线索"""
     hints: List[str] = []
     if not text:
         return hints
+
+    spans: List[Dict[str, Any]] = page_spans if isinstance(page_spans, list) else []
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
 
     # 模板化重复（同模板、不同数据）：只作提示，不构成「内容重复」结论
     template_groups: List[List[str]] = template_only_groups(text)
     if template_groups:
         hints.append(f"模板化记录行{len(template_groups)}组（正常结构，仅提示）")
+
+    # 同页重复：多为表格/版式抽取伪影，只作提示
+    same_page_groups: List[Dict[str, Any]] = same_page_repeat_groups(text, spans, cfg)
+    if same_page_groups:
+        hints.append(f"同页重复{len(same_page_groups)}组（多为抽取伪影，仅提示）")
+
+    # 近似重复：文字高度相似但不完全一致，需模型确认
+    pairs: List[Tuple[str, str, float]] = near_duplicate_pairs(text, spans, cfg)
+    if pairs:
+        hints.append(f"近似重复{len(pairs)}对（仅提示）")
 
     numbers: List[int] = [int(match.group(1)) for match in _NUMBERED.finditer(text)]
     if not numbers:
@@ -219,6 +474,7 @@ def hint_signals(text: str) -> List[str]:
     if jumped >= MIN_NUMBER_ANOMALY:
         hints.append(f"编号跳号{jumped}处")
     return hints
+
 
 
 def info_density(text: str) -> float:
