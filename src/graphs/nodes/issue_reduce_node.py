@@ -138,8 +138,16 @@ def _is_duplication_item(item: Dict[str, Any]) -> bool:
     return any(keyword in summary for keyword in _DUPLICATION_KEYWORDS)
 
 
+def _dup_group_keys(item: Dict[str, Any]) -> List[str]:
+    """取出条目携带的重复组指纹（跨分片用于判定是否同一组重复）"""
+    raw = item.get("dup_key")
+    if isinstance(raw, list):
+        return [str(key) for key in raw if str(key)]
+    return []
+
+
 def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """把各分片各报一次的「内容重复」问题合并成一条，摘要保留页范围、出现次数与示例"""
+    """把各分片各报一次的「内容重复」问题合并成一条，按重复组指纹去重并保留并列证据"""
     duplicated: List[Dict[str, Any]] = []
     others: List[Dict[str, Any]] = []
     for item in items:
@@ -150,7 +158,25 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
     if not duplicated:
         return others
-    if len(duplicated) == 1:
+
+    # 跨分片按 dup_key 去重：同一组重复只算一处，避免「共 N 处」被重复计数
+    unique_keys: List[str] = []
+    unkeyed_count = 0
+    evidences: List[str] = []
+    for item in duplicated:
+        keys = _dup_group_keys(item)
+        if keys:
+            for key in keys:
+                if key not in unique_keys:
+                    unique_keys.append(key)
+        else:
+            unkeyed_count += 1
+        evidence = str(item.get("dup_evidence", "") or "")
+        if evidence and evidence not in evidences:
+            evidences.append(evidence)
+
+    group_count = len(unique_keys) + unkeyed_count
+    if len(duplicated) == 1 and group_count <= 1:
         return duplicated + others
 
     bounds = [_page_bounds(item) for item in duplicated]
@@ -166,17 +192,23 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         page_hint += " 等"
 
     head = str(duplicated[0].get("summary", "") or "").strip()
+    # 证据分级：有 verbatim/data 级证据才判「不通过」，证据缺失一律「待确认」
+    verbatim_evidenced = any(evidence in ("verbatim", "data") for evidence in evidences)
+    if evidences:
+        evidence_text = "其中含逐字重复" if verbatim_evidenced else "仅空格/标点存在差异，数值与文字一致"
+    else:
+        evidence_text = "未提供逐条并列证据，需人工核对"
     merged_item: Dict[str, Any] = {
         "field": "检测过程记录重复",
         "summary": (
-            f"全文存在大面积内容重复：共 {len(duplicated)} 处（涉及第 {page_hint} 页），"
-            f"属复制粘贴导致的成片重复，需逐条核对并重写。示例：{head}"
+            f"全文检出 {group_count} 组文字一致的重复（涉及第 {page_hint} 页），"
+            f"{evidence_text}。示例：{head}"
         ),
         "type": "其他",
         "page": f"{starts[0]}-{ends[-1]}" if starts and ends else (page_numbers[0] if page_numbers else ""),
         "pages": f"{starts[0]}-{ends[-1]}" if starts and ends else "",
         "scope": "context",
-        "match": "不通过",
+        "match": "不通过" if verbatim_evidenced else "待确认",
     }
     return [merged_item] + others
 

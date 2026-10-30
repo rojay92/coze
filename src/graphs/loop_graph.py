@@ -16,7 +16,13 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ChunkLoopState, ChunkBatchOutput
-from graphs.nodes._prescreen_helper import hint_signals, is_low_value, rule_signals, similar_line_groups
+from graphs.nodes._prescreen_helper import (
+    data_duplicate_groups,
+    hint_signals,
+    is_low_value,
+    rule_signals,
+    similar_line_groups,
+)
 from graphs.nodes._doc_slice_helper import BATCH_SIZE, get_batch
 from graphs.nodes._llm_helper import call_review_llm
 
@@ -280,32 +286,43 @@ def _process_chunk(
         "deep": False,
     }
 
-    # 阶段一之 A：强信号命中 → 精审（模板化重复由规则确定性产出问题，且只送重复样本）
+    # 阶段一之 A：强信号命中 → 精审；仅「数据级重复」由规则确定性产出问题
     signals = rule_signals(text)
     hints = hint_signals(text) + signals
     if signals:
-        repeat_groups: List[List[str]] = similar_line_groups(text)
-        if repeat_groups:
-            # 重复问题由规则确定性判定，不依赖模型（保证全文各处都能被记到，供下游合并页范围）
-            sample: str = repeat_groups[0][0][:60]
+        dup_groups: List[Dict[str, Any]] = data_duplicate_groups(text)
+        if dup_groups:
+            # 只有「数值也相同」的重复才由规则确定性判定；模板相同（记录表）不再产出问题
+            pages: str = str(chunk.get("pages", "") or "")
+            first: List[str] = list(dup_groups[0].get("lines", []))
+            head_line: str = first[0] if first else ""
+            second_line: str = first[1] if len(first) > 1 else head_line
+            evidence: str = str(dup_groups[0].get("evidence", "data"))
+            total_lines: int = sum(int(group.get("count", 0) or 0) for group in dup_groups)
+            summary = (
+                f"本片段检出 {total_lines} 条文字一致的重复行（{len(dup_groups)} 组）："
+                f"A：{head_line}（第{pages}页）；B：{second_line}（第{pages}页）"
+            )
+            if evidence != "verbatim":
+                summary += "；A、B 仅空格/标点差异，数值与文字一致"
             outcome["issues"] = [
                 {
                     "chunk_id": int(chunk.get("chunk_id", 0) or 0),
-                    "pages": str(chunk.get("pages", "") or ""),
+                    "pages": pages,
                     "field": "检测过程记录重复",
-                    "summary": (
-                        f"本片段内存在 {sum(len(group) for group in repeat_groups)} 条同源重复条文"
-                        f"（{len(repeat_groups)} 组，最长一组 {max(len(group) for group in repeat_groups)} 条），"
-                        f"示例：{sample}"
-                    ),
+                    "summary": summary,
                     "type": "其他",
-                    "page": str(chunk.get("pages", "") or ""),
+                    "page": pages,
                     "scope": "context",
                     "match": "不通过",
+                    "dup_key": [str(group.get("key", "")) for group in dup_groups],
+                    "dup_evidence": evidence,
                 }
             ]
             focus_chunk: Dict[str, Any] = dict(chunk)
-            focus_chunk["text"] = _build_repeat_focus_text(text, repeat_groups)
+            focus_chunk["text"] = _build_repeat_focus_text(
+                text, [list(group.get("lines", [])) for group in dup_groups]
+            )
             return _scan_whole_chunk(ctx, deep_config, focus_chunk, "；".join(hints), outcome)
         return _scan_whole_chunk(ctx, deep_config, chunk, "；".join(hints), outcome)
 
