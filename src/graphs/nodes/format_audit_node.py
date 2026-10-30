@@ -13,6 +13,7 @@ from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
+from graphs.nodes._layout_extract_helper import match_field
 
 logger = logging.getLogger(__name__)
 
@@ -471,6 +472,94 @@ def _merge_empty_slot_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     }
     merged.insert(insert_at if insert_at is not None else len(merged), empty_slot)
     return merged
+
+
+# 可做真假缺失交叉校验的类型：字段缺失 + 空括号/空项
+_LAYOUT_CHECK_TYPES: Tuple[str, ...] = ("字段缺失",)
+# 从空槽原文里提取「候选标签」：去掉标点与承接词，只留字段名主干
+_SLOT_LABEL_STRIP_RE = re.compile(r"[\s，。；：、（）()【】\[\]“”\"'=]+")
+_SLOT_LABEL_TAIL_WORDS: Tuple[str, ...] = ("约为", "约", "为", "是", "包括", "含", "详见", "如下", "共计", "合计", "全长", "总长")
+
+
+def _slot_labels(item: Dict[str, Any]) -> List[str]:
+    """从条目字段名与摘要引号原文中提取候选标签，用于到表格结构化字段表里查值"""
+    field = str(item.get("field", "") or "").strip()
+    summary = str(item.get("summary", "") or "").strip()
+    candidates: List[str] = []
+    if field and field not in (_EMPTY_SLOT_FIELD, "全文") and not any(hint in field for hint in _PARAGRAPH_FIELD_HINTS):
+        candidates.append(field)
+    for quoted in re.findall(r"“([^”]{1,40})”", summary):
+        cleaned = _SLOT_LABEL_STRIP_RE.sub("", quoted)
+        for tail in _SLOT_LABEL_TAIL_WORDS:
+            if cleaned.endswith(tail) and len(cleaned) > len(tail):
+                cleaned = cleaned[: -len(tail)]
+                break
+        if len(cleaned) >= 2:
+            candidates.append(cleaned)
+        # 括号型空槽（“（含 ）”）把括号内的字段名主干也纳入候选
+        for inner in re.findall(r"[（(]([^（()）]{1,20})[）)]", quoted):
+            inner_clean = _SLOT_LABEL_STRIP_RE.sub("", inner)
+            if len(inner_clean) >= 2:
+                candidates.append(inner_clean)
+    return candidates
+
+
+def _resolve_layout_missing(
+    items: List[Dict[str, Any]],
+    table_fields: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """真缺失 / 假缺失分流：表格结构化里能取到值时，不判「字段缺失/空项」不通过
+
+    依据：文本层为空但结构化表格里有值，说明是版式或抽取导致的内容空缺，
+    按 P7「无法确认」精神降级为待确认并写明证据，避免误伤报告。
+    """
+    if not isinstance(table_fields, dict) or not table_fields:
+        return items
+    resolved: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            resolved.append(item)
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        field_name = str(item.get("field", "") or "").strip()
+        if type_name not in _LAYOUT_CHECK_TYPES and field_name != _EMPTY_SLOT_FIELD:
+            resolved.append(item)
+            continue
+        hit_label: str = ""
+        hit_value: str = ""
+        for label in _slot_labels(item):
+            matched_label, value = match_field(table_fields, label)
+            if value:
+                hit_label, hit_value = matched_label or label, value
+                break
+        if not hit_value:
+            resolved.append(item)
+            continue
+        summary = str(item.get("summary", "") or "").strip()
+        resolved.append(
+            {
+                **item,
+                "match": "待确认",
+                "summary": (
+                    f"{summary}；表格结构化抽取到「{hit_label}」有值“{hit_value}”，"
+                    "疑为版式换行/分栏导致的抽取缺失，需人工复核"
+                ),
+            }
+        )
+    return resolved
+
+
+def _status_with_pending(raw_status: Any, items: List[Dict[str, Any]]) -> str:
+    """按条目 match 汇总状态：有「不通过」→不通过；仅剩「待确认」条目→待确认；无条目再回落模型状态"""
+    fail_count = sum(1 for item in items if _normalize_match(item.get("match")) == "不通过")
+    if fail_count > 0:
+        return "不通过"
+    if items:
+        return "待确认"
+    # 条目被全部剔除后不可能维持「不通过」（否则出现不通过却 0 条的矛盾）
+    if _normalize_match(raw_status) == "不通过":
+        return "通过"
+    return _normalize_status(raw_status, 0)
 
 
 def _qty_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
@@ -987,8 +1076,12 @@ def _to_contex_payload(
     result: Dict[str, Any],
     extra_items: List[Dict[str, str]] | None = None,
     has_cover: bool = False,
+    table_fields: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）"""
+    """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）
+
+    table_fields 非空时对「字段缺失/空括号空项」类条目做真假缺失交叉校验（E）。
+    """
     items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
     items: List[Dict[str, Any]] = []
     if isinstance(items_raw, list):
@@ -1050,11 +1143,13 @@ def _to_contex_payload(
     unique_items = _merge_empty_slot_items(unique_items)
     # 封面字段缺失/不一致由「封面审核」节点判定：合并后再过滤一次，避免合并摘要重新引入封面条目
     unique_items = drop_cover_items(unique_items, has_cover)
+    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
+    unique_items = _resolve_layout_missing(unique_items, table_fields or {})
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
     # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
-    status = "通过" if not unique_items and _normalize_match(raw_status) == "不通过" else _normalize_status(raw_status, len(unique_items))
+    status = _status_with_pending(raw_status, unique_items)
     return {
         # 页码等信息已写入 summary，对外仅保留 aNo/field/type/match/summary
         "non_compliant_items": slim_audit_items(unique_items),
@@ -1072,6 +1167,7 @@ def _build_chunked_payload(
     rule_items: List[Dict[str, Any]],
     coverage: Dict[str, Any],
     has_cover: bool = False,
+    table_fields: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
 
@@ -1134,12 +1230,15 @@ def _build_chunked_payload(
     items = _merge_empty_slot_items(items)
     # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
     items = drop_cover_items(items, has_cover)
+    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
+    items = _resolve_layout_missing(items, table_fields or {})
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
-    if items:
+    fail_count = sum(1 for item in items if _normalize_match(item.get("match")) == "不通过")
+    if fail_count > 0:
         status = "不通过"
-    elif failed_chunks > 0:
+    elif items or failed_chunks > 0:
         # 存在未成功扫描的分片时不得判定通过，降级为待确认
         status = "待确认"
     else:
@@ -1229,7 +1328,8 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             if isinstance(item, dict) and str(item.get("scope", "") or "format") in ("format", "language")
         ]
         chunk_items = drop_cover_items(chunk_items, has_cover)
-        payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage), has_cover)
+        table_fields: Dict[str, Any] = dict(state.reportTableFields) if isinstance(state.reportTableFields, dict) else {}
+        payload = _build_chunked_payload(chunk_items, rule_items, dict(scan_coverage), has_cover, table_fields)
         logger.info(
             "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
             scanned_chunks,
@@ -1250,7 +1350,8 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     )
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
-    payload = _to_contex_payload(_drop_cover_from_result(result, has_cover), rule_items, has_cover)
+    table_fields = dict(state.reportTableFields) if isinstance(state.reportTableFields, dict) else {}
+    payload = _to_contex_payload(_drop_cover_from_result(result, has_cover), rule_items, has_cover, table_fields)
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因
         payload["status"] = "待确认"

@@ -7,6 +7,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ExtractInputsInput, ExtractInputsOutput
 from graphs.nodes._input_extract_helper import extract_file_text, store_knowledge_doc, build_report_id
+from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
 
 logger = logging.getLogger(__name__)
 
@@ -25,17 +26,29 @@ def extract_inputs_node(
     _ = config
 
     report_text = ""
+    table_fields: dict = {}
     if state.reportfiles is not None:
         report_text = extract_file_text(ctx, state.reportfiles)
+        # 版式还原：标签/值与括号内容被换行拆开时先拼回，避免下游把抽取丢失当成内容未填
+        report_text = normalize_layout_text(report_text)
+        # 表格结构化：抽取「标签→值」，供格式审核做真假缺失交叉校验
+        table_fields = extract_table_fields(state.reportfiles, report_text)
 
     report_library = []
     if report_text and report_text.strip():
         report_library = store_knowledge_doc(ctx, report_text, "报告")
 
     report_id = build_report_id(report_text)
-    logger.info(f"报告数据提取完成：报告文本 {len(report_text)} 字符，知识库文档 {len(report_library)} 个，reportId={report_id}")
+    logger.info(
+        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个",
+        len(report_text),
+        len(report_library),
+        report_id,
+        len(table_fields),
+    )
     return ExtractInputsOutput(
         reportText=report_text,
         reportLibrary=report_library,
         reportId=report_id,
+        reportTableFields=table_fields,
     )

@@ -20,6 +20,7 @@ class GlobalState(BaseModel):
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
+    reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
     limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时仪器设备审核不判超期、结论为待确认")
@@ -177,6 +178,7 @@ class ExtractInputsOutput(BaseModel):
     reportText: str = Field(default="", description="报告全文文本")
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
     reportId: str = Field(default="", description="报告侧关联键（按报告文本生成的确定性ID），作为后续报告侧/原始记录侧分支共用的关联键")
+    reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），供格式审核判定内容空缺是否为版式/抽取导致")
 
 
 class OriginInputExtractInput(BaseModel):
@@ -334,6 +336,7 @@ class FormatAuditInput(BaseModel):
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，不再整篇入模）")
     scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
+    reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表）：结构化有值而文本层为空时判为版式/抽取问题，不误判字段缺失")
 
 
 class FormatAuditOutput(BaseModel):

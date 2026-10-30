@@ -269,8 +269,27 @@ def _item_text(item: Dict[str, Any]) -> str:
 
 
 def _contex_issues(payload: Dict[str, Any]) -> List[str]:
-    """文档内容格式审核问题清单（全部非合规项）"""
-    return [text for text in (_item_text(item) for item in _contex_items(payload)) if text]
+    """文档内容格式审核问题清单（match=不通过 的已确认问题；待确认条目不计入问题数）"""
+    issues: List[str] = []
+    for item in _contex_items(payload):
+        if str(item.get("match", "") or "").strip() == "待确认":
+            continue
+        text = _item_text(item)
+        if text:
+            issues.append(text)
+    return issues
+
+
+def _contex_pending(payload: Dict[str, Any]) -> List[str]:
+    """文档内容格式审核待确认清单（如版式/抽取导致的疑似空缺，需人工复核）"""
+    pending: List[str] = []
+    for item in _contex_items(payload):
+        if str(item.get("match", "") or "").strip() != "待确认":
+            continue
+        text = _item_text(item)
+        if text:
+            pending.append(text)
+    return pending
 
 
 # 同类型问题合并：按 type 归并成一条，summary 汇总合并前全部条目
@@ -495,11 +514,16 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
 
     # 3. 合并列表与状态
     merged_items = format_items + context_items
-    # 重新编号 aNo
-    for idx, item in enumerate(merged_items, start=1):
-        item["aNo"] = idx
+    # 3.0 待确认条目（如版式/抽取导致的疑似空缺）单列，不计入问题处数
+    confirmed_items: List[Dict[str, Any]] = [
+        item for item in merged_items if str(item.get("match", "") or "").strip() != "待确认"
+    ]
+    pending_items: List[Dict[str, Any]] = [
+        item for item in merged_items if str(item.get("match", "") or "").strip() == "待确认"
+    ]
     # 3.1 相同 type 的问题合并成一条（只保留一个 aNo），summary 汇总合并前全部条目明细
-    merged_items, total_count = _merge_by_type(merged_items)
+    confirmed_items, total_count = _merge_by_type(confirmed_items)
+    merged_items = confirmed_items + pending_items
     for idx, item in enumerate(merged_items, start=1):
         item["aNo"] = idx
 
@@ -507,7 +531,12 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
     context_status = str(context_payload.get("status", "") or "").strip()
     merged_status = _worse_status(format_status, context_status)
     if not merged_status:
-        merged_status = "通过" if not merged_items else "待确认"
+        if confirmed_items:
+            merged_status = "不通过"
+        elif merged_items:
+            merged_status = "待确认"
+        else:
+            merged_status = "通过"
 
     result: Dict[str, Any] = {"status": merged_status, "total_count": total_count}
     if merged_items:
@@ -938,6 +967,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     origin_contex_issues = _contex_issues(origin_contex_payload)
     rpt_contex_issues = _contex_issues(rpt_contex_payload)
     contex_issues = origin_contex_issues + rpt_contex_issues
+    contex_pending = _contex_pending(origin_contex_payload) + _contex_pending(rpt_contex_payload)
     lang_issues = _lang_issues(origin_contex_payload) + _lang_issues(rpt_contex_payload)
     contex_status = _worse_status(
         str(origin_contex_payload.get("status", "") or "").strip(),
@@ -946,7 +976,12 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     if not contex_status and contex_issues:
         contex_status = "待确认"
     format_dim: Dict[str, Any] = (
-        {"passed": contex_status == "通过", "status": contex_status, "issues": contex_issues}
+        {
+            "passed": contex_status == "通过" and not contex_pending,
+            "status": contex_status,
+            "issues": contex_issues,
+            "pending": contex_pending,
+        }
         if contex_status
         else {}
     )
