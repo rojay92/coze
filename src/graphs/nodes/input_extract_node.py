@@ -11,6 +11,9 @@ from graphs.nodes._input_extract_helper import (
     store_knowledge_doc,
     build_report_id,
     collect_alt_texts,
+    ask_slot_inner_by_image,
+    is_pdf_file,
+    SLOT_VISION_MAX_PAGES,
 )
 from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
 from graphs.nodes._extract_quality_helper import (
@@ -42,21 +45,38 @@ def extract_inputs_node(
         report_text = extract_file_text(ctx, state.reportfiles)
         # 版式还原：标签/值与括号内容被换行拆开时先拼回，避免下游把抽取丢失当成内容未填
         report_text = normalize_layout_text(report_text)
-        # 空槽二次核实：括号内为空时用第二通道（DOCX 全结构 / PDF 文本层）交叉核对并回填
+        # 空槽二次核实：括号内为空时先用第二通道（DOCX 全结构 / PDF 文本层）交叉核对并回填，
+        # 核对不到的再用「页图定向核对」兜底（仅 PDF、页数在阈值内、仅针对存在空槽的页）
         slots = find_empty_slots(report_text)
         alt_texts = collect_alt_texts(state.reportfiles, report_text) if slots else []
-        repair = verify_and_fill_empty_slots(report_text, alt_texts, slots)
+        page_verifier = None
+        if slots and is_pdf_file(state.reportfiles):
+            report_file = state.reportfiles
+            verified_pages: set = set()
+
+            def _verify_slot_by_page(page_no: int, anchor: str, hint: str) -> str:
+                # 只对「存在空槽的页」做页图核对，且总量受 SLOT_VISION_MAX_PAGES 限制，避免多页报告成本失控
+                if page_no not in verified_pages:
+                    if len(verified_pages) >= SLOT_VISION_MAX_PAGES:
+                        return ""
+                    verified_pages.add(page_no)
+                return ask_slot_inner_by_image(ctx, report_file, page_no, anchor, hint)
+
+            page_verifier = _verify_slot_by_page
+        repair = verify_and_fill_empty_slots(report_text, alt_texts, slots, page_verifier=page_verifier)
         repaired_text = repair.get("text")
         if isinstance(repaired_text, str) and repaired_text:
             report_text = repaired_text
         # 表格结构化：抽取「标签→值」，供格式审核做真假缺失交叉校验
         table_fields = extract_table_fields(state.reportfiles, report_text)
-        # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整）
+        # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
+        unresolved_slots = repair.get("unresolved")
         extraction_quality = page_quality_report(
             report_text,
             alt_texts,
             find_empty_slots(report_text),
             int(repair.get("fill_count", 0) or 0),
+            unresolved_slots if isinstance(unresolved_slots, list) else None,
         )
 
     report_library = []

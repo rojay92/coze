@@ -568,6 +568,7 @@ def _slot_labels(item: Dict[str, Any]) -> List[str]:
 # 抽取质量信号 → 中文说明（用于降级摘要里的复核依据）
 _QUALITY_FLAG_TEXT: Dict[str, str] = {
     "empty_page": "该页文字层几乎为空",
+    "unverified_slot": "该页存在括号内文字未能从文本层取出（多通道+页图均未核实）",
     "single_char_lines": "该页存在大量单字成行（断行/错位）",
     "numeric_unit_break": "该页数字与单位被断行",
     "bracket_imbalance": "该页括号左右不配平",

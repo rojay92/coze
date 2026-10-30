@@ -4,16 +4,17 @@
 1. `find_empty_slots()`：把「承载位存在、内容为空」的空槽形态结构化定位（页码/原文行/引导词/标签候选），
    供抽取阶段做二次核实，而不是直接交给审核规则当结论；
 2. `page_quality_report()`：按页计算抽取质量信号（括号不配平、单字成行、数字单位断行、
-   第二通道更完整、空槽数），输出可疑页清单，供审核侧判断「该条结论是否需要人工复核」；
-3. `verify_and_fill_empty_slots()`：用第二通道（docx 全结构文本 / 另一抽取引擎文本）在同上下文核对，
-   取到内容即回填，消除「原文有内容、抽取后变成空括号」这类误报。
+   第二通道更完整、空槽未核实等），输出可疑页清单，供审核侧判断「该条结论是否需要人工复核」；
+3. `verify_and_fill_empty_slots()`：先用第二通道（docx 全结构文本 / 另一抽取引擎文本）核对，
+   核对不到再交 `page_verifier`（页图定向核对）兜底，取到内容即回填，
+   消除「原文有内容、抽取后变成空括号」这类误报。
 
 设计原则：只做可验证的还原（同上下文锚点一致才回填），绝不猜测内容；
 核对不到就保持原样，由审核侧降级为待确认。
 """
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -208,11 +209,14 @@ def page_quality_report(
     alt_texts: Optional[List[str]] = None,
     slots: Optional[List[Dict[str, Any]]] = None,
     fill_count: int = 0,
+    unverified_slots: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """按页汇总抽取质量，输出可疑页清单与概要
 
     可疑信号只取「结构类」证据（空页、单字成行、数字单位断行、括号不配平、第二通道更完整），
     刻意不把「有空槽」本身当可疑证据，否则真漏填会被自己的空槽无限降级。
+    例外：unverified_slots 传入「已确认无法核对的空槽」时，其所在页标记 unverified_slot ——
+    这类页是「文字层只抽到一部分」的典型形态（无任何结构信号），必须单独暴露出来。
     """
     if not isinstance(text, str) or not text.strip():
         return {
@@ -236,12 +240,18 @@ def page_quality_report(
         page_no = int(slot.get("page", 0) or 0)
         if page_no not in slot_pages:
             slot_pages.append(page_no)
+    unverified_by_page: Dict[int, int] = {}
+    for slot in unverified_slots or []:
+        page_no = int(slot.get("page", 0) or 0)
+        unverified_by_page[page_no] = unverified_by_page.get(page_no, 0) + 1
     suspect_pages: List[int] = []
     pages_meta: List[Dict[str, Any]] = []
     for stat in stats:
         flags: List[str] = []
         if int(stat["chars"]) < EMPTY_PAGE_CHARS:
             flags.append("empty_page")
+        if int(stat["page"]) in unverified_by_page:
+            flags.append("unverified_slot")
         if int(stat["single_char_lines"]) >= SINGLE_CHAR_LINES_LIMIT:
             flags.append("single_char_lines")
         if int(stat["numeric_unit_break"]) >= NUM_UNIT_BREAK_LIMIT:
@@ -261,12 +271,17 @@ def page_quality_report(
         summary_parts.append(f"可疑页 {len(suspect_pages)} 页")
     if slot_list:
         summary_parts.append(f"空槽 {len(slot_list)} 处（已回填 {fill_count} 处）")
+    unverified_count: int = sum(unverified_by_page.values())
+    if unverified_count:
+        summary_parts.append(f"待核实空槽 {unverified_count} 处")
     return {
         "page_count": len(pages_meta),
         "pages": pages_meta,
         "suspect_pages": sorted(suspect_pages),
         "empty_slot_count": len(slot_list),
         "empty_slot_pages": sorted(slot_pages),
+        "unverified_slot_count": unverified_count,
+        "unverified_slot_pages": sorted(unverified_by_page),
         "bracket_imbalance_pages": bracket_imbalance_pages(text),
         "alt_channel_count": len(alt_channels),
         "fill_count": fill_count,
@@ -320,10 +335,12 @@ def verify_and_fill_empty_slots(
     text: str,
     alt_texts: Optional[List[str]] = None,
     slots: Optional[List[Dict[str, Any]]] = None,
+    page_verifier: Optional[Callable[[int, str, str], str]] = None,
 ) -> Dict[str, Any]:
-    """用第二通道核对空槽并回填，返回 {text, fixes, unresolved, fill_count}
+    """核对空槽并回填，返回 {text, fixes, unresolved, fill_count}
 
-    只回填「括号型空槽」且要求同锚点、同引导词双重一致；核对不到的原样保留，
+    核对顺序：第二通道（docx 全结构文本 / 另一引擎文本）→ `page_verifier`（页图定向核对）。
+    只回填「括号型空槽」，且要求同锚点、同引导词双重一致；核对不到的原样保留，
     由审核侧按抽取质量降级为待确认，绝不猜内容。
     """
     if not isinstance(text, str) or not text.strip():
@@ -334,9 +351,10 @@ def verify_and_fill_empty_slots(
     unresolved: List[Dict[str, Any]] = []
     if not slot_list:
         return {"text": text, "fixes": [], "unresolved": [], "fill_count": 0}
-    if not channels:
+    if not channels and page_verifier is None:
         return {"text": text, "fixes": [], "unresolved": slot_list, "fill_count": 0}
 
+    verifier_cache: Dict[Tuple[int, str, str], str] = {}
     pieces: List[str] = []
     cursor: int = 0
     for slot in slot_list:
@@ -352,6 +370,8 @@ def verify_and_fill_empty_slots(
             unresolved.append(slot)
             continue
         inner, source = _fill_from_bracket_channel(slot, channels)
+        if not inner and page_verifier is not None:
+            inner, source = _fill_from_page_image(slot, page_verifier, verifier_cache)
         if not inner:
             unresolved.append(slot)
             continue
@@ -372,6 +392,76 @@ def verify_and_fill_empty_slots(
         )
     pieces.append(text[cursor:])
     repaired: str = "".join(pieces)
-    if fixes:
+    if fixes or unresolved:
         logger.info("空槽二次核实：回填 %d 处，未核实 %d 处", len(fixes), len(unresolved))
     return {"text": repaired, "fixes": fixes, "unresolved": unresolved, "fill_count": len(fixes)}
+
+
+def _fill_from_page_image(
+    slot: Dict[str, Any],
+    page_verifier: Callable[[int, str, str], str],
+    cache: Dict[Tuple[int, str, str], str],
+) -> Tuple[str, str]:
+    """用页图定向核对兜底：把该页图像交给视觉通道，只问这一处括号里写了什么"""
+    page_no = int(slot.get("page", 0) or 0)
+    anchor: str = _anchor_of(slot)
+    hint: str = str(slot.get("hint", "") or "")
+    if page_no <= 0 or not anchor:
+        return "", ""
+    key: Tuple[int, str, str] = (page_no, anchor, hint)
+    if key in cache:
+        inner = cache[key]
+    else:
+        try:
+            raw = page_verifier(page_no, anchor, hint)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("空槽页图核对失败：第%s页 %s", page_no, e)
+            raw = ""
+        inner = _clean_verifier_inner(str(raw or ""), hint)
+        cache[key] = inner
+    if not inner:
+        return "", ""
+    return inner, f"页图核对#第{page_no}页"
+
+
+_SLOT_INNER_STOPWORDS: Tuple[str, ...] = (
+    "没有",
+    "未见",
+    "无文字",
+    "无法",
+    "不能",
+    "未填",
+    "不知道",
+    "不确定",
+    "抱歉",
+    "请",
+    "该页",
+    "核对",
+    "确认",
+    "看不清",
+    "模糊",
+    "图片",
+)
+_SLOT_INNER_PUNCT: Tuple[str, ...] = ("，", "。", "；", "？", "！", "：", "、", ",", ".", ";", "?", "!")
+SLOT_INNER_MAX_LEN = 20
+
+
+def _clean_verifier_inner(raw: str, hint: str) -> str:
+    """校验视觉通道返回的括号内容：去空白/去括号/限长，明显不合理一律丢弃
+
+    视觉模型可能用自然语言回答（如“该页括号内没有看到文字，请人工核对”），
+    这类句子一旦被当成括号内容回填，会制造比空槽更难发现的数据错误，因此统一丢弃。
+    """
+    inner: str = re.sub(r"\s+", "", raw)
+    inner = inner.strip("（）()【】[]:：")
+    if hint and inner.startswith(hint):
+        inner = inner[len(hint):].strip()
+    if not inner or len(inner) > SLOT_INNER_MAX_LEN:
+        return ""
+    if any(word in inner for word in _SLOT_INNER_STOPWORDS):
+        return ""
+    if any(mark in inner for mark in _SLOT_INNER_PUNCT):
+        return ""
+    if inner in ("无", "无内容", "空", "未填写", "N/A", "null", "None"):
+        return ""
+    return inner

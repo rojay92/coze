@@ -17,7 +17,9 @@ import zipfile
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional
 from PIL import Image
+import pymupdf
 import pypdf
+from jinja2 import Template
 from coze_coding_utils.runtime_ctx.context import Context
 from langchain_core.messages import SystemMessage, HumanMessage
 from coze_coding_dev_sdk import LLMClient
@@ -102,8 +104,9 @@ def extract_docx_full_text(file_obj: File) -> str:
 def collect_alt_texts(file_obj: Optional[File], base_text: str) -> List[str]:
     """采集与主通道彼此独立的第二抽取通道，用于空槽交叉核对与漏字检测
 
-    - DOCX：走 document.xml 全结构通道（覆盖修订/域/超链接/文本框）
-    - PDF：走 FileOps 文本层通道（与主通道的 pypdf 逐页抽取是不同实现）
+    - DOCX：走 document.xml 全结构通道（覆盖修订/域/超链接/文本框），与主通道的 python-docx 取法确实不同
+    - PDF：走 FileOps 文本层通道；注意 FileOps 内部同样是 pypdf，与主通道同源，
+      内容一致时会被下面的去重逻辑丢弃——因此 PDF 的空槽核实实际依赖「页图定向核对」（见 ask_slot_inner_by_image）
     返回的通道内容与主通道完全一致时会被丢弃，避免自我印证。
     """
     if file_obj is None:
@@ -323,6 +326,105 @@ def _extract_scanned_pdf_text(ctx: Context, file_obj: File) -> str:
             logger.warning(f"扫描PDF逐页OCR 第{idx}/{len(page_uris)}页 未提取到文本")
     logger.info(f"扫描PDF逐页OCR完成: 成功{len(parts)}/{len(page_uris)}页")
     return "\n\n".join(parts).strip()
+
+
+SLOT_VISION_CFG_PATH = "config/slot_vision_cfg.json"
+SLOT_VISION_MAX_PAGES = 8      # 单份报告最多做几页页图核对（只针对存在空槽的页）
+SLOT_VISION_DPI = 220          # 页图核对渲染分辨率：兼顾小字号可读性与图片 token 开销
+
+
+def is_pdf_file(file_obj: Optional[File]) -> bool:
+    """判断文件是否为 PDF（按字节流扩展名判断，避免仅凭 url 后缀误判）"""
+    if file_obj is None:
+        return False
+    try:
+        content, ext = FileOps._get_bytes_stream(file_obj)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"判断PDF类型失败: {e}")
+        return False
+    return bool(content) and ext == ".pdf"
+
+
+def render_pdf_page_png(file_obj: Optional[File], page_no: int, dpi: int = SLOT_VISION_DPI) -> bytes:
+    """把 PDF 指定页（1-based）渲染成 PNG 字节，供页图定向核对使用；失败返回空字节"""
+    if file_obj is None or page_no <= 0:
+        return b""
+    try:
+        content, ext = FileOps._get_bytes_stream(file_obj)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"页图核对: 读取文件字节失败: {e}")
+        return b""
+    if not content or ext != ".pdf":
+        return b""
+    try:
+        doc = pymupdf.open(stream=content, filetype="pdf")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"页图核对: PDF 解析失败: {e}")
+        return b""
+    try:
+        if page_no > doc.page_count:
+            return b""
+        pix = doc[page_no - 1].get_pixmap(dpi=dpi)
+        return bytes(pix.tobytes("png"))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"页图核对: 第{page_no}页渲染失败: {e}")
+        return b""
+
+
+def ask_slot_inner_by_image(ctx: Context, file_obj: Optional[File], page_no: int, anchor: str, hint: str) -> str:
+    """页图定向核对：把该页渲染图交给多模态模型，只问「这一处括号里写了什么」，返回括号内原文
+
+    与整页 OCR 不同，这里做的是闭式提问（只回答一处括号内容），准确率高、token 开销小；
+    调用失败或无结果时返回空串，交由审核侧降级为待确认，绝不猜测内容。
+    """
+    png = render_pdf_page_png(file_obj, page_no)
+    if not png:
+        return ""
+    cfg_file = os.path.join(os.getenv("COZE_WORKSPACE_PATH", ""), SLOT_VISION_CFG_PATH)
+    with open(cfg_file, "r", encoding="utf-8") as fd:
+        _cfg = json.load(fd)
+    llm_config = dict(_cfg.get("config", {}))
+    model = llm_config.pop("model", "")
+    sp = str(_cfg.get("sp", "") or "")
+    up_tpl = Template(str(_cfg.get("up", "") or ""))
+    user_prompt = up_tpl.render({"anchor": anchor, "hint": hint})
+    uri = "data:image/png;base64," + base64.b64encode(png).decode()
+    messages = [
+        SystemMessage(content=sp),
+        HumanMessage(content=[
+            {"type": "text", "text": user_prompt},
+            {"type": "image_url", "image_url": {"url": uri}},
+        ]),
+    ]
+    try:
+        client = LLMClient(ctx=ctx)
+        response = client.invoke(messages=messages, model=model, **llm_config)
+        raw = get_text_content(response.content)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"页图核对: 第{page_no}页多模态调用失败: {e}")
+        return ""
+    inner = _parse_slot_inner(raw)
+    logger.info(f"页图核对: 第{page_no}页{'命中' if inner else '未命中'}")
+    return inner
+
+
+def _parse_slot_inner(raw: str) -> str:
+    """解析页图核对返回：优先取 JSON 的 inner 字段，失败则按纯文本首行处理"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    fence = re.sub(r"^```[a-zA-Z]*|```$", "", text).strip()
+    try:
+        data: Any = json.loads(fence)
+    except (ValueError, TypeError):
+        data = None
+    if isinstance(data, dict):
+        inner = data.get("inner")
+        return inner if isinstance(inner, str) else ""
+    matched = re.search(r'"inner"\s*:\s*"([^"]*)"', fence)
+    if matched:
+        return matched.group(1)
+    return fence.splitlines()[0].strip() if fence else ""
 
 
 def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
