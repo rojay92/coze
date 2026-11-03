@@ -1,0 +1,731 @@
+"""字段候选装配：把版式/表格/规则解析结果整理成「目标字段 → 候选值（带页码与来源）」
+
+设计目的：把大模型的任务从「在整篇碎片里找字段」降级为「在候选表里选值 + 归一化」。
+候选值全部来自原文的确定性解析（KV 行 / 表格单元格 / 标准编号正则），
+模型只做映射与归一，因此不会出现「值配错标签」（坐标错乱）或「值被改写」（幻觉），
+而且候选表只有几十行，入模 token 远小于送片段。
+
+数据形状：
+    {
+      "fields": {
+        "engName": [{"id": "E1", "value": "XX工程", "page": 8, "source": "kv", "label": "工程名称"}, ...],
+        ...
+      },
+      "arrays": {
+        "equipment": [{"name": "钢卷尺", "no": "ZDJC-F2771", "model": "5M", "page": 7}],
+        "testUsers": [{"testUserName": "张三", "testUserCertNo": "...", "page": 3}],
+        "detectionStandards": [{"code": "GB/T 50001-2017", "page": 5}],
+      },
+      "coverage": {"filled": 12, "total": 21, "missing": ["paramName", ...]},
+    }
+"""
+import logging
+import re
+from difflib import SequenceMatcher
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+MAX_CANDIDATES = 5
+MAX_VALUE_LEN = 80
+MAX_ARRAY_ITEMS = 30
+
+# 目标字段 → 报告里可能出现的标签别名（越靠前越优先）
+FIELD_LABELS: Dict[str, List[str]] = {
+    "engName": ["工程名称", "工程名", "项目名称", "单位工程名称"],
+    "entrustUnit": ["委托单位", "委托方", "建设单位", "委托单位名称"],
+    "testUnit": ["检测单位", "检测机构", "检验单位", "试验单位", "检测公司", "受托单位", "检测鉴定单位", "鉴定单位"],
+    "testCategory": ["检测类别", "检验类别", "检测类型", "检测性质", "报告类别", "鉴定类别"],
+    "testDate": ["检测日期", "试验日期", "检测时间", "试验时间"],
+    "formDate": ["成型日期", "制样日期"],
+    "receiveDate": ["收样日期", "送样日期", "收样时间"],
+    "issueDate": ["签发日期", "报告日期", "出具日期", "批准日期"],
+    "entrustDate": ["委托日期", "受理日期"],
+    "archivesName": ["检测项目", "检测项目名称", "排查内容", "鉴定项目", "排查项目", "检测内容"],
+    "paramName": ["检测参数", "参数名称"],
+    "sampleName": ["样品名称", "试件名称", "样品名称及编号", "样品描述"],
+    "testData": ["检测结果", "试验结果", "结果摘要"],
+    "reportNo": ["报告编号", "报告号", "报告编码"],
+    "entrustNo": ["委托编号", "委托单号", "委托书编号"],
+    "taskNo": ["任务编号", "任务单号"],
+    "sampleNo": ["样品编号", "样品号"],
+    "remarks": ["备注", "附注", "说明"],
+    "detectionStandards": ["检测依据", "试验依据", "方法标准", "执行标准", "检验依据", "依据标准"],
+}
+
+ARRAY_FIELDS: Tuple[str, ...] = (
+    "testUsers",
+    "equipment",
+    "detectionStandards",
+    "entrustNo",
+    "taskNo",
+    "sampleNo",
+)
+
+# 日期类字段：模型输出的归一写法（YYYY-MM-DD）优于原文写法，冲突时不回填
+_DATE_FIELDS = frozenset({"testDate", "formDate", "receiveDate", "issueDate", "entrustDate"})
+_DATE_PATTERNS = (
+    re.compile(r"^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$"),
+    re.compile(r"^(\d{4})(\d{2})(\d{2})$"),
+)
+
+
+def _date_key(value: str) -> Optional[Tuple[int, int, int]]:
+    """把常见日期写法归一成 (年, 月, 日)，无法识别返回 None"""
+    text: str = _norm(value)
+    for pattern in _DATE_PATTERNS:
+        matched = pattern.match(text)
+        if not matched:
+            continue
+        try:
+            year, month, day = int(matched.group(1)), int(matched.group(2)), int(matched.group(3))
+        except ValueError:
+            continue
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return (year, month, day)
+    return None
+SCALAR_FIELDS: Tuple[str, ...] = tuple(field for field in FIELD_LABELS if field not in ARRAY_FIELDS)
+
+# 表格列名 → 数组字段的子键（用于「一台设备一行」「一名人员一行」的确定性还原）
+EQUIPMENT_NAME_LABELS = ("仪器名称", "设备名称", "仪器设备名称", "名称")
+EQUIPMENT_NO_LABELS = ("唯一性编号", "仪器编号", "设备编号", "编号")
+EQUIPMENT_MODEL_LABELS = ("仪器型号", "规格型号", "型号", "型号规格")
+USER_NAME_LABELS = ("姓名", "检测人员", "试验人员")
+USER_CERT_LABELS = ("职业资格职称证书编号", "证书编号", "资格证号", "上岗证号")
+USER_TITLE_LABELS = ("职称", "技术职称")
+USER_POST_LABELS = ("岗位", "职务")
+
+STANDARD_CODE_RE = re.compile(
+    r"(?:GB|GBJ|JGJ|CJJ|CECS|DBJ|DB|JC|JG|TB|SL|HG|YB|SH|CJ|HJ|AQ|DL|JTG|T/CECS|T/CBDA)"
+    r"\s*/?\s*T?\s*\d+(?:\.\d+)?\s*[-—~]\s*\d{2,4}",
+    re.IGNORECASE,
+)
+PAGE_MARKER_RE = re.compile(r"【第(\d+)页】")
+KV_RE = re.compile(r"^(?P<label>[^\s：:]{2,22})\s*[:：]\s*(?P<value>[^\s：:].*)$")
+ROW_RE = re.compile(r"^(?P<label>[^\s：:]{2,22})\s{2,}(?P<value>\S.*)$")
+# 明显是「值」而不是「标签」的行首，避免把数据行误当标签
+VALUE_PREFIX_RE = re.compile(r"^[（(]?\d|^[A-Za-z]|^[一二三四五六七八九十]+[、.]|^[-—~*]")
+LABEL_SUFFIX = "：:"
+
+
+def _norm(value: Any) -> str:
+    """去掉所有空白，用于候选去重与比较（容忍 OCR/换行造成的空格差异）"""
+    return re.sub(r"\s+", "", str(value or ""))
+
+
+_CORE_STRIP_RE = re.compile(r"[名称单号位编日证期书据值项]")
+
+
+def _core(value: Any) -> str:
+    """取标签「核心词」：去掉名称/单号/日期等通用后缀，便于容错匹配"""
+    return _CORE_STRIP_RE.sub("", _norm(value))
+
+
+def _clean_value(value: Any) -> str:
+    text: str = str(value or "").replace("\r", "").replace("\n", " ")
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    text = text.strip("：:；;,，、| ")
+    return text[:MAX_VALUE_LEN]
+
+
+def _page_blocks(text: str) -> List[Tuple[int, str]]:
+    """把带【第N页】标记的文本切成 (页码, 页内容)"""
+    blocks: List[Tuple[int, str]] = []
+    current_page: int = 1
+    buffer: List[str] = []
+    for line in (text or "").splitlines():
+        marker = PAGE_MARKER_RE.fullmatch(line.strip())
+        if marker:
+            if buffer:
+                blocks.append((current_page, "\n".join(buffer)))
+                buffer = []
+            try:
+                current_page = int(marker.group(1))
+            except ValueError:
+                current_page = current_page
+            continue
+        buffer.append(line)
+    if buffer:
+        blocks.append((current_page, "\n".join(buffer)))
+    return blocks
+
+
+def _collect_kv_lines(text: str) -> List[Dict[str, Any]]:
+    """扫描全文的「标签: 值」与「标签    值」行，产出带页码的原始候选"""
+    entries: List[Dict[str, Any]] = []
+    for page_no, body in _page_blocks(text):
+        lines: List[str] = body.splitlines()
+        for index, raw_line in enumerate(lines):
+            line: str = raw_line.strip()
+            if len(line) < 3:
+                continue
+            matched = KV_RE.match(line) or ROW_RE.match(line)
+            label: str = ""
+            value: str = ""
+            if matched:
+                label = matched.group("label").strip()
+                value = _clean_value(matched.group("value"))
+            else:
+                # 孤标签承接：标签独占一行，值在下一行（同页、非标签、非数据行）
+                # 收紧条件：标签必须是「精确别名」，值必须短且不含其它字段别名，避免双列排版错位
+                if line.endswith(tuple(LABEL_SUFFIX)) and len(line) <= 22 and index + 1 < len(lines):
+                    next_line: str = lines[index + 1].strip()
+                    if (
+                        next_line
+                        and len(next_line) <= 30
+                        and not next_line.endswith(tuple(LABEL_SUFFIX))
+                        and not VALUE_PREFIX_RE.match(next_line)
+                        and _count_label_hits(next_line) == 0
+                        and _is_exact_label(line.rstrip(LABEL_SUFFIX))
+                    ):
+                        label = line.rstrip(LABEL_SUFFIX).strip()
+                        value = _clean_value(next_line)
+            if not label or not value:
+                continue
+            if VALUE_PREFIX_RE.match(label) or len(label) > 22:
+                continue
+            # 双列排版（如「检测单位  检测类别」同一行）会让标签与值错位，整行跳过
+            if _count_label_hits(line) >= 2:
+                continue
+            # 「检测结果表明…」是正文结论句，不是「检测结果」字段
+            if "表明" in label or "说明" in label:
+                continue
+            entries.append({"label": label, "value": value, "page": page_no})
+    return entries
+
+
+def _count_label_hits(line: str) -> int:
+    """统计一行里命中了多少个不同目标字段的别名，用于识别双列错位行"""
+    normalized: str = _norm(line)
+    hits: int = 0
+    for aliases in FIELD_LABELS.values():
+        for alias in aliases:
+            key: str = _norm(alias)
+            if key and key in normalized:
+                hits += 1
+                break
+    return hits
+
+
+def _is_exact_label(label: str) -> bool:
+    """标签是否与某个别名完全一致（孤标签承接只在精确命中的情况下才允许）"""
+    key: str = _norm(label)
+    if not key:
+        return False
+    for aliases in FIELD_LABELS.values():
+        for alias in aliases:
+            if _norm(alias) == key:
+                return True
+    return False
+
+
+# 候选来源可信度：表格网格（有行列坐标）> 表格键值 > 正文键值 > 模糊补抽
+_SOURCE_TRUST: Dict[str, int] = {"table": 5, "table_kv": 4, "kv": 3, "fuzzy_kv": 2, "fuzzy": 1}
+
+
+def _resolve_cross_field_duplicates(fields: Dict[str, List[Dict[str, Any]]]) -> None:
+    """同一串文本同时落在多个字段下，通常是双列排版错位：只保留可信度最高的一处
+
+    日期与短值（如「无」「/」）不做处理，因为它们在不同字段重复出现是合理的。
+    """
+    owner: Dict[str, Tuple[int, str]] = {}
+    for field, bucket in fields.items():
+        if field in ARRAY_FIELDS or field in _DATE_FIELDS:
+            continue
+        for item in bucket or []:
+            key: str = _norm(item.get("value"))
+            if len(key) < 4 or _date_key(str(item.get("value"))) is not None:
+                continue
+            trust: int = _SOURCE_TRUST.get(str(item.get("source")), 0)
+            current: Optional[Tuple[int, str]] = owner.get(key)
+            if current is None or trust > current[0]:
+                owner[key] = (trust, field)
+    for field in list(fields.keys()):
+        if field in ARRAY_FIELDS or field in _DATE_FIELDS:
+            continue
+        kept: List[Dict[str, Any]] = []
+        for item in fields[field]:
+            key = _norm(item.get("value"))
+            if len(key) >= 4 and owner.get(key, (0, ""))[1] not in ("", field):
+                continue
+            kept.append(item)
+        if kept:
+            fields[field] = kept
+        else:
+            fields.pop(field, None)
+
+
+def _match_field(label: str) -> str:
+    """把任意标签映射到目标字段：优先最长别名命中，避免「检测项目」被误判成「检测项目名称」"""
+    candidate: str = _norm(label)
+    if not candidate:
+        return ""
+    # 句子不是标签：「检测结果表明…」「检测结果如下…」属正文描述
+    if any(token in candidate for token in ("表明", "说明", "如下", "见表", "详见")):
+        return ""
+    best_field: str = ""
+    best_len: int = 0
+    for field, aliases in FIELD_LABELS.items():
+        for alias in aliases:
+            alias_norm: str = _norm(alias)
+            if candidate == alias_norm and len(alias_norm) > best_len:
+                best_field, best_len = field, len(alias_norm)
+            elif (
+                alias_norm
+                and alias_norm in candidate
+                and len(candidate) <= len(alias_norm) + 6
+                and len(alias_norm) > best_len
+            ):
+                # 只接受「短标签里包含别名」的情形，避免把整句话当成标签（如「…特委托(委托单号」）
+                best_field, best_len = field, len(alias_norm)
+            elif candidate in alias_norm and len(candidate) >= 3 and len(candidate) > best_len:
+                best_field, best_len = field, len(candidate)
+    return best_field
+
+
+def _is_meaningful(value: str) -> bool:
+    """值里至少要有一个中文/字母/数字，纯符号（"/"、"——"、"、"）视为无效"""
+    stripped: str = re.sub(r"[\s/、,，.。:：;；\-—_()（）|]+", "", value or "")
+    return bool(stripped)
+
+
+def _value_acceptable(field: str, value: str) -> bool:
+    """按字段类型做合理性校验：日期字段必须是日期，编号字段必须含字母或数字"""
+    if not _is_meaningful(value):
+        return False
+    if field in _DATE_FIELDS:
+        return _date_key(value) is not None
+    if field in ("reportNo", "entrustNo", "taskNo", "sampleNo"):
+        return bool(re.search(r"[0-9A-Za-z]", value))
+    return True
+
+
+def _add_candidate(
+    bucket: List[Dict[str, Any]],
+    value: Any,
+    page: int,
+    source: str,
+    label: str,
+    page_index: Dict[str, int],
+    limit: int = MAX_CANDIDATES,
+    field: str = "",
+) -> bool:
+    """写入一条候选值：按「去空白后相等」去重，并做类型合理性校验"""
+    text: str = _clean_value(value)
+    key: str = _norm(text)
+    if not key or len(bucket) >= limit:
+        return False
+    if field and not _value_acceptable(field, text):
+        return False
+    for item in bucket:
+        if _norm(item.get("value", "")) == key:
+            return False
+    bucket.append({"value": text, "page": page, "source": source, "label": label})
+    if page and key not in page_index:
+        page_index[key] = page
+    return True
+
+
+def _column_index(headers: List[str], labels: Tuple[str, ...]) -> int:
+    """在表头中找出目标列：优先完全相等，其次包含关系"""
+    normalized: List[str] = [_norm(header) for header in headers]
+    for label in labels:
+        key: str = _norm(label)
+        for index, header in enumerate(normalized):
+            if header and header == key:
+                return index
+    for label in labels:
+        key = _norm(label)
+        for index, header in enumerate(normalized):
+            if header and (key in header or header in key) and len(header) >= 2:
+                return index
+    return -1
+
+
+def _cell(row: List[str], index: int) -> str:
+    if index < 0 or index >= len(row):
+        return ""
+    return _clean_value(row[index])
+
+
+def _build_equipment(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """从表格网格还原「一台设备一行」：名称 / 编号 / 型号 三列同行配对"""
+    records: List[Dict[str, Any]] = []
+    for table in tables or []:
+        headers: List[str] = [str(header) for header in (table.get("headers") or [])]
+        name_index: int = _column_index(headers, EQUIPMENT_NAME_LABELS)
+        if name_index < 0:
+            continue
+        no_index: int = _column_index(headers, EQUIPMENT_NO_LABELS)
+        model_index: int = _column_index(headers, EQUIPMENT_MODEL_LABELS)
+        for row in table.get("rows") or []:
+            name: str = _cell(row, name_index)
+            if not name:
+                continue
+            records.append(
+                {
+                    "name": name,
+                    "no": _cell(row, no_index),
+                    "model": _cell(row, model_index),
+                    "page": int(table.get("page") or 0),
+                }
+            )
+            if len(records) >= MAX_ARRAY_ITEMS:
+                return records
+    return records
+
+
+def _build_test_users(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """从表格网格还原人员：姓名 / 证书编号 / 职称 / 岗位 同行配对"""
+    records: List[Dict[str, Any]] = []
+    for table in tables or []:
+        headers: List[str] = [str(header) for header in (table.get("headers") or [])]
+        name_index: int = _column_index(headers, USER_NAME_LABELS)
+        if name_index < 0:
+            continue
+        cert_index: int = _column_index(headers, USER_CERT_LABELS)
+        title_index: int = _column_index(headers, USER_TITLE_LABELS)
+        post_index: int = _column_index(headers, USER_POST_LABELS)
+        for row in table.get("rows") or []:
+            name: str = _cell(row, name_index)
+            if not name or name in {"姓名", "/"}:
+                continue
+            item: Dict[str, Any] = {"testUserName": name, "page": int(table.get("page") or 0)}
+            cert: str = _cell(row, cert_index)
+            title: str = _cell(row, title_index)
+            post: str = _cell(row, post_index)
+            if cert and cert != "/":
+                item["testUserCertNo"] = cert
+            if title and title != "/":
+                item["testUserTitle"] = title
+            if post and post != "/":
+                item["testUserPost"] = post
+            records.append(item)
+            if len(records) >= MAX_ARRAY_ITEMS:
+                return records
+    return records
+
+
+def _build_standards(text: str) -> List[Dict[str, Any]]:
+    """从正文按标准编号正则取候选（含页码），名称交给模型在片段内补全"""
+    records: List[Dict[str, Any]] = []
+    seen: set = set()
+    for page_no, body in _page_blocks(text):
+        for matched in STANDARD_CODE_RE.finditer(body or ""):
+            code: str = re.sub(r"\s+", "", matched.group(0))
+            code = code.replace("—", "-").replace("~", "-")
+            if code in seen:
+                continue
+            seen.add(code)
+            records.append({"code": code, "page": page_no})
+            if len(records) >= MAX_ARRAY_ITEMS:
+                return records
+    return records
+
+
+def build_candidates(
+    text: str,
+    table_fields: Optional[Dict[str, List[str]]] = None,
+    tables: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """装配「目标字段 → 候选值」，并给出覆盖率与预装配数组"""
+    fields: Dict[str, List[Dict[str, Any]]] = {}
+    page_index: Dict[str, int] = {}
+    tables = tables or []
+
+    for entry in _collect_kv_lines(text):
+        field: str = _match_field(str(entry.get("label", "")))
+        if not field:
+            continue
+        limit: int = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+        _add_candidate(
+            fields.setdefault(field, []),
+            entry.get("value"),
+            int(entry.get("page") or 0),
+            "kv",
+            str(entry.get("label", "")),
+            page_index,
+            limit,
+            field=field,
+        )
+
+    for table in tables:
+        headers: List[str] = [str(header) for header in (table.get("headers") or [])]
+        page: int = int(table.get("page") or 0)
+        for column, header in enumerate(headers):
+            field = _match_field(header)
+            if not field:
+                continue
+            limit = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+            for row in table.get("rows") or []:
+                if column < len(row):
+                    _add_candidate(fields.setdefault(field, []), row[column], page, "table", header, page_index, limit, field)
+
+    cell_page: Dict[str, int] = {}
+    for table in tables:
+        table_page: int = int(table.get("page") or 0)
+        for row in table.get("rows") or []:
+            for cell in row:
+                key = _norm(str(cell))
+                if key and key not in cell_page:
+                    cell_page[key] = table_page
+
+    for label, values in (table_fields or {}).items():
+        field = _match_field(label)
+        if not field:
+            continue
+        limit = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+        for value in values or []:
+            page = page_index.get(_norm(value), 0) or cell_page.get(_norm(value), 0)
+            _add_candidate(fields.setdefault(field, []), value, page, "table_kv", label, page_index, limit, field)
+
+    arrays: Dict[str, List[Dict[str, Any]]] = {
+        "equipment": _build_equipment(tables),
+        "testUsers": _build_test_users(tables),
+        "detectionStandards": _build_standards(text),
+    }
+    _resolve_cross_field_duplicates(fields)
+    result: Dict[str, Any] = {"fields": fields, "arrays": arrays}
+    result["coverage"] = coverage(result)
+    _assign_ids(result)
+    return result
+
+
+def coverage(result: Dict[str, Any]) -> Dict[str, Any]:
+    """统计目标字段的候选覆盖率（缺失字段清单供定向补抽与审核三态判定使用）"""
+    fields: Dict[str, List[Dict[str, Any]]] = result.get("fields") or {}
+    arrays: Dict[str, List[Dict[str, Any]]] = result.get("arrays") or {}
+    filled: List[str] = []
+    missing: List[str] = []
+    for field in FIELD_LABELS:
+        if arrays.get(field) or fields.get(field):
+            filled.append(field)
+        else:
+            missing.append(field)
+    total: int = len(FIELD_LABELS)
+    return {
+        "filled": len(filled),
+        "total": total,
+        "missing": missing,
+        "ratio": round(len(filled) / total, 3) if total else 0.0,
+    }
+
+
+def _assign_ids(result: Dict[str, Any]) -> None:
+    """给每条候选分配稳定编号（E1…），模型只引用编号，回填时由编号定位原值"""
+    counter: int = 1
+    for field in FIELD_LABELS:
+        for item in (result.get("fields") or {}).get(field, []):
+            item["id"] = f"E{counter}"
+            counter += 1
+    for items in (result.get("arrays") or {}).values():
+        for item in items or []:
+            if not item.get("id"):
+                item["id"] = f"E{counter}"
+                counter += 1
+
+
+def render_prompt(result: Dict[str, Any], max_lines: int = 150) -> str:
+    """把候选表渲染成紧凑 TSV，作为「模型只需映射」的输入（比送整篇片段省一个量级 token）"""
+    fields: Dict[str, List[Dict[str, Any]]] = result.get("fields") or {}
+    arrays: Dict[str, List[Dict[str, Any]]] = result.get("arrays") or {}
+    lines: List[str] = ["编号\t字段\t报告原标签\t值\t页码"]
+    for field in FIELD_LABELS:
+        for item in fields.get(field, []):
+            lines.append(
+                "{id}\t{field}\t{label}\t{value}\tp{page}".format(
+                    id=item.get("id", ""),
+                    field=field,
+                    label=item.get("label", ""),
+                    value=str(item.get("value", "")).replace("\t", " "),
+                    page=item.get("page", 0),
+                )
+            )
+            if len(lines) >= max_lines:
+                break
+        if len(lines) >= max_lines:
+            break
+    for name in ("equipment", "testUsers", "detectionStandards"):
+        items: List[Dict[str, Any]] = arrays.get(name) or []
+        if not items:
+            continue
+        rendered: List[str] = []
+        for item in items[:15]:
+            pairs: str = "/".join(
+                f"{key}={value}" for key, value in item.items() if key != "id" and value not in ("", None)
+            )
+            rendered.append(f'{item.get("id", "")}:{pairs}')
+        lines.append(f"[{name}] " + " ; ".join(rendered))
+    return "\n".join(lines)
+
+
+def _bigram_overlap(left: str, right: str) -> float:
+    """二字组重合度：用于「唯性编号一 / 唯一性编号」这类 OCR 插字、错字的模糊命中"""
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    if len(left) < 2 or len(right) < 2:
+        return 1.0 if left in right or right in left else 0.0
+    left_pairs = {left[index : index + 2] for index in range(len(left) - 1)}
+    right_pairs = {right[index : index + 2] for index in range(len(right) - 1)}
+    inter = len(left_pairs & right_pairs)
+    return inter / float(min(len(left_pairs), len(right_pairs)))
+
+
+def _fuzzy_match_field(label: str) -> str:
+    """别名模糊匹配（仅用于「补抽」阶段）：只容忍写法差异/水印插字，不容忍语义不同
+
+    从严规则（依次尝试，命中即返回，多重命中取最长别名的字段）：
+    1) 先走正常匹配（完全相等 / 包含 / 等长子序列）；
+    2) 去掉通用后缀（名称/单号/位/编/日期/证书…）后核心完全相等；
+    3) 核心等长且相似度 ≥ 0.66（水印插字、单字错字）；
+    4) 核心互为子串且长度差 ≤ 1。
+    """
+    exact: str = _match_field(label)
+    if exact:
+        return exact
+    candidate_core: str = _core(label)
+    if len(candidate_core) < 2:
+        return ""
+    best_field: str = ""
+    best_length: int = 0
+    for field, aliases in FIELD_LABELS.items():
+        for alias in aliases:
+            alias_core: str = _core(alias)
+            if len(alias_core) < 2:
+                continue
+            matched: bool = alias_core == candidate_core
+            if not matched and len(alias_core) == len(candidate_core):
+                matched = SequenceMatcher(None, alias_core, candidate_core).ratio() >= 0.66
+            if not matched and abs(len(alias_core) - len(candidate_core)) <= 1:
+                matched = alias_core in candidate_core or candidate_core in alias_core
+            if matched and len(alias_core) > best_length:
+                best_field, best_length = field, len(alias_core)
+    return best_field
+
+
+def augment_missing(
+    text: str,
+    result: Dict[str, Any],
+    table_fields: Optional[Dict[str, List[str]]] = None,
+) -> Dict[str, Any]:
+    """定向补抽（规则版）：对未覆盖字段做别名模糊匹配与表格键模糊匹配，不调用模型、成本为 0
+
+    这是覆盖率闭环的第一层：先把「标签写法不一致/水印插字/OCR 错字」造成的漏抽补回来，
+    仍然缺失的字段再由模型在给定片段内定向查找（见结构化抽取提示词）。
+    """
+    missing: List[str] = list((result.get("coverage") or {}).get("missing") or [])
+    if not missing:
+        return result
+    fields: Dict[str, List[Dict[str, Any]]] = result.setdefault("fields", {})
+    page_index: Dict[str, int] = {}
+    for bucket in fields.values():
+        for item in bucket:
+            if item.get("page"):
+                page_index[_norm(item.get("value"))] = int(item["page"])
+    added: List[str] = []
+    missing_set = set(missing)
+
+    for entry in _collect_kv_lines(text):
+        label: str = str(entry.get("label", ""))
+        field: str = _fuzzy_match_field(label)
+        if not field or field not in missing_set:
+            continue
+        if _add_candidate(fields.setdefault(field, []), entry.get("value"), int(entry.get("page") or 0), "fuzzy", label, page_index, MAX_CANDIDATES, field):
+            added.append(field)
+
+    for label, values in (table_fields or {}).items():
+        field = _fuzzy_match_field(label)
+        if not field or field not in missing_set:
+            continue
+        for value in values or []:
+            if _add_candidate(fields.setdefault(field, []), value, page_index.get(_norm(value), 0), "fuzzy_kv", label, page_index, MAX_CANDIDATES, field):
+                added.append(field)
+
+    if added:
+        result["coverage"] = coverage(result)
+        _assign_ids(result)
+        logger.info("候选补抽（规则）：补回 %d 个字段 %s", len(set(added)), sorted(set(added)))
+    return result
+
+
+def match_target_field(label: str) -> str:
+    """对外暴露：把报告里的标签映射到目标字段名（供审核侧做三态判定）"""
+    return _match_field(label)
+
+
+def apply_evidence(
+    data: Dict[str, Any],
+    result: Optional[Dict[str, Any]],
+    evidence: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], List[str]]:
+    """按模型给出的候选编号回填/纠正字段值
+
+    模型只被允许「引用候选编号」，值最终取自候选表（原文确定性解析结果），
+    因此即使模型把标签配错，纠正后的值仍然是原文里真实存在的那个值。
+    返回 (纠正后的数据, 冲突字段清单)。
+    """
+    fields: Dict[str, List[Dict[str, Any]]] = (result or {}).get("fields") or {}
+    index: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for field, items in fields.items():
+        for item in items or []:
+            identifier = str(item.get("id") or "")
+            if identifier:
+                index[identifier] = (field, item)
+    corrected: Dict[str, Any] = dict(data or {})
+    conflicts: List[str] = []
+    for field, reference in (evidence or {}).items():
+        if not isinstance(reference, str) or not isinstance(field, str):
+            continue
+        hit: Optional[Tuple[str, Dict[str, Any]]] = index.get(reference.strip())
+        if hit is None:
+            continue
+        _, item = hit
+        candidate: str = _clean_value(item.get("value"))
+        if not candidate:
+            continue
+        current: Any = corrected.get(field)
+        current_text: str = _clean_value(current) if not isinstance(current, list) else " ".join(
+            _clean_value(part) for part in current
+        )
+        if not current_text:
+            corrected[field] = candidate
+            continue
+        left: str = _norm(current_text)
+        right: str = _norm(candidate)
+        if left == right:
+            continue
+        if left in right or right in left:
+            # 一方是另一方的片段：以候选（原文逐字）为准，避免模型截断或拼接
+            corrected[field] = candidate
+            continue
+        if field in _DATE_FIELDS and (_date_key(left) or _date_key(right)):
+            # 日期字段保留模型归一后的写法，避免把 2026-02-26 换回 2026年2月26日
+            if _date_key(left) != _date_key(right):
+                conflicts.append(field)
+            continue
+        # 硬冲突：候选值来自原文逐字解析，可信度高于模型自述，回填候选并记录冲突
+        corrected[field] = candidate
+        conflicts.append(field)
+    return corrected, sorted(set(conflicts))
+
+
+def field_state(field: str, result: Optional[Dict[str, Any]], value: Any = None, text: str = "") -> str:
+    """字段三态判定（供审核使用）：
+    ok              值已取到
+    mapped_missing  有候选但结构化值为空 —— 属于抽取/映射缺陷，应回补抽，不应判「报告缺项」
+    unreadable      原文有该标签但没有可用值 —— 版式/OCR 导致无法读取，判「待确认」
+    absent          原文根本没有该标签 —— 才能判「报告缺失」
+    """
+    if value not in (None, "", [], {}):
+        return "ok"
+    payload: Dict[str, Any] = result or {}
+    if (payload.get("fields") or {}).get(field) or (payload.get("arrays") or {}).get(field):
+        return "mapped_missing"
+    for alias in FIELD_LABELS.get(field, []):
+        if alias and alias in (text or ""):
+            return "unreadable"
+    return "absent"
+
+

@@ -16,6 +16,7 @@ from graphs.nodes._input_extract_helper import (
     SLOT_VISION_MAX_PAGES,
 )
 from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
+from graphs.nodes._field_assembler import augment_missing, build_candidates
 from graphs.nodes._extract_quality_helper import (
     find_empty_slots,
     verify_and_fill_empty_slots,
@@ -40,6 +41,7 @@ def extract_inputs_node(
 
     report_text = ""
     table_fields: dict = {}
+    report_candidates: dict = {}
     extraction_quality: dict = {}
     if state.reportfiles is not None:
         report_text = extract_file_text(ctx, state.reportfiles)
@@ -68,7 +70,12 @@ def extract_inputs_node(
         if isinstance(repaired_text, str) and repaired_text:
             report_text = repaired_text
         # 表格结构化：抽取「标签→值」，供格式审核做真假缺失交叉校验
-        table_fields = extract_table_fields(state.reportfiles, report_text)
+        tables: list = []
+        table_fields = extract_table_fields(state.reportfiles, report_text, tables)
+        # 字段候选装配：把 KV 行 / 表格单元格 / 标准编号整理成「目标字段→候选值（带页码）」，
+        # 让结构化抽取从「整篇找字段」变为「在候选表里选值 + 归一」，从机制上消除错配与改写
+        report_candidates = build_candidates(report_text, table_fields, tables)
+        report_candidates = augment_missing(report_text, report_candidates, table_fields)
         # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
         unresolved_slots = repair.get("unresolved")
         extraction_quality = page_quality_report(
@@ -84,12 +91,16 @@ def extract_inputs_node(
         report_library = store_knowledge_doc(ctx, report_text, "报告")
 
     report_id = build_report_id(report_text)
+    coverage: dict = (report_candidates or {}).get("coverage") or {}
     logger.info(
-        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个，抽取质量[%s]",
+        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个，候选覆盖 %s/%s（缺 %s），抽取质量[%s]",
         len(report_text),
         len(report_library),
         report_id,
         len(table_fields),
+        coverage.get("filled", 0),
+        coverage.get("total", 0),
+        ",".join(coverage.get("missing", [])[:8]),
         str(extraction_quality.get("summary", "")),
     )
     return ExtractInputsOutput(
@@ -97,5 +108,6 @@ def extract_inputs_node(
         reportLibrary=report_library,
         reportId=report_id,
         reportTableFields=table_fields,
+        reportCandidates=report_candidates,
         extractionQuality=extraction_quality,
     )

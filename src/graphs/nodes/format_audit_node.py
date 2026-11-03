@@ -14,6 +14,7 @@ from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
 from graphs.nodes._layout_extract_helper import match_field
+from graphs.nodes._field_assembler import field_state, match_target_field
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
 
 logger = logging.getLogger(__name__)
@@ -666,11 +667,31 @@ def _order_suspect_pages(quality: Any) -> set:
     return pages
 
 
+def _candidate_field_state(labels: List[str], candidates: Any, report_text: str) -> str:
+    """按字段候选表做三态判定（P3）：
+
+    mapped_missing —— 候选表里该字段有值而报告此处为空：抽取/映射缺陷，不能判「报告缺项」
+    unreadable     —— 原文有该字段标签但取不到值：版式/OCR 导致读不到，判「待确认」
+    返回空串表示候选表未覆盖该标签，沿用原有判定
+    """
+    if not isinstance(candidates, dict) or not candidates:
+        return ""
+    for label in labels:
+        field: str = match_target_field(label)
+        if not field:
+            continue
+        state: str = field_state(field, candidates, None, report_text)
+        if state in ("mapped_missing", "unreadable"):
+            return state
+    return ""
+
+
 def _resolve_layout_missing(
     items: List[Dict[str, Any]],
     table_fields: Dict[str, Any],
     quality: Any = None,
     report_text: str = "",
+    candidates: Dict[str, Any] | None = None,
 ) -> List[Dict[str, Any]]:
     """真缺失 / 假缺失分流：内容其实存在（全文别处有值）时不得判「字段缺失」
 
@@ -743,6 +764,25 @@ def _resolve_layout_missing(
                     **item,
                     "match": "待确认",
                     "summary": f"{summary}；但{residual}，疑为抽取残缺而非内容漏填，需人工复核",
+                }
+            )
+            continue
+        state_code: str = _candidate_field_state(labels, candidates, report_text)
+        if state_code == "mapped_missing":
+            resolved.append(
+                {
+                    **item,
+                    "match": "待确认",
+                    "summary": f"{summary}；候选表已解析到该字段有值，属于抽取/映射缺陷而非报告漏填，需回补抽后复核",
+                }
+            )
+            continue
+        if state_code == "unreadable":
+            resolved.append(
+                {
+                    **item,
+                    "match": "待确认",
+                    "summary": f"{summary}；原文存在该字段标签但无可读值（版式/OCR 影响），需人工确认是否真为空",
                 }
             )
             continue
@@ -1457,6 +1497,7 @@ def _to_contex_payload(
     table_fields: Dict[str, Any] | None = None,
     extraction_quality: Any = None,
     report_text: str = "",
+    candidates: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）
 
@@ -1529,7 +1570,7 @@ def _to_contex_payload(
     unique_items = drop_cover_items(unique_items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
     unique_items = _resolve_layout_missing(
-        unique_items, table_fields or {}, extraction_quality, report_text
+        unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
@@ -1556,6 +1597,7 @@ def _build_chunked_payload(
     table_fields: Dict[str, Any] | None = None,
     extraction_quality: Any = None,
     report_text: str = "",
+    candidates: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
 
@@ -1629,7 +1671,7 @@ def _build_chunked_payload(
     # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
     items = drop_cover_items(items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
-    items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text)
+    items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
@@ -1738,6 +1780,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             table_fields,
             extraction_quality,
             report_text,
+            dict(state.reportCandidates) if isinstance(state.reportCandidates, dict) else {},
         )
         logger.info(
             "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
@@ -1761,6 +1804,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)
     table_fields = dict(state.reportTableFields) if isinstance(state.reportTableFields, dict) else {}
     extraction_quality = dict(state.extractionQuality) if isinstance(state.extractionQuality, dict) else {}
+    candidates = dict(state.reportCandidates) if isinstance(state.reportCandidates, dict) else {}
     payload = _to_contex_payload(
         _drop_cover_from_result(result, has_cover),
         rule_items,
@@ -1768,6 +1812,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         table_fields,
         extraction_quality,
         report_text,
+        candidates,
     )
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因

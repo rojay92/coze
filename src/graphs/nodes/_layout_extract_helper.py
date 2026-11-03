@@ -175,7 +175,10 @@ def _pair_cells(cells: List[str], fields: Dict[str, List[str]]) -> None:
         position += 2
 
 
-def _fields_from_docx(file_obj: File) -> Dict[str, List[str]]:
+def _fields_from_docx(
+    file_obj: File,
+    tables_out: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, List[str]]:
     """docx 表格结构化：逐表逐行做标签-值配对"""
     fields: Dict[str, List[str]] = {}
     try:
@@ -191,6 +194,13 @@ def _fields_from_docx(file_obj: File) -> Dict[str, List[str]]:
         for row in table.rows:
             cells: List[str] = [cell.text.strip() for cell in row.cells]
             _pair_cells(cells, fields)
+        if tables_out is not None:
+            rows: List[List[str]] = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+            rows = [row for row in rows if any(row)]
+            if rows:
+                header: List[str] = rows[0] if len(rows) >= 2 and _looks_like_header(rows[0]) else []
+                body: List[List[str]] = rows[1:] if header else rows
+                tables_out.append({"page": 0, "headers": header, "rows": body})
     return fields
 
 
@@ -239,7 +249,24 @@ def _looks_like_header(row: List[str]) -> bool:
     return all(len(cell) <= 12 for cell in cells)
 
 
-def _merge_grid_rows(rows: List[List[Any]], fields: Dict[str, List[str]]) -> int:
+def _record_grid_table(
+    tables_out: Optional[List[Dict[str, Any]]],
+    page_no: int,
+    headers: List[str],
+    rows: List[List[str]],
+) -> None:
+    """把表格网格（表头 + 数据行）暂存下来，供字段候选装配做「一行一条」的结构化还原"""
+    if tables_out is None or not rows:
+        return
+    tables_out.append({"page": page_no, "headers": list(headers), "rows": [list(row) for row in rows]})
+
+
+def _merge_grid_rows(
+    rows: List[List[Any]],
+    fields: Dict[str, List[str]],
+    page_no: int = 0,
+    tables_out: Optional[List[Dict[str, Any]]] = None,
+) -> int:
     """把一张表格的网格（行×列，坐标来自 find_tables）写入字段表，返回写入的条目数
 
     两种表形分开处理：
@@ -256,6 +283,7 @@ def _merge_grid_rows(rows: List[List[Any]], fields: Dict[str, List[str]]) -> int
     if not header_mode:
         for row in grid:
             _pair_cells(row, fields)
+        _record_grid_table(tables_out, page_no, [], grid)
         return len(grid)
     body: List[List[str]] = grid[1:]
     names: List[str] = [_clean_header(cell) for cell in grid[0]]
@@ -263,6 +291,7 @@ def _merge_grid_rows(rows: List[List[Any]], fields: Dict[str, List[str]]) -> int
     if len(valid_names) == 2 and names[0] in _GENERIC_KV_HEADERS:
         for row in body:
             _pair_cells(row, fields)
+        _record_grid_table(tables_out, page_no, names, body)
         return len(body)
     added: int = 0
     for col, name in enumerate(names):
@@ -294,6 +323,7 @@ def _merge_grid_rows(rows: List[List[Any]], fields: Dict[str, List[str]]) -> int
             if record not in record_bucket:
                 record_bucket.append(record)
                 added += 1
+    _record_grid_table(tables_out, page_no, names, body)
     return added
 
 
@@ -325,7 +355,11 @@ def _pdf_table_page_numbers(text: str, page_count: int) -> List[int]:
     return picked[:PDF_TABLE_MAX_PAGES]
 
 
-def _fields_from_pdf_grid(file_obj: File, text: str) -> Dict[str, List[str]]:
+def _fields_from_pdf_grid(
+    file_obj: File,
+    text: str,
+    tables_out: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, List[str]]:
     """PDF 表格网格结构化：用 pymupdf 的表格识别拿「行列坐标」，再按表头/标签装配字段
 
     这是修复「坐标错乱」的关键：文本层按基线排序会把多行单元格压平成独立行
@@ -351,7 +385,7 @@ def _fields_from_pdf_grid(file_obj: File, text: str) -> Dict[str, List[str]]:
                 except Exception as error:  # noqa: BLE001
                     logger.debug("第%d页表格内容读取失败：%s", page_no, error)
                     continue
-                _merge_grid_rows(rows, fields)
+                _merge_grid_rows(rows, fields, page_no, tables_out)
     finally:
         document.close()
     return {label: values for label, values in fields.items() if values}
@@ -377,7 +411,11 @@ def _merge_field_tables(
     return merged
 
 
-def extract_table_fields(file_obj: Optional[File], text: str = "") -> Dict[str, List[str]]:
+def extract_table_fields(
+    file_obj: Optional[File],
+    text: str = "",
+    tables_out: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, List[str]]:
     """抽取「标签 → 值」结构化字段表，供真假缺失交叉校验使用
 
     解析顺序：
@@ -392,9 +430,9 @@ def extract_table_fields(file_obj: Optional[File], text: str = "") -> Dict[str, 
         try:
             url: str = str(file_obj.url or "").strip().lower()
             if url.endswith(".docx") or url.endswith(".doc"):
-                grid_fields = _fields_from_docx(file_obj)
+                grid_fields = _fields_from_docx(file_obj, tables_out)
             elif url.endswith(".pdf"):
-                grid_fields = _fields_from_pdf_grid(file_obj, text)
+                grid_fields = _fields_from_pdf_grid(file_obj, text, tables_out)
         except Exception as error:  # noqa: BLE001 - 结构化抽取失败不应中断审核
             logger.warning("表格网格结构化失败，回退文本层解析：%s", error)
             grid_fields = {}

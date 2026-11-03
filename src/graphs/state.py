@@ -21,6 +21,7 @@ class GlobalState(BaseModel):
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
+    reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段 → 候选值/页码/来源 + 预装配的人员、仪器、标准数组 + 覆盖率），供结构化抽取做「映射式」抽取")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽回填情况），用于判定空项/缺失是否为抽取残缺导致")
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
@@ -181,6 +182,7 @@ class ExtractInputsOutput(BaseModel):
     reportLibrary: list = Field(default=[], description="报告存入知识库的文档ID列表")
     reportId: str = Field(default="", description="报告侧关联键（按报告文本生成的确定性ID），作为后续报告侧/原始记录侧分支共用的关联键")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），供格式审核判定内容空缺是否为版式/抽取导致")
+    reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源，含人员/仪器/标准预装配数组与覆盖率），供结构化抽取与审核三态判定使用")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽数、已回填数），供格式审核对低质量页结论降级复核")
 
 
@@ -243,6 +245,7 @@ class NumberExtractOutput(BaseModel):
 class StructuredExtractInput(BaseModel):
     """报告结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
+    reportCandidates: dict = Field(default={}, description="字段候选表（目标字段→候选值/页码/来源 + 预装配数组），抽取时优先在此表中选值，避免模型在碎片里猜配对")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（由报告数据提取节点产出，报告侧/原始记录侧分支共用的关联键）")
     reportNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")
@@ -341,6 +344,7 @@ class FormatAuditInput(BaseModel):
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，不再整篇入模）")
     scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表）：结构化有值而文本层为空时判为版式/抽取问题，不误判字段缺失")
+    reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源 + 覆盖率）：用于「真缺失 / 不可读 / 映射缺陷」三态判定")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽回填情况）：可疑页上的空项/缺失类结论降为待确认，避免抽取残缺被当成报告漏填")
 
 

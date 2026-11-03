@@ -650,6 +650,8 @@ PAGE_IMAGE_MIN_RATIO = 0.45
 PAGE_OCR_MAX_PAGES = 8
 # 补 OCR 的渲染分辨率：低于页图核对（220），仅用于取回正文文字
 PAGE_OCR_DPI = 150
+# 页级 OCR 结果缓存目录：同一份文件同一页只花一次 token（键 = 文件摘要 + 页码 + dpi）
+PAGE_OCR_CACHE_DIR = "/tmp/page_ocr"
 
 _PAGE_BLOCK_RE = re.compile(r"【第(\d+)页】")
 
@@ -695,6 +697,43 @@ def _page_image_ratio(page: Any) -> float:
     return min(1.0, covered / area)
 
 
+def _ocr_page_cached(
+    ctx: Context,
+    file_obj: File,
+    page_no: int,
+    digest: str,
+    dpi: int = PAGE_OCR_DPI,
+) -> str:
+    """页级 OCR + 本地缓存：同一份文件同一页只调用一次多模态模型
+
+    重跑同一份报告（复核、补审、回归）时命中缓存，OCR 成本为 0；
+    缓存只存识别文本，不存图片，键为「文件 sha1 + 页码 + dpi」。
+    """
+    cache_path: str = os.path.join(PAGE_OCR_CACHE_DIR, f"{digest}_{dpi}_{page_no}.txt")
+    if os.path.isfile(cache_path):
+        try:
+            with open(cache_path, "r", encoding="utf-8") as handle:
+                cached: str = handle.read()
+            if cached.strip():
+                logger.info("页级OCR补充：第%d页命中缓存", page_no)
+                return cached
+        except OSError:
+            pass
+    png: bytes = render_pdf_page_png(file_obj, page_no, dpi=dpi)
+    if not png:
+        return ""
+    data_uri: str = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    page_text: str = _ocr_image(ctx, data_uri)
+    if page_text and page_text.strip():
+        try:
+            os.makedirs(PAGE_OCR_CACHE_DIR, exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as handle:
+                handle.write(page_text.strip())
+        except OSError as error:
+            logger.debug("页级OCR缓存写入失败（忽略）：%s", error)
+    return page_text
+
+
 def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str) -> str:
     """对「文字层几乎为空 + 以图片承载正文」的页做定向 OCR 回填
 
@@ -714,6 +753,7 @@ def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str)
         return paged_text
     if not content:
         return paged_text
+    digest: str = hashlib.sha1(content).hexdigest()
     try:
         document = pymupdf.open(stream=content, filetype="pdf")
     except Exception as error:  # noqa: BLE001
@@ -742,15 +782,7 @@ def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str)
     replacements: Dict[int, str] = {}
     for page_no in targets:
         try:
-            png: bytes = render_pdf_page_png(file_obj, page_no, dpi=PAGE_OCR_DPI)
-        except Exception as error:  # noqa: BLE001
-            logger.warning("页级OCR补充：第%d页渲染失败：%s", page_no, error)
-            continue
-        if not png:
-            continue
-        data_uri: str = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-        try:
-            page_text: str = _ocr_image(ctx, data_uri)
+            page_text: str = _ocr_page_cached(ctx, file_obj, page_no, digest)
         except Exception as error:  # noqa: BLE001 - 单页 OCR 失败不影响其它页
             logger.warning("页级OCR补充：第%d页OCR失败：%s", page_no, error)
             continue

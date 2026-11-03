@@ -14,12 +14,18 @@ from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._field_assembler import (
+    apply_evidence,
+    augment_missing,
+    build_candidates,
+    render_prompt,
+)
 from graphs.nodes._verify_helper import verify_fields
 
 logger = logging.getLogger(__name__)
 
 # 大模型「标准」专用字段，需从基础信息中剔除
-_SPECIAL_KEYS = ("detectionStandards",)
+_SPECIAL_KEYS = ("detectionStandards", "evidence")
 
 # 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
 # 仅保留「真正需要改名」的项；恒等字段（entrustUnit/testUnit/... 等）由步骤①原样保留，无需重复映射。
@@ -176,14 +182,29 @@ def structured_extract_node(
         title="报告",
     )
 
+    # 字段候选表：上游「报告数据提取」已按表格网格/KV行/标准编号装配好候选（带页码与来源）。
+    # 有候选表时，模型只需要「选值 + 归一」，不再在碎片里猜标签与值的配对。
+    candidates: dict = state.reportCandidates if isinstance(state.reportCandidates, dict) else {}
+    if not (candidates or {}).get("fields") and report_text.strip():
+        candidates = augment_missing(report_text, build_candidates(report_text))
+
     # 字段级锚点检索：文档开头（封面/依据）+ 关键字段锚点窗口 + 结尾（结论/签署），替代整篇尾截断
     result: dict = {}
     if report_text and report_text.strip():
-        prompt_text: str = field_level_excerpt(report_text)
-        logger.info("结构化抽取输入压缩: 原文 %d 字符 → 输入 %d 字符", len(report_text), len(prompt_text))
+        # 候选表已覆盖大部分字段，正文片段退化为「补漏用」，因此可以显著压缩
+        prompt_text: str = field_level_excerpt(report_text, head_chars=2400, tail_chars=600, anchor_chars=3000)
+        candidate_text: str = render_prompt(candidates) if candidates.get("fields") else ""
+        logger.info(
+            "结构化抽取输入：原文 %d 字符 → 片段 %d 字符 + 候选表 %d 字符（候选覆盖 %s/%s）",
+            len(report_text),
+            len(prompt_text),
+            len(candidate_text),
+            (candidates.get("coverage") or {}).get("filled", 0),
+            (candidates.get("coverage") or {}).get("total", 0),
+        )
         raw, llm_error = safe_call_review_llm(
             ctx, config,
-            {"reportText": prompt_text},
+            {"reportText": prompt_text, "candidates": candidate_text},
         )
         if llm_error:
             logger.error("报告结构化抽取调用大模型失败: %s", llm_error)
@@ -193,6 +214,16 @@ def structured_extract_node(
             logger.warning(f"报告结构化抽取未返回有效JSON: {str(raw)[:200]}")
     else:
         logger.warning("报告文本为空，跳过报告结构化抽取")
+
+    # 候选编号回填/纠正：模型只被允许「引用候选编号」，值最终取自候选表（原文逐字），
+    # 即使模型把标签配错，纠正后的值仍是原文真实存在的值，不会错位到别的字段
+    evidence_map: Dict[str, Any] = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+    if evidence_map and (candidates.get("fields") or {}):
+        result, evidence_conflicts = apply_evidence(result, candidates, evidence_map)
+        if evidence_conflicts:
+            logger.warning("候选编号回填冲突（已按原文候选值纠正，冲突字段留痕）：%s", evidence_conflicts)
+        else:
+            logger.info("候选编号回填完成：引用 %d 个候选，无冲突", len(evidence_map))
 
     detection_standards = _normalize_standards(result)
 
