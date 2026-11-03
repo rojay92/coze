@@ -399,3 +399,24 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | 区间内编号在原文覆盖 ≥ 30% | 顺序被行拼接打乱 → **判伪影丢弃**（你的实际案例属此类，覆盖率 100%） |
 | 区间内编号在原文几乎不出现 | **真实缺号 → 保留且不被降级** |
 | 模型未给出可比对的编号信息 | 保留，交由错位类降级逻辑处理 |
+
+## 审核结果噪音治理第二轮（10 条误报归因）
+
+### 根因分类与修复
+| 编号 | 现象 | 根因 | 修复 |
+|------|------|------|------|
+| aNo=1 | 「病害情况调查表中序号缺失，缺第6号」被标 `章节序号异常/不通过` | 模型把**表内缺陷记录序号**误归类为章节序号；`_is_sequence_gap_item` 见「章节」直接 `return False`，绕过证据化裁决 | 章节豁免收紧：`章节` 命中时再看 summary 是否指向表内编号（`_SEQUENCE_TABLE_CONTEXT_RE`：表中/表内/调查表/记录表/缺陷编号），是则仍走覆盖率裁决；`_SEQUENCE_GAP_KEYWORDS` 补 `缺失/缺少/缺第/顺序错乱/抽取错位/显示为`；缺失编号判定改用 `_sequence_cell_number_present()`（必须是行首/单元格编号，避免单数字在正文中到处命中） |
+| aNo=2 | 模型自述「属于抽取错位不判定异常」却仍输出待确认 | `_drop_self_dismissed_items` 只处理 `match=不通过`，且词表无「不判定」类表述 | 词表补 `不判定/不予判定/不做判定/不属于异常/不构成异常/属抽取错位/疑为抽取残缺/抽取残缺而非内容漏填`；适用范围扩到 `不通过 + 待确认` |
+| aNo=3,6,7,8,9,10 | 第255页委托书 6 个字段「缺失」逐条待确认 | 整页文本顺序错乱 → 该页所有栏位抽成空值 → 逐字段产出缺失条目；代码逐条降级为「提取残缺」但条目仍在 | 新增 `_suppress_page_wide_extraction_missing()`：该页被标记「文本顺序错乱」且字段缺失条目数 ≥ `_PAGE_WIDE_MISSING_MIN_ITEMS`(3) → **整页抑制**，汇总记一条日志 |
+| aNo=4,5 | 「委托编号」「通讯地址」报缺失，但 summary 自己写着表格通道已抽到值（委托单号/地址） | `_resolve_layout_missing` 的 `hit_value`（表格通道有值）与 `mapped_missing`（候选表已解析到值）两个分支都只是降级为待确认——既然值已取到，报告本身并不缺项 | 两分支改为**抑制该条**并打日志（属抽取/映射缺陷，非内容漏填） |
+
+### 调用顺序（`_to_contex_payload` 与 `_build_chunked_payload` 一致）
+```
+去重 → _suppress_page_wide_extraction_missing → _resolve_layout_missing
+     → _adjudicate_sequence_gap_items → _downgrade_table_layout_items
+     → _drop_self_dismissed_items → _drop_page_rule_items
+```
+
+### 遗留（本轮未处理）
+第255页表格通道取到的值本身被串行污染（`WA001JD04260110)中大智能科技股份有限公司对井`——括号截断 + 相邻单元格内容粘连），
+属 `_field_assembler` 的取值边界问题，需单独做「值截断修复 + 回补抽」，否则该字段在其他审核节点仍是空值。
