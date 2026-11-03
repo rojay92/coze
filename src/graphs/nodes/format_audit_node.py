@@ -11,6 +11,10 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm  # noqa: F401 - 兼容历史引用
+from graphs.nodes._number_claim_guard import (
+    SEQUENCE_VERIFIED_KEY as _SEQUENCE_VERIFIED_KEY,
+    guard_number_claims,
+)
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
@@ -687,252 +691,15 @@ def _is_layout_offset_item(item: Dict[str, Any]) -> bool:
     return False
 
 
-# 「编号/序号数值连续性」类结论：表格页文本层按视觉行拼接，并排两列/多段表格的编号
-# 会被压成「85 跳至 186」这类假跳号，既不能由模型判定，也无法由系统规则还原，直接剔除。
-_SEQUENCE_GAP_KEYWORDS: Tuple[str, ...] = (
-    "跳号",
-    "跳至",
-    "跳过",
-    "缺号",
-    "重号",
-    "漏号",
-    "断号",
-    "不连续",
-    "未连续",
-    "缺失",
-    "缺少",
-    "缺第",
-    "顺序错乱",
-    "抽取错位",
-    "显示为",
-)
-_SEQUENCE_GAP_TARGETS: Tuple[str, ...] = ("序号", "编号", "条目号", "缺陷号")
-# 「编号写错/位数错误」类表述：模型靠相邻编号推断表格里的编号写了错位
-# （如「1199 写成 199」「200 前误加 1」），与跳号同源，都是把「文本相邻」当「序列相邻」
-_SEQUENCE_RECAST_KEYWORDS: Tuple[str, ...] = (
-    "写成",
-    "误加",
-    "误写",
-    "多写",
-    "少写",
-    "错写",
-    "应为",
-    "多一位",
-    "少一位",
-    "位数错误",
-    "多了一个",
-    "少了一个",
-    "前误加",
-)
-
-
-def _is_sequence_gap_item(item: Dict[str, Any]) -> bool:
-    """条目是否为「编号/序号数值连续性（跳号/重号/缺号）」类结论"""
-    summary = str(item.get("summary", "") or "")
-    if not any(keyword in summary for keyword in _SEQUENCE_GAP_KEYWORDS):
-        return False
-    field_text = f"{item.get('field', '')}{item.get('type', '')}"
-    # 章节序号属标题层级，文本层稳定可见，保留模型判定能力；
-    # 但模型常把「表内缺陷记录/序号」误归成「章节序号异常」，此时以 summary 的实际对象为准：
-    # 只要 summary 指的是表格/调查表/记录表内的编号，仍按「表格编号」走证据化裁决。
-    if "章节" in field_text and not _SEQUENCE_TABLE_CONTEXT_RE.search(summary):
-        return False
-    return any(target in field_text for target in _SEQUENCE_GAP_TARGETS)
-
-
-# 「跳号」结论必须给出缺失区间/缺失编号；这里用「区间内编号在原文的实际覆盖率」做二次裁决：
-# 覆盖率高的说明编号都在、只是被视觉行拼接打乱了顺序（假跳号）；覆盖率近乎为零才是真缺失。
-_SEQUENCE_EVIDENCE_RATIO = 0.3
-_SEQUENCE_GAP_PAIR_RE = re.compile(
-    r"(\d{1,5})\s*(?:号)?\s*(?:跳至|跳到|跳跃至|直接跳到|直接到|→|->|至)\s*(\d{1,5})"
-)
-_SEQUENCE_MISSING_RE = re.compile(
-    r"(?:缺号|漏号|断号|缺少|缺失|缺)[:：]?\s*(?:第)?\s*([0-9]{1,5}(?:\s*[、,，和及与]\s*(?:第)?\s*[0-9]{1,5})*)"
-)
-
-
-def _sequence_cell_number_present(scope_text: str, value: int) -> bool:
-    """编号是否作为「表格行首/单元格编号」出现（而非仅作为正文里的某个数值）
-
-    单/两位数在正文里到处都是，若用「全文是否出现」判定会把真实缺号误判成伪影；
-    这里要求它出现在行首或单元格分隔符之后，才认作该编号确实存在。
-    """
-    if not scope_text:
-        return False
-    pattern = re.compile(
-        rf"(?:^|[\n|｜\t、])\s*{value}\s*(?=[\s、.．，,)）\]】|｜\t]|$)", re.MULTILINE
-    )
-    return bool(pattern.search(scope_text))
-_SEQUENCE_VERIFIED_KEY = "_sequenceVerified"
-# summary 指向「表格/调查表/记录表内的编号」时，即使被误标成章节序号，也要按表格编号裁决
-_SEQUENCE_TABLE_CONTEXT_RE = re.compile(
-    r"(?:表|清单|记录)(?:中|内|里)?的?(?:序号|编号)|表内|表中|调查表|记录表|缺陷编号|缺陷记录"
-)
-
-
-def _page_scope_text(text: str, refs: List[int]) -> str:
-    """按「【第N页】」标记取出引用页及其相邻页正文（无页标记时返回全文）"""
-    if not text:
-        return ""
-    parts = _PAGE_MARKER_RE.split(text)
-    if len(parts) < 3:
-        return text
-    wanted: set = set()
-    for ref in refs:
-        wanted.update((ref - 1, ref, ref + 1))
-    collected: List[str] = []
-    for idx in range(1, len(parts) - 1, 2):
-        try:
-            page = int(parts[idx])
-        except (TypeError, ValueError):
-            continue
-        if page in wanted:
-            collected.append(parts[idx + 1])
-    return "\n".join(collected) if collected else text
-
-
-def _number_coverage(scope_text: str, start: int, end: int) -> float:
-    """区间 (start, end) 内编号在文本中的出现比例（用于区分「顺序错乱」与「真实缺号」）"""
-    total = end - start - 1
-    if total <= 0:
-        return 0.0
-    hits = 0
-    for value in range(start + 1, end):
-        if re.search(rf"(?<!\d){value}(?!\d)", scope_text):
-            hits += 1
-    return hits / total
-
-
-def _is_sequence_recast_item(item: Dict[str, Any]) -> bool:
-    """是否为「编号写错位/位数错误」类结论（模型靠相邻编号推断，非跨来源比对）"""
-    summary = str(item.get("summary", "") or "")
-    field_text = f"{item.get('field', '')}{item.get('type', '')}"
-    if "章节" in field_text and not _SEQUENCE_TABLE_CONTEXT_RE.search(summary):
-        return False
-    if not any(target in field_text for target in _SEQUENCE_GAP_TARGETS):
-        return False
-    return any(keyword in summary for keyword in _SEQUENCE_RECAST_KEYWORDS)
-
-
-def _summary_sequence_numbers(summary: str) -> List[int]:
-    """从 summary 抽取编号数值，剔除「第210页」这类页码引用与个位数噪声"""
-    cleaned: str = re.sub(r"第\s*\d+\s*(?:[-~、,，]\s*\d+\s*)?页", " ", summary)
-    cleaned = re.sub(r"\d+\s*页", " ", cleaned)
-    numbers: List[int] = []
-    for token in re.findall(r"\d{2,6}", cleaned):
-        try:
-            numbers.append(int(token))
-        except (TypeError, ValueError):
-            continue
-    return numbers
-
-
-def _adjudicate_recast_item(numbers: List[int], scope: str) -> Optional[str]:
-    """裁决「编号写错」类结论，返回 "drop" 表示判为伪影，None 表示无法裁决
-
-    判据：被质疑的编号是否**嵌在真实连续序列**里。若 199 与 200 都作为表格单元格编号存在，
-    说明 199 是真实序列的一员，模型所谓「1199 写成 199」只是把相邻 token 当成了同一序列。
-    """
-    if not numbers:
-        return None
-    value: int = min(numbers)
-    if not _sequence_cell_number_present(scope, value):
-        return None
-    if _sequence_cell_number_present(scope, value + 1):
-        return "drop"
-    expected: List[int] = [number for number in numbers if number != value]
-    if expected and not any(_sequence_cell_number_present(scope, number) for number in expected):
-        return "drop"
-    return None
-
-
 def _adjudicate_sequence_gap_items(
     items: List[Dict[str, Any]], quality: Any, report_text: str = ""
 ) -> List[Dict[str, Any]]:
-    """对「编号/序号跳号」类结论做证据化裁决（真判，不一刀切）
+    """数字类断言统一守卫（薄封装，保留原入口名，实现见 `_number_claim_guard`）
 
-    模型报跳号的依据是「两个编号在文本里相邻出现」，而多列/多段表格页的文本层按视觉行拼接，
-    并排两列的编号会被压成「85 跳至 186」，相邻关系本身不可信。因此改判据为「区间覆盖率」：
-    - 区间内编号在原文大量存在 → 只是顺序被打乱，丢弃该条（打日志留痕）
-    - 区间内编号几乎不存在 → 真实缺号，保留并标记已核实，避免再被错位类逻辑降级成待确认
-    - 模型未给出可比对的编号 → 保留，交由后续降级逻辑处理
+    原先跳号/缺号/位数写错三类各写一套判定，每出现一种新变体就要再加分支；
+    现收敛为「断言提取 → 原文证据复核 → 只放行可证实的结论」。
     """
-    if not items or not report_text:
-        return items
-    kept: List[Dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, dict) or not (
-            _is_sequence_gap_item(item) or _is_sequence_recast_item(item)
-        ):
-            kept.append(item)
-            continue
-        summary = str(item.get("summary", "") or "")
-        refs = _item_page_refs(item)
-        scope = _page_scope_text(report_text, refs) if refs else report_text
-
-        # 先处理「写错位/位数错误」类：靠连续序列自证，而不是靠相邻 token 推断
-        if _is_sequence_recast_item(item):
-            recast_numbers: List[int] = _summary_sequence_numbers(summary)
-            if _adjudicate_recast_item(recast_numbers, scope) == "drop":
-                logger.info(
-                    "格式审核：条目「%s」称编号写错（涉及 %s），但被质疑编号与其后继编号均作为表格编号存在，判为相邻 token 拼接伪影，已丢弃",
-                    str(item.get("field", "") or ""),
-                    recast_numbers[:4],
-                )
-                continue
-            kept.append(item)
-            continue
-
-        pair = _SEQUENCE_GAP_PAIR_RE.search(summary)
-        if pair:
-            try:
-                start, end = int(pair.group(1)), int(pair.group(2))
-            except (TypeError, ValueError):
-                start, end = 0, 0
-            if end < start:
-                start, end = end, start
-            if end - start > 1 and end - start <= 20000:
-                ratio = _number_coverage(scope, start, end)
-                if ratio >= _SEQUENCE_EVIDENCE_RATIO:
-                    logger.info(
-                        "格式审核：条目「%s」称 %d→%d 跳号，但区间内编号在原文覆盖 %.0f%%，判为视觉行拼接导致的顺序伪影，已丢弃",
-                        str(item.get("field", "") or ""),
-                        start,
-                        end,
-                        ratio * 100,
-                    )
-                    continue
-                logger.info(
-                    "格式审核：条目「%s」称 %d→%d 跳号，区间内编号原文覆盖仅 %.0f%%，判为真实缺号，保留",
-                    str(item.get("field", "") or ""),
-                    start,
-                    end,
-                    ratio * 100,
-                )
-                kept.append({**item, _SEQUENCE_VERIFIED_KEY: True})
-                continue
-
-        missing_match = _SEQUENCE_MISSING_RE.search(summary)
-        if missing_match:
-            numbers: List[int] = []
-            for token in re.findall(r"\d{1,5}", missing_match.group(1)):
-                try:
-                    numbers.append(int(token))
-                except (TypeError, ValueError):
-                    continue
-            present = [value for value in numbers if _sequence_cell_number_present(scope, value)]
-            if numbers and len(present) == len(numbers):
-                logger.info(
-                    "格式审核：条目「%s」点名的缺失编号 %s 在原文均已出现，判为抽取伪影，已丢弃",
-                    str(item.get("field", "") or ""),
-                    numbers[:5],
-                )
-                continue
-            kept.append({**item, _SEQUENCE_VERIFIED_KEY: True})
-            continue
-
-        kept.append(item)
-    return kept
+    return guard_number_claims(items, quality, report_text)
 
 
 def _downgrade_table_layout_items(

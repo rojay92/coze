@@ -466,3 +466,48 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | 199/200 连续，1199 也确实存在（两段序列） | 丢弃 ✅ |
 | 199 存在、无 200，但 1199 确实存在 | **保留**（模型可能有依据，不误伤）✅ |
 | 真实缺号「85 跳至 186」（覆盖率 10%） | 保留 ✅ |
+
+## 数字类断言统一守卫（第 1 层治理，`_number_claim_guard.py`）
+
+### 为什么收口
+编号类误报已出现三种变体（跳号 85→186、缺号「缺第6号」、位数写错 1199→199），
+根因同一个：**模型把「文本相邻」当成「序列相邻」**——多列表格页文本层丢失列边界，并排两列编号被压成相邻 token。
+原先每类各写一套判定分支，每出一次新变体就再加一段，属于追着跑。
+
+### 架构
+```
+模型条目 ──► 检测器（_DETECTORS）──► 断言 NumberClaim(kind, numbers)
+                                        │
+原文 report_text ──► 页码定位 ──► 证据域（引用页 ±1）──► 裁决策略（_VERDICTS）
+                                        │
+                          drop（丢弃） / verify（保留 + 标记已核实） / keep（原样）
+```
+
+| 模块元素 | 职责 |
+|---|---|
+| `NumberClaim(kind, numbers)` | 一条可复核的数字断言 |
+| `_DETECTORS`（有序元组） | `_detect_recast`（位数写错）→ `_detect_gap`（跳号/缺号）→ `_detect_page_continuity`（页码类） |
+| `_VERDICTS`（kind → 策略） | `recast` / `gap` / `missing` / `page_rule` |
+| `guard_number_claims(items, quality, report_text)` | 统一入口；`format_audit._adjudicate_sequence_gap_items` 是其薄封装（保留旧名，`context_audit` 复用同一实现） |
+| `page_scope_text()` | 按 `【第N页】` 取引用页 ±1 页作为证据域 |
+| `cell_number_present()` | 编号是否作为**表格行首/单元格编号**存在（避免正文里的数字误命中） |
+| `number_coverage()` | 区间编号覆盖率（≥ `COVERAGE_RATIO` 0.3 判顺序伪影） |
+| `summary_numbers()` | 抽取编号数值，剔除「第210页」页码引用与个位数噪声 |
+| `SEQUENCE_VERIFIED_KEY` | 核实为真实问题的标记；`format_audit._downgrade_table_layout_items()` 见标记即放行，不再降级待确认 |
+
+### 裁决策略要点
+| kind | 判据 | drop 条件 | verify 条件 |
+|---|---|---|---|
+| `gap` | 区间编号覆盖率 | 覆盖率 ≥ 30%（编号都在、只是顺序乱） | 覆盖率 < 30%（真实缺号） |
+| `missing` | 点名编号是否作为表格编号存在 | 点名的缺失编号**全部**存在 | 否则 |
+| `recast` | 被质疑编号是否嵌在真实连续序列 | 被质疑编号与其**后继编号**都在（如 199、200）／推断值在原文根本不存在 | — |
+| `page_rule` | 页码类归系统规则 | 一律 drop | — |
+
+### 扩展方式（新增变体不再改主流程）
+1. 写一个 `_detect_xxx(item) -> Optional[NumberClaim]`，返回 `kind` 与涉及的编号；
+2. 写一个 `_verdict_xxx(claim, scope) -> Optional[str]`，返回 `"drop"` / `"verify"` / `None`；
+3. 分别注册进 `_DETECTORS` 与 `_VERDICTS` 即可。
+
+### 回归口径（9 个场景，全部通过）
+跳号顺序伪影→丢；跳号真缺失→留+标记；缺号真缺失→留+标记；缺号实为伪影→丢；
+位数写错伪影→丢；位数写错有依据→留；页码类→丢；非数字类→不动；无原文→不误杀。
