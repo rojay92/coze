@@ -114,6 +114,24 @@ def _estimated_spans(piece_len: int, page_start: int, page_end: int) -> List[Dic
     return spans
 
 
+def _mark_estimated_piece(piece: str, page_start: int, page_end: int) -> str:
+    """无页标记文档：按估算页码在每页推算起点插入【第N页】锚（页码为估算值）"""
+    spans = _estimated_spans(len(piece), page_start, page_end)
+    if not spans:
+        return piece
+    out: List[str] = []
+    cursor = 0
+    for span in spans:
+        start = int(span.get("start", 0) or 0)
+        if start > cursor:
+            out.append(piece[cursor:start])
+            cursor = start
+        if not out or not out[-1].startswith("【第"):
+            out.append(f"【第{int(span.get('page', 0) or 0)}页】\n")
+    out.append(piece[cursor:])
+    return "".join(out)
+
+
 def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, Any]]:
     """把页文本按目标字符数合并为分片，记录页码范围与页内字符区间
 
@@ -122,13 +140,14 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
     """
     chunks: List[Dict[str, Any]] = []
     buffer: List[str] = []
+    marked_buffer: List[str] = []
     buffer_len = 0
     page_start = 0
     page_end = 0
     spans: List[Dict[str, int]] = []
 
     def flush() -> None:
-        nonlocal buffer, buffer_len, page_start, page_end, spans
+        nonlocal buffer, marked_buffer, buffer_len, page_start, page_end, spans
         if not buffer:
             return
         content = "".join(buffer)
@@ -139,9 +158,12 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
                 "page_end": page_end,
                 "page_spans": spans,
                 "text": content,
+                # 仅供模型阅读的版本：带【第N页】页锚，让模型能引用真实页码（规则仍用 text）
+                "text_marked": "".join(marked_buffer),
             }
         )
         buffer = []
+        marked_buffer = []
         buffer_len = 0
         page_start = 0
         page_end = 0
@@ -159,6 +181,7 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
                         "page_end": page_no,
                         "page_spans": [{"page": page_no, "start": 0, "end": len(piece)}],
                         "text": piece,
+                        "text_marked": f"【第{page_no}页】\n{piece}",
                     }
                 )
             continue
@@ -169,6 +192,7 @@ def _merge_pages_into_chunks(segments: List[Tuple[int, str]]) -> List[Dict[str, 
         page_end = page_no
         spans.append({"page": page_no, "start": buffer_len, "end": buffer_len + len(page_text)})
         buffer.append(page_text)
+        marked_buffer.append(f"【第{page_no}页】\n{page_text}")
         buffer_len += len(page_text)
     flush()
     return chunks
@@ -235,6 +259,7 @@ def build_slices(
                     # 无页标记时页码本身是估算值，按页数均分字符区间作为近似映射
                     "page_spans": _estimated_spans(piece_len, page_start, page_end),
                     "text": piece,
+                    "text_marked": _mark_estimated_piece(piece, page_start, page_end),
                 }
             )
             cursor += piece_len
@@ -253,6 +278,7 @@ def build_slices(
                 "page_start": int(item.get("page_start", 0) or 0),
                 "page_end": int(item.get("page_end", 0) or 0),
                 "page_spans": _clean_spans(item.get("page_spans")),
+                "text_marked": str(item.get("text_marked", "") or "") or content,
                 "char_start": cursor,
                 "char_end": cursor + len(content),
                 "text": content,

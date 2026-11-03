@@ -140,3 +140,37 @@ def test_merge_language_items_is_idempotent():
     assert second[0]["count"] == 4
     # 再合并一次结果不再变化
     assert merge_language_items(second)[0]["summary"] == summary
+
+
+def test_merge_does_not_double_wrap_count_summary() -> None:
+    """模型自带“共 N 处：”或已合并条目，不应被再次包装成“共 2 处：1) 共 2 处：…”"""
+    items = [
+        _item(
+            "表格序号",
+            "29",
+            "29-31",
+            "共 2 处：1) 第29页序号28缺失；2) 第31页序号32缺失",
+            type_name="章节序号异常",
+        ),
+        _item("表格序号", "92", "92", "第92页序号从88开始，缺失序号86", type_name="章节序号异常"),
+    ]
+    merged = _merge_by_field(items)
+    assert len(merged) == 1
+    summary = str(merged[0]["summary"])
+    assert summary.startswith("共 2 处：")
+    assert summary.count("共 2 处") == 1
+    assert "1) 第29页序号28缺失" in summary
+
+
+def test_systematic_merge_marks_count_to_avoid_remerge() -> None:
+    """页码类系统性合并产出 count，避免 _merge_by_field 再次聚合"""
+    from graphs.nodes.issue_reduce_node import _merge_systematic
+
+    items = [
+        _item("页码", "6", "6", "第6页缺号", type_name="页码异常"),
+        _item("页码", "9", "9", "第9页重号", type_name="页码异常"),
+    ]
+    merged = _merge_systematic(items)
+    assert len(merged) == 1
+    assert merged[0]["count"] == 2
+    assert "同类问题共 2 处" in str(merged[0]["summary"])

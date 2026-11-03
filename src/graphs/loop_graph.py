@@ -130,6 +130,17 @@ def _normalize_item(raw: Any, chunk: Dict[str, Any]) -> Optional[Dict[str, Any]]
     }
 
 
+def _model_text(chunk: Dict[str, Any]) -> str:
+    """模型阅读用的分片正文：带【第N页】页锚，便于模型引用真实页码
+
+    规则判定仍使用不带锚的 chunk["text"]，避免锚行干扰行级判重。
+    """
+    marked = str(chunk.get("text_marked", "") or "")
+    if marked.strip():
+        return marked
+    return str(chunk.get("text", "") or "")
+
+
 def _scan_one_chunk(
     ctx: Context,
     config: RunnableConfig,
@@ -140,7 +151,7 @@ def _scan_one_chunk(
     payload: Dict[str, Any] = {
         "chunk_id": chunk.get("chunk_id", ""),
         "pages": chunk.get("pages", ""),
-        "chunk_text": chunk.get("text", ""),
+        "chunk_text": _model_text(chunk),
         "prescreen_hints": hints or "无",
     }
     try:
@@ -170,7 +181,7 @@ def _prescreen_suspects(
     payload: Dict[str, Any] = {
         "chunk_id": chunk.get("chunk_id", ""),
         "pages": chunk.get("pages", ""),
-        "chunk_text": chunk.get("text", ""),
+        "chunk_text": _model_text(chunk),
     }
     try:
         result = call_review_llm(ctx, config, payload)

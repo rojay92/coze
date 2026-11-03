@@ -52,6 +52,51 @@ _NUM_UNIT_BREAK_RE = re.compile(r"\d\s+(?:米|m|km|公里|吨|t|kg|千克|㎡|�
 # 单字成行：行内去空白后仅 1-2 个中文字符
 _SINGLE_CHAR_LINE_MAX = 2
 
+# 孤标签行：只写了「字段名 + 冒号」，冒号后没有任何值（PDF 文本层顺序错乱的典型形态：
+# 「委托单位：」落在页尾，而值「中国建筑第五工程局有限公司」被排到页首）
+LONE_LABEL_LINE_RE = re.compile(
+    r"^[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9（）()·、]{0,13}\s*[:：]\s*$"
+)
+# 页脚/页码/纯数字行：既不是字段值，也不纳入「孤立值行」判定
+_PAGE_NOISE_RE = re.compile(r"^(?:第\s*\d+\s*页(?:\s*[，,、/]?\s*共\s*\d+\s*页)?|共\s*\d+\s*页\s*第\s*\d+\s*页|[-—]?\s*\d+\s*[-—]?)$")
+# 章节标题行：形如「第3章」「二、」「3.1 概况」，不当作字段值
+_HEADING_RE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+[章节条]|[一二三四五六七八九十]+、|\d+(?:\.\d+)*\s+\S)")
+# 孤立值行长度上限（字段值一般不会太长；过长的是正文段落）
+ORPHAN_VALUE_MAX_LEN = 40
+
+
+def is_lone_label_line(line: str) -> bool:
+    """是否为「只有标签没有值」的行（如「委托单位：」）"""
+    if not isinstance(line, str):
+        return False
+    text: str = line.strip()
+    if not text or len(text) > 16:
+        return False
+    return bool(LONE_LABEL_LINE_RE.match(text))
+
+
+def is_orphan_value_line(line: str) -> bool:
+    """是否为「没有标签的孤立值行」（如页首单独一行的单位名）
+
+    保守判定：短、不含冒号/分隔符、不是页码页脚、不是章节标题、不含句末标点。
+    """
+    if not isinstance(line, str):
+        return False
+    text: str = line.strip()
+    if not (2 <= len(text) <= ORPHAN_VALUE_MAX_LEN):
+        return False
+    if "：" in text or ":" in text or "|" in text or "｜" in text:
+        return False
+    if any(p in text for p in ("。", "；", ";", "！", "？", "，", ",")):
+        return False
+    if _PAGE_NOISE_RE.match(text) or _HEADING_RE.match(text):
+        return False
+    if is_lone_label_line(text):
+        return False
+    # 至少含 2 个中文或字母，排除纯符号/纯单位行
+    masked: str = re.sub(r"[^\u4e00-\u9fa5A-Za-z]", "", text)
+    return len(masked) >= 2
+
 
 def _segments(text: str) -> List[Tuple[int, int, int]]:
     """按【第N页】标记切段，返回 [(起, 止, 页号)]；首个标记之前的内容记为第 0 页"""
@@ -180,6 +225,8 @@ def _page_stats(text: str) -> List[Dict[str, Any]]:
         single_char_lines: int = sum(
             1 for line in lines if 0 < _visible_length(line) <= _SINGLE_CHAR_LINE_MAX
         )
+        lone_labels: int = sum(1 for line in lines if is_lone_label_line(line))
+        orphan_values: int = sum(1 for line in lines if is_orphan_value_line(line))
         stats.append(
             {
                 "page": page_no,
@@ -189,6 +236,8 @@ def _page_stats(text: str) -> List[Dict[str, Any]]:
                 "numeric_unit_break": len(_NUM_UNIT_BREAK_RE.findall(body)),
                 "open_brackets": len(_OPEN_BRACKET_RE.findall(body)),
                 "close_brackets": len(_CLOSE_BRACKET_RE.findall(body)),
+                "lone_labels": lone_labels,
+                "orphan_values": orphan_values,
             }
         )
     return stats
@@ -223,6 +272,7 @@ def page_quality_report(
             "page_count": 0,
             "pages": [],
             "suspect_pages": [],
+            "text_order_pages": [],
             "empty_slot_count": 0,
             "empty_slot_pages": [],
             "fill_count": fill_count,
@@ -245,6 +295,7 @@ def page_quality_report(
         page_no = int(slot.get("page", 0) or 0)
         unverified_by_page[page_no] = unverified_by_page.get(page_no, 0) + 1
     suspect_pages: List[int] = []
+    order_suspect_pages: List[int] = []
     pages_meta: List[Dict[str, Any]] = []
     for stat in stats:
         flags: List[str] = []
@@ -261,6 +312,10 @@ def page_quality_report(
         alt_chars: int = alt_by_page.get(int(stat["page"]), 0)
         if alt_chars > max(int(stat["chars"]), 1) * ALT_RICHER_RATIO:
             flags.append("alt_channel_richer")
+        # 文本顺序错乱：同页既有「孤标签行」又有「孤立值行」→ 标签与取值在文本层被拆开
+        if int(stat.get("lone_labels", 0) or 0) >= 1 and int(stat.get("orphan_values", 0) or 0) >= 1:
+            flags.append("text_order_suspect")
+            order_suspect_pages.append(int(stat["page"]))
         if flags:
             page_no = int(stat["page"])
             if page_no not in suspect_pages:
@@ -269,6 +324,8 @@ def page_quality_report(
     summary_parts: List[str] = []
     if suspect_pages:
         summary_parts.append(f"可疑页 {len(suspect_pages)} 页")
+    if order_suspect_pages:
+        summary_parts.append(f"文本顺序异常 {len(order_suspect_pages)} 页")
     if slot_list:
         summary_parts.append(f"空槽 {len(slot_list)} 处（已回填 {fill_count} 处）")
     unverified_count: int = sum(unverified_by_page.values())
@@ -278,6 +335,7 @@ def page_quality_report(
         "page_count": len(pages_meta),
         "pages": pages_meta,
         "suspect_pages": sorted(suspect_pages),
+        "text_order_pages": sorted(order_suspect_pages),
         "empty_slot_count": len(slot_list),
         "empty_slot_pages": sorted(slot_pages),
         "unverified_slot_count": unverified_count,

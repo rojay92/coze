@@ -72,6 +72,17 @@ def _dedupe(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return result
 
 
+_COUNT_PREFIX_RE = re.compile(r"^共\s*\d+\s*处\s*[:：]\s*")
+_SYS_MERGE_SUFFIX_RE = re.compile(r"（同类问题共\s*\d+\s*处[^）]*）\s*$")
+
+
+def _strip_merge_decorations(text: str) -> str:
+    """去掉模型或上一轮合并自带的“共 N 处：”前缀与“（同类问题共 N 处）”后缀，避免二次包装"""
+    out = _COUNT_PREFIX_RE.sub("", str(text or "").strip())
+    out = _SYS_MERGE_SUFFIX_RE.sub("", out)
+    return out.strip() or str(text or "").strip()
+
+
 def _merge_systematic(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """页码 / 页眉页脚类问题按类型合并为一条，摘要保留涉及页范围与出现次数"""
     grouped: Dict[str, List[Dict[str, Any]]] = {name: [] for name in MERGE_TYPES}
@@ -101,12 +112,13 @@ def _merge_systematic(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         merged.append(
             {
                 "field": "页码" if type_name == "页码异常" else "页眉页脚",
-                "summary": f"{head}（同类问题共 {len(group)} 处{page_hint}）",
+                "summary": f"{_strip_merge_decorations(head)}（同类问题共 {len(group)} 处{page_hint}）",
                 "type": type_name,
                 "page": f"{starts[0]}-{ends[-1]}" if starts and ends else "",
                 "pages": f"{starts[0]}-{ends[-1]}" if starts and ends else "",
                 "scope": "format",
                 "match": "不通过",
+                "count": len(group),
             }
         )
     return merged + others
@@ -350,8 +362,10 @@ def _merge_by_field(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 }
             )
             if len(pieces) < MAX_FIELD_DETAILS_IN_SUMMARY:
-                piece = summary_text if not page_text else f"{summary_text}（第{page_text}页）"
-                pieces.append(f"{len(pieces) + 1}) {piece}")
+                piece_text = _strip_merge_decorations(summary_text)
+                piece = piece_text if not page_text else f"{piece_text}（第{page_text}页）"
+                if piece not in pieces:
+                    pieces.append(f"{len(pieces) + 1}) {piece}")
         summary = f"共 {len(details)} 处：" + "；".join(pieces)
         if len(details) > MAX_FIELD_DETAILS_IN_SUMMARY:
             summary += f" 等 {len(details)} 处"

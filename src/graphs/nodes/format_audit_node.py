@@ -573,6 +573,7 @@ _QUALITY_FLAG_TEXT: Dict[str, str] = {
     "numeric_unit_break": "该页数字与单位被断行",
     "bracket_imbalance": "该页括号左右不配平",
     "alt_channel_richer": "该页第二通道文本明显更完整（主通道漏字）",
+    "text_order_suspect": "该页标签与取值在文本层被拆开（PDF 文本顺序错乱）",
 }
 
 
@@ -623,20 +624,64 @@ def _extraction_residual_reason(item: Dict[str, Any], suspect: Dict[int, List[st
     return f"第{'、'.join(str(p) for p in hit_pages)}页抽取质量偏低（{'；'.join(hit_flags)}）"
 
 
+# 「标签：值」取值的噪声前缀（避免把标点/分隔符当值）
+_LABEL_VALUE_NOISE_RE = re.compile(r"^[\s　]*[，。；、|｜:：]")
+
+
+def _label_value_elsewhere(report_text: str, labels: List[str]) -> Tuple[str, str]:
+    """在全文里查找「标签：值」形态的取值，返回 (命中的标签, 取值)
+
+    只认同一行内、冒号后紧跟的取值（2-60 字）；跨行/跨列的情形由表格结构化字段表兜底。
+    用途：判断「本处值为空」究竟是内容真的漏填，还是 PDF 文本顺序错乱导致标签与值被拆开。
+    """
+    if not isinstance(report_text, str) or not report_text.strip():
+        return "", ""
+    for label in labels:
+        cleaned: str = str(label or "").strip()
+        if len(cleaned) < 2:
+            continue
+        pattern = re.compile(re.escape(cleaned) + r"[ \t　]*[:：][ \t　]*([^\n：:|｜]{2,60})")
+        for matched in pattern.finditer(report_text):
+            value: str = re.sub(r"\s+", " ", matched.group(1)).strip(" 　，。；、|｜")
+            if len(value) < 2 or _LABEL_VALUE_NOISE_RE.match(value):
+                continue
+            if not re.search(r"[\u4e00-\u9fa5A-Za-z0-9]", value):
+                continue
+            return cleaned, value
+    return "", ""
+
+
+def _order_suspect_pages(quality: Any) -> set:
+    """取出被标记「文本顺序错乱」的页集合（同页既有孤标签行又有孤立值行）"""
+    pages: set = set()
+    if not isinstance(quality, dict):
+        return pages
+    raw = quality.get("text_order_pages")
+    if isinstance(raw, list):
+        for entry in raw:
+            try:
+                pages.add(int(entry))
+            except (TypeError, ValueError):
+                continue
+    return pages
+
+
 def _resolve_layout_missing(
     items: List[Dict[str, Any]],
     table_fields: Dict[str, Any],
     quality: Any = None,
+    report_text: str = "",
 ) -> List[Dict[str, Any]]:
-    """真缺失 / 假缺失分流：表格结构化或抽取质量证据能说明「内容其实存在」时，不判不通过
+    """真缺失 / 假缺失分流：内容其实存在（全文别处有值）时不得判「字段缺失」
 
-    依据：
-    1. 文本层为空但结构化表格里有值 → 版式或抽取导致的内容空缺；
-    2. 条目所在页被抽取自检标记为可疑页（空页/断行/单字成行/括号不配平/第二通道更完整）
-      → 该页文本本身不可靠，结论无据可依。
-    两种情形都按「无法确认」精神降级为待确认并写明证据，避免误伤报告。
+    依据（按优先级）：
+    1. 该标签在全文另一处已取到值，且本页被标记「文本顺序错乱」→ 纯抽取问题，**抑制该条**；
+    2. 该标签在全文另一处已取到值 → 降级待确认，写明另一处取值，供人工判断是否为续表表头/签署栏；
+    3. 表格结构化字段表里有值 → 降级待确认；
+    4. 条目所在页有其他结构性残缺信号（空页/断行/单字成行/括号不配平/第二通道更完整）→ 降级待确认。
     """
     suspect = _suspect_page_flags(quality)
+    order_pages = _order_suspect_pages(quality)
     table_ready: bool = isinstance(table_fields, dict) and bool(table_fields)
     resolved: List[Dict[str, Any]] = []
     for item in items:
@@ -648,15 +693,37 @@ def _resolve_layout_missing(
         if type_name not in _LAYOUT_CHECK_TYPES and field_name != _EMPTY_SLOT_FIELD:
             resolved.append(item)
             continue
+        summary = str(item.get("summary", "") or "").strip()
+        labels: List[str] = _slot_labels(item)
+        other_label, other_value = _label_value_elsewhere(report_text, labels)
+        order_hit: bool = any(page in order_pages for page in _collect_page_refs([item]))
+        if other_value and order_hit:
+            logger.info(
+                "格式审核：「%s」在全文另一处已取到值“%s”，且该页文本顺序错乱，抑制该字段缺失条目",
+                other_label or field_name,
+                other_value,
+            )
+            continue
+        if other_value:
+            resolved.append(
+                {
+                    **item,
+                    "match": "待确认",
+                    "summary": (
+                        f"{summary}；全文另一处已取到「{other_label}」=“{other_value}”，"
+                        "本处为空，需人工确认是否为续表表头/签署栏等无值栏位"
+                    ),
+                }
+            )
+            continue
         hit_label: str = ""
         hit_value: str = ""
         if table_ready:
-            for label in _slot_labels(item):
+            for label in labels:
                 matched_label, value = match_field(table_fields, label)
                 if value:
                     hit_label, hit_value = matched_label or label, value
                     break
-        summary = str(item.get("summary", "") or "").strip()
         if hit_value:
             resolved.append(
                 {
@@ -664,7 +731,7 @@ def _resolve_layout_missing(
                     "match": "待确认",
                     "summary": (
                         f"{summary}；表格结构化抽取到「{hit_label}」有值“{hit_value}”，"
-                        "疑为版式换行/分栏导致的抽取缺失，需人工复核"
+                        "疑为版式/抽取导致本处取值为空，需人工复核"
                     ),
                 }
             )
@@ -1389,6 +1456,7 @@ def _to_contex_payload(
     has_cover: bool = False,
     table_fields: Dict[str, Any] | None = None,
     extraction_quality: Any = None,
+    report_text: str = "",
 ) -> Dict[str, Any]:
     """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）
 
@@ -1460,7 +1528,9 @@ def _to_contex_payload(
     # 封面字段缺失/不一致由「封面审核」节点判定：合并后再过滤一次，避免合并摘要重新引入封面条目
     unique_items = drop_cover_items(unique_items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
-    unique_items = _resolve_layout_missing(unique_items, table_fields or {}, extraction_quality)
+    unique_items = _resolve_layout_missing(
+        unique_items, table_fields or {}, extraction_quality, report_text
+    )
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -1485,6 +1555,7 @@ def _build_chunked_payload(
     has_cover: bool = False,
     table_fields: Dict[str, Any] | None = None,
     extraction_quality: Any = None,
+    report_text: str = "",
 ) -> Dict[str, Any]:
     """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
 
@@ -1558,7 +1629,7 @@ def _build_chunked_payload(
     # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
     items = drop_cover_items(items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
-    items = _resolve_layout_missing(items, table_fields or {}, extraction_quality)
+    items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
@@ -1660,7 +1731,13 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             dict(state.extractionQuality) if isinstance(state.extractionQuality, dict) else {}
         )
         payload = _build_chunked_payload(
-            chunk_items, rule_items, dict(scan_coverage), has_cover, table_fields, extraction_quality
+            chunk_items,
+            rule_items,
+            dict(scan_coverage),
+            has_cover,
+            table_fields,
+            extraction_quality,
+            report_text,
         )
         logger.info(
             "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
@@ -1685,7 +1762,12 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     table_fields = dict(state.reportTableFields) if isinstance(state.reportTableFields, dict) else {}
     extraction_quality = dict(state.extractionQuality) if isinstance(state.extractionQuality, dict) else {}
     payload = _to_contex_payload(
-        _drop_cover_from_result(result, has_cover), rule_items, has_cover, table_fields, extraction_quality
+        _drop_cover_from_result(result, has_cover),
+        rule_items,
+        has_cover,
+        table_fields,
+        extraction_quality,
+        report_text,
     )
     if llm_error and payload.get("status") == "通过":
         # 大模型未参与且规则未命中时不得判定通过，降级为待确认并暴露原因

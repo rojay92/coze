@@ -15,7 +15,7 @@ import re
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image
 import pymupdf
 import pypdf
@@ -27,12 +27,15 @@ from coze_coding_dev_sdk import KnowledgeClient, Config, KnowledgeDocument, Data
 from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.nodes._llm_helper import get_text_content
+from graphs.nodes._extract_quality_helper import is_lone_label_line, is_orphan_value_line
 
 logger = logging.getLogger(__name__)
 
 OCR_CFG_PATH = "config/report_parse_llm_cfg.json"
 # 按页文本的最小有效长度：低于该值视为无文字层，继续走 OCR/URL 解析兜底
 MIN_PAGED_TEXT_LEN = 20
+# 标签-值就近重连的向前搜索行数（只做近距离、唯一候选的保守重连）
+_RECONNECT_LOOKAHEAD = 5
 
 
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -453,24 +456,134 @@ def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
 
 
 def _extract_pdf_text_with_pages(file_obj: File) -> str:
-    """按页提取 PDF 文本，并在每页前加「【第N页】」标记，供页码/页眉页脚审核使用"""
+    """按页提取 PDF 文本，并在每页前加「【第N页】」标记，供页码/页眉页脚审核使用
+
+    抽取策略（重要）：PDF 的绘制顺序不等于视觉顺序。Word 导出/加水印后的 PDF 常把「标签」和
+    「取值」拆到内容流两端（例：页尾只剩「委托单位：」，而值「中国建筑第五工程局有限公司」被排到
+    页首），默认按内容流顺序抽取会得到「值位为空」的假象，进而被模型判成「字段缺失」。因此按页做
+    多通道抽取并择优：
+      1. pymupdf `get_text("text", sort=True)`：按坐标排序，最接近视觉顺序（首选）；
+      2. pypdf `extraction_mode="layout"`：按坐标重排（次选）；
+      3. pypdf 默认模式：兜底（前两者都取不到文本时）。
+    以「孤标签行最少」为择优指标，再对仍被拆开的「标签-值」做同页就近重连。
+    """
     try:
         content, ext = FileOps._get_bytes_stream(file_obj)
         if ext != ".pdf":
             return ""
         reader = pypdf.PdfReader(io.BytesIO(content))
+        pym_doc: Optional[Any] = None
+        try:
+            pym_doc = pymupdf.open(stream=content, filetype="pdf")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("pymupdf 打开 PDF 失败，改用 pypdf 单通道: %s", exc)
         parts: List[str] = []
-        for idx, page in enumerate(reader.pages, start=1):
+        engine_stat: Dict[str, int] = {}
+        reconnect_total: int = 0
+        for idx in range(1, len(reader.pages) + 1):
+            candidates: List[Tuple[str, str]] = []
+            if pym_doc is not None and idx - 1 < int(pym_doc.page_count):
+                try:
+                    pym_text: str = (pym_doc[idx - 1].get_text("text", sort=True) or "").strip()
+                    if pym_text:
+                        candidates.append(("pymupdf", pym_text))
+                except Exception:  # noqa: BLE001
+                    pass
             try:
-                page_text = (page.extract_text() or "").strip()
+                layout_text: str = (reader.pages[idx - 1].extract_text(extraction_mode="layout") or "").strip()
+                if layout_text:
+                    candidates.append(("pypdf-layout", layout_text))
             except Exception:  # noqa: BLE001
-                page_text = ""
-            if page_text:
-                parts.append(f"【第{idx}页】\n{page_text}")
+                pass
+            if not candidates:
+                try:
+                    plain_text: str = (reader.pages[idx - 1].extract_text() or "").strip()
+                    if plain_text:
+                        candidates.append(("pypdf-plain", plain_text))
+                except Exception:  # noqa: BLE001
+                    pass
+            if not candidates:
+                continue
+            engine, page_text = _pick_page_text(candidates)
+            page_text, reconnected = _reconnect_lone_labels(page_text)
+            reconnect_total += reconnected
+            engine_stat[engine] = engine_stat.get(engine, 0) + 1
+            parts.append(f"【第{idx}页】\n{page_text}")
+        if pym_doc is not None:
+            try:
+                pym_doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if reconnect_total:
+            logger.info("PDF 标签-值就近重连 %d 处（文本顺序错乱修复）", reconnect_total)
+        if engine_stat:
+            logger.info("PDF 按页抽取通道分布: %s", engine_stat)
         return "\n\n".join(parts).strip()
     except Exception as exc:  # noqa: BLE001
         logger.warning("按页提取 PDF 文本失败，回退普通文本提取: %s", exc)
         return ""
+
+
+def _pick_page_text(candidates: List[Tuple[str, str]]) -> Tuple[str, str]:
+    """在多个抽取通道结果中择优：孤标签行最少优先，其次字符数最多
+
+    孤标签行（「委托单位：」后无值）是文本顺序被打乱的可观测指标，越少说明标签与值越贴近。
+    """
+    best_engine: str = candidates[0][0]
+    best_text: str = candidates[0][1]
+    best_score: int = _lone_label_count(best_text)
+    for engine, text in candidates[1:]:
+        score: int = _lone_label_count(text)
+        if score < best_score or (score == best_score and len(text) > len(best_text)):
+            best_engine, best_text, best_score = engine, text, score
+    return best_engine, best_text
+
+
+def _lone_label_count(text: str) -> int:
+    """统计文本中「只有标签、冒号后无值」的行数"""
+    if not text:
+        return 0
+    return sum(1 for line in text.split("\n") if is_lone_label_line(line))
+
+
+def _reconnect_lone_labels(page_text: str) -> Tuple[str, int]:
+    """把同页被拆开的「孤标签行 + 孤立值行」就近接回去，返回 (新文本, 重连处数)
+
+    保守策略：仅向前看 `_RECONNECT_LOOKAHEAD` 行；遇到另一个标签/含冒号行即停止（说明这行标签
+    确实没有值）；只接受「唯一候选值行」，不做任何猜测。
+    """
+    if not page_text:
+        return page_text, 0
+    lines: List[str] = page_text.split("\n")
+    consumed: set = set()
+    rebuilt: List[str] = []
+    reconnected: int = 0
+    for index, line in enumerate(lines):
+        if index in consumed:
+            continue
+        stripped: str = line.strip()
+        if not is_lone_label_line(stripped):
+            rebuilt.append(line)
+            continue
+        candidate_index: int = -1
+        for look in range(index + 1, min(index + 1 + _RECONNECT_LOOKAHEAD, len(lines))):
+            if look in consumed:
+                continue
+            probe: str = lines[look].strip()
+            if not probe:
+                continue
+            if is_orphan_value_line(probe):
+                candidate_index = look
+                break
+            if is_lone_label_line(probe) or "：" in probe or ":" in probe:
+                break
+        if candidate_index >= 0:
+            rebuilt.append(f"{stripped}{lines[candidate_index].strip()}")
+            consumed.add(candidate_index)
+            reconnected += 1
+            continue
+        rebuilt.append(line)
+    return "\n".join(rebuilt), reconnected
 
 
 # 页脚页码标注：「第X页 共Y页」/「共Y页 第X页」
