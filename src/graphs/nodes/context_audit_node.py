@@ -16,6 +16,7 @@ from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_it
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
     _drop_page_rule_items,
+    _drop_table_sequence_items,
 )
 
 logger = logging.getLogger(__name__)
@@ -449,6 +450,7 @@ def context_audit_node(
     items = _merge_items(code_items, list(chunk_items) + list(llm_items))
     # 表格页文本层按视觉行拼接：错位/序号/页码空格类结论降级待确认，重复页类（页码规则职责）剔除
     quality = state.extractionQuality if isinstance(state.extractionQuality, dict) else {}
+    items = _drop_table_sequence_items(items, quality)
     items = _downgrade_table_layout_items(items, quality)
     items = _drop_page_rule_items(items, quality)
 

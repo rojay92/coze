@@ -687,6 +687,68 @@ def _is_layout_offset_item(item: Dict[str, Any]) -> bool:
     return False
 
 
+# 「编号/序号数值连续性」类结论：表格页文本层按视觉行拼接，并排两列/多段表格的编号
+# 会被压成「85 跳至 186」这类假跳号，既不能由模型判定，也无法由系统规则还原，直接剔除。
+_SEQUENCE_GAP_KEYWORDS: Tuple[str, ...] = (
+    "跳号",
+    "跳至",
+    "跳过",
+    "缺号",
+    "重号",
+    "漏号",
+    "断号",
+    "不连续",
+    "未连续",
+)
+_SEQUENCE_GAP_TARGETS: Tuple[str, ...] = ("序号", "编号", "条目号", "缺陷号")
+
+
+def _is_sequence_gap_item(item: Dict[str, Any]) -> bool:
+    """条目是否为「编号/序号数值连续性（跳号/重号/缺号）」类结论"""
+    summary = str(item.get("summary", "") or "")
+    if not any(keyword in summary for keyword in _SEQUENCE_GAP_KEYWORDS):
+        return False
+    field_text = f"{item.get('field', '')}{item.get('type', '')}"
+    # 章节序号属标题层级，文本层稳定可见，保留模型判定能力（表格内编号跳号才剔除）
+    if "章节" in field_text:
+        return False
+    return any(target in field_text for target in _SEQUENCE_GAP_TARGETS)
+
+
+def _drop_table_sequence_items(items: List[Dict[str, Any]], quality: Any) -> List[Dict[str, Any]]:
+    """丢弃多列表格页上「编号/序号跳号」类条目
+
+    表格内编号连续性依赖单元格行列还原，文本层还原不可靠（并排两列会被压成「85 跳至 186」）。
+    这类结论既不能判「不通过」，降级成「待确认」也无实际信息量——只会污染汇总结论、增加人工复核成本，
+    因此引用页以多列表格页为主时直接剔除；普通正文页上的同类条目保留原判定，避免放过真实缺号。
+    """
+    table_pages = _table_layout_pages(quality)
+    if not table_pages:
+        return items
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        if not _is_sequence_gap_item(item):
+            kept.append(item)
+            continue
+        refs = _item_page_refs(item)
+        if not refs:
+            kept.append(item)
+            continue
+        hits = [page for page in refs if page in table_pages]
+        if len(hits) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
+            kept.append(item)
+            continue
+        logger.info(
+            "格式审核：条目「%s」属表格页编号跳号类结论（涉及页 %s），文本层编号序列不可信，已丢弃",
+            str(item.get("field", "") or ""),
+            f"{hits[:5]}{'...' if len(hits) > 5 else ''}",
+        )
+    return kept
+
+
 def _downgrade_table_layout_items(
     items: List[Dict[str, Any]], quality: Any
 ) -> List[Dict[str, Any]]:
@@ -1801,6 +1863,7 @@ def _to_contex_payload(
         unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
+    unique_items = _drop_table_sequence_items(unique_items, extraction_quality)
     unique_items = _downgrade_table_layout_items(unique_items, extraction_quality)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     unique_items = _drop_self_dismissed_items(unique_items)
@@ -1906,6 +1969,8 @@ def _build_chunked_payload(
     items = drop_cover_items(items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
     items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
+    # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
+    items = _drop_table_sequence_items(items, extraction_quality)
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
     items = _downgrade_table_layout_items(items, extraction_quality)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
