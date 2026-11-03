@@ -22,6 +22,49 @@ LLM_CALL_TIMEOUT_SECONDS = float(os.getenv("LLM_CALL_TIMEOUT_SECONDS", "180"))
 # 单节点内所有重试的总耗时预算（秒）
 LLM_TOTAL_BUDGET_SECONDS = float(os.getenv("LLM_TOTAL_BUDGET_SECONDS", "420"))
 
+# 模型档位 → 默认 model_id
+# 配置文件只声明「档位」（model_tier），真实 model_id 在此统一解析，便于按量级调档与整体切换模型。
+DEFAULT_TIER_MODELS: Dict[str, str] = {
+    "pro": "doubao-seed-2-0-pro-260215",
+    "lite": "doubao-seed-2-0-lite-260215",
+    "mini": "doubao-seed-2-0-mini-260215",
+}
+# 档位级环境变量前缀：AUDIT_MODEL_PRO / AUDIT_MODEL_LITE / AUDIT_MODEL_MINI
+MODEL_TIER_ENV_PREFIX = "AUDIT_MODEL_"
+# 全局环境变量：设置后所有节点统一走同一个模型（用于整体切到自有/第三方模型）
+MODEL_ALL_ENV = "AUDIT_MODEL_ALL"
+
+
+def resolve_model_id(_cfg: Dict[str, Any], cfg_model: Any = "") -> str:
+    """解析本次调用实际使用的 model_id
+
+    优先级：节点级固定 ``model_pin`` > 全局环境变量 AUDIT_MODEL_ALL >
+    档位环境变量 AUDIT_MODEL_{PRO|LITE|MINI} > 档位默认模型 > 配置文件 ``config.model``。
+
+    环境变量用于**不改代码**把全部或部分节点切到自有（第三方）模型：
+    设置 ``AUDIT_MODEL_ALL=<你的model_id>`` 即全部节点生效。
+    """
+    pin_raw: Any = _cfg.get("model_pin")
+    if isinstance(pin_raw, str) and pin_raw.strip():
+        return pin_raw.strip()
+
+    all_override: str = os.getenv(MODEL_ALL_ENV, "").strip()
+    if all_override:
+        return all_override
+
+    tier_raw: Any = _cfg.get("model_tier")
+    tier: str = tier_raw.strip().lower() if isinstance(tier_raw, str) else ""
+    if tier:
+        tier_override: str = os.getenv(f"{MODEL_TIER_ENV_PREFIX}{tier.upper()}", "").strip()
+        if tier_override:
+            return tier_override
+        tier_model: str = DEFAULT_TIER_MODELS.get(tier, "")
+        if tier_model:
+            return tier_model
+
+    fallback: str = cfg_model.strip() if isinstance(cfg_model, str) and cfg_model.strip() else ""
+    return fallback or DEFAULT_TIER_MODELS["pro"]
+
 
 class LLMInvokeError(RuntimeError):
     """大模型调用或输出解析失败（已重试仍失败）"""
@@ -211,7 +254,11 @@ def call_review_llm(
     _cfg = _load_llm_cfg(config)
 
     llm_config = dict(_cfg.get("config", {}))
-    model = llm_config.pop("model", "doubao-seed-2-0-pro-260215")
+    raw_model: Any = llm_config.pop("model", "")
+    model: str = resolve_model_id(_cfg, raw_model)
+    tier_raw: Any = _cfg.get("model_tier")
+    tier_label: str = tier_raw.strip().lower() if isinstance(tier_raw, str) and tier_raw.strip() else "custom"
+    logger.info("大模型调用：档位=%s，模型=%s", tier_label, model)
     sp = _cfg.get("sp", "")
     up = _cfg.get("up", "")
 

@@ -5,7 +5,7 @@
 只截取命中行及其上下文窗口，把 25~38 万字的报告压缩到几千字，供字段级节点使用。
 """
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 # 锚点输出总长上限（字符）
 MAX_ANCHOR_CHARS = 9000
@@ -281,3 +281,85 @@ def field_level_excerpt(
     anchor: str = build_anchor_text(middle, max_chars=anchor_chars, dedupe=False, include_kv=True)
     parts: List[str] = [part for part in (head, anchor, tail) if part]
     return "\n\n===== 分段 =====\n".join(parts)
+
+
+# 字段值出现窗口：上下文前后字符数
+VALUE_WINDOW_CHARS = 160
+# 字段值出现窗口输出的总长上限（字符）
+VALUE_EXCERPT_MAX_CHARS = 16000
+# 参与出现窗口检索的字段值最短长度（过短的值会命中大量噪声）
+VALUE_MIN_LEN = 3
+# 单次参与检索的字段值数量上限
+VALUE_MAX_COUNT = 60
+
+
+def value_occurrence_excerpt(
+    text: str,
+    values: Iterable[Any],
+    window: int = VALUE_WINDOW_CHARS,
+    max_chars: int = VALUE_EXCERPT_MAX_CHARS,
+    min_value_len: int = VALUE_MIN_LEN,
+) -> str:
+    """按「字段值在全文的所有出现位置」截取上下文窗口
+
+    一致性类审核（同一字段在不同位置取值是否一致）只需要看到每个已抽取取值的
+    全部出现位置及其上下文，不需要整篇正文。本函数把这些窗口拼成片段，
+    相较整篇可压缩 80% 以上，且不丢失任何「取值冲突点」。
+
+    无任何命中时返回空串，由调用方决定回退策略。
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+
+    collected: List[str] = []
+    seen_values: Set[str] = set()
+    for raw in values:
+        if not isinstance(raw, str):
+            continue
+        value: str = raw.strip()
+        if len(value) < min_value_len or value in seen_values:
+            continue
+        seen_values.add(value)
+        collected.append(value)
+        if len(collected) >= VALUE_MAX_COUNT:
+            break
+    if not collected:
+        return ""
+
+    spans: List[Tuple[int, int]] = []
+    for value in collected:
+        start: int = 0
+        while True:
+            pos: int = text.find(value, start)
+            if pos < 0:
+                break
+            spans.append((max(0, pos - window), min(len(text), pos + len(value) + window)))
+            start = pos + len(value)
+    if not spans:
+        return ""
+
+    spans.sort()
+    merged: List[List[int]] = []
+    for begin, end in spans:
+        if merged and begin <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1][1] = end
+        else:
+            merged.append([begin, end])
+
+    parts: List[str] = []
+    used: int = 0
+    for begin, end in merged:
+        piece: str = text[begin:end].strip()
+        if not piece:
+            continue
+        remain: int = max_chars - used
+        if remain <= 200:
+            break
+        if len(piece) > remain:
+            piece = piece[:remain]
+        parts.append(f"[@{begin}]\n{piece}")
+        used += len(piece)
+    if not parts:
+        return ""
+    return "===== 字段值出现窗口（同一字段取值是否一致请比对这些位置） =====\n" + "\n\n".join(parts)

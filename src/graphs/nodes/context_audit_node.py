@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._audit_utils import build_result, clip_for_llm
+from graphs.nodes._anchor_helper import value_occurrence_excerpt
 from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
@@ -33,6 +34,38 @@ TYPE_ENUM: Tuple[str, ...] = (
 _MATCH_FAIL_VALUES: Tuple[str, ...] = ("不通过", "未通过", "不符合", "不合格", "不一致", "否")
 _MATCH_PASS_VALUES: Tuple[str, ...] = ("通过", "符合", "合格", "一致", "是")
 _MATCH_PENDING_VALUES: Tuple[str, ...] = ("待确认", "无法判定", "无法确认")
+
+# 未命中取值窗口时回退整篇截断的输入上限（字符）
+FALLBACK_TEXT_LIMIT = 16000
+# 不参与出现位置检索的键（证据表 / 派生结构 / 备注）
+_OCCURRENCE_SKIP_KEYS: Tuple[str, ...] = ("evidence", "numberDetail", "remarks")
+
+
+def _key_values_for_occurrence(report_data: Dict[str, Any]) -> List[str]:
+    """收集抽取结果中的字段值，用于原文「出现位置」检索
+
+    一致性审核关注的是「同一字段在不同位置的取值是否一致」，
+    因此只需要已抽到的取值本身，不需要整篇正文。
+    """
+    values: List[str] = []
+    for key, value in report_data.items():
+        if key in _OCCURRENCE_SKIP_KEYS:
+            continue
+        if isinstance(value, str):
+            values.append(value)
+        elif isinstance(value, bool):
+            continue
+        elif isinstance(value, (int, float)):
+            values.append(str(value))
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    values.append(item)
+                elif isinstance(item, dict):
+                    for sub in item.values():
+                        if isinstance(sub, str):
+                            values.append(sub)
+    return values
 
 
 def _normalize_match(value: Any) -> str:
@@ -380,10 +413,32 @@ def context_audit_node(
         )
     else:
         try:
+            # 输入瘦身：一致性审核只需「已抽取取值的全部出现位置 + 上下文窗口」，
+            # 不再把整篇正文送模型（整篇可达数万字，是单次调用最贵的部分）
+            occurrence_text: str = value_occurrence_excerpt(
+                report_text,
+                _key_values_for_occurrence(report_data),
+            )
+            audit_text: str = ""
+            if occurrence_text.strip():
+                audit_text = occurrence_text
+                logger.info(
+                    "上下文一致性审核输入瘦身：原文 %d 字符 → 取值窗口 %d 字符（压缩 %.1f%%）",
+                    len(report_text),
+                    len(audit_text),
+                    (1 - len(audit_text) / max(1, len(report_text))) * 100,
+                )
+            else:
+                audit_text = clip_for_llm(report_text, limit=FALLBACK_TEXT_LIMIT, title="报告全文")
+                logger.info(
+                    "上下文一致性审核未命中取值窗口，回退整篇截断：原文 %d 字符 → 输入 %d 字符",
+                    len(report_text),
+                    len(audit_text),
+                )
             result = call_review_llm(
                 ctx,
                 config,
-                {"reportText": clip_for_llm(report_text, title="报告全文"), "reportData": report_data},
+                {"reportText": audit_text, "reportData": report_data},
             )
         except Exception as exc:
             logger.exception("上下文一致性审核调用大模型失败")

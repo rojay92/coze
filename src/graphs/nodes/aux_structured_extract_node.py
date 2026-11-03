@@ -8,9 +8,15 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import AuxStructuredExtractInput, AuxStructuredExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._audit_utils import clip_for_llm, origin_text_available
+from graphs.nodes._audit_utils import clip_for_llm, origin_text_available  # noqa: F401 - clip_for_llm 兼容历史引用
+from graphs.nodes._anchor_helper import field_level_excerpt
 
 logger = logging.getLogger(__name__)
+
+# 输入瘦身的片段预算：开头（表头/基本信息） / 结尾（结论/签署） / 关键字段锚点窗口
+AUX_HEAD_CHARS = 2400
+AUX_TAIL_CHARS = 600
+AUX_ANCHOR_CHARS = 3000
 
 
 def aux_structured_extract_node(
@@ -43,11 +49,25 @@ def aux_structured_extract_node(
             originBaseData={},
         )
 
+    # 输入瘦身：原始记录全文（可达数万字）替换为「开头 + 关键字段锚点 + 结尾」片段
+    excerpt_text: str = field_level_excerpt(
+        original_record_text,
+        head_chars=AUX_HEAD_CHARS,
+        tail_chars=AUX_TAIL_CHARS,
+        anchor_chars=AUX_ANCHOR_CHARS,
+    )
+    logger.info(
+        "原始记录结构化抽取输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
+        len(original_record_text),
+        len(excerpt_text),
+        (1 - len(excerpt_text) / max(1, len(original_record_text))) * 100,
+    )
+
     result, llm_error = safe_call_review_llm(
         ctx, config,
         up_params={
             "reportId": state.reportId,
-            "originTexts": clip_for_llm(original_record_text, title="原始记录全文"),
+            "originTexts": excerpt_text,
         },
     )
     if llm_error:

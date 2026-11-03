@@ -17,6 +17,8 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 logger = logging.getLogger(__name__)
 
 NUMBER_KEYS = ("reportNo", "entrustNo", "taskNo", "sampleNo")
+# 锚点失效时的整篇回退输入上限（编号集中在封面/页眉，无需整篇透传）
+NUMBER_FALLBACK_LIMIT = 12000
 _REPORT_NO_PREFIX_RE = re.compile(
     r"^(报告编号|报告号|报告\s*no\.?|证书编号|检测报告编号|编号)\s*[:：]?\s*",
     re.IGNORECASE,
@@ -152,7 +154,7 @@ def number_extract_node(
             stat["save_ratio"] * 100,
         )
     else:
-        prompt_text = clip_for_llm(report_text, title="报告全文")
+        prompt_text = clip_for_llm(report_text, limit=NUMBER_FALLBACK_LIMIT, title="报告全文")
         logger.info("编号抽取未命中锚点，回退整篇截断（%d 字符）", len(prompt_text))
 
     result, llm_error = safe_call_review_llm(

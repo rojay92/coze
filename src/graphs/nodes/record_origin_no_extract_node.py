@@ -9,7 +9,8 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordOriginNoExtractInput, RecordOriginNoExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._audit_utils import clip_for_llm, origin_text_available
+from graphs.nodes._audit_utils import clip_for_llm, origin_text_available  # noqa: F401 - clip_for_llm 兼容历史引用
+from graphs.nodes._anchor_helper import field_level_excerpt
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +97,23 @@ def record_origin_no_extract_node(
             originNoData={key: "" for key in NUMBER_KEYS},
         )
 
+    # 输入瘦身：编号通常出现在页眉/页脚/表头，用「开头 + 编号锚点 + 结尾」片段替代整篇
+    excerpt_text: str = field_level_excerpt(
+        origin_text,
+        head_chars=4000,
+        tail_chars=1000,
+        anchor_chars=4000,
+    )
+    logger.info(
+        "原始记录编号抽取输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
+        len(origin_text),
+        len(excerpt_text),
+        (1 - len(excerpt_text) / max(1, len(origin_text))) * 100,
+    )
+
     result, llm_error = safe_call_review_llm(
         ctx, config,
-        {"originTexts": clip_for_llm(origin_text, title="原始记录全文")},
+        {"originTexts": excerpt_text},
     )
     if llm_error:
         logger.error("原始记录编号抽取调用大模型失败: %s", llm_error)

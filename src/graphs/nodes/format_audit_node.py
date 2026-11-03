@@ -10,7 +10,8 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import FormatAuditInput, FormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._audit_utils import clip_for_llm  # noqa: F401 - 兼容历史引用
+from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
 from graphs.nodes._layout_extract_helper import match_field
@@ -18,6 +19,11 @@ from graphs.nodes._field_assembler import field_state, match_target_field
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
 
 logger = logging.getLogger(__name__)
+
+# 回退模式（无分片结果时）输入瘦身的片段预算：开头 / 结尾 / 关键字段锚点窗口
+FALLBACK_HEAD_CHARS = 8000
+FALLBACK_TAIL_CHARS = 2000
+FALLBACK_ANCHOR_CHARS = 12000
 
 # 非合规项问题类型枚举（与提示词约定一致）
 TYPE_ENUM: Tuple[str, ...] = (
@@ -2028,11 +2034,25 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             InvalidRpt=invalid_flag,
         )
 
-    # ---- 回退模式：无分片结果时沿用整篇审核（头尾截断 + 覆盖度提示） ----
+    # ---- 回退模式：无分片结果时沿用整篇审核（字段级片段：开头 + 锚点窗口 + 结尾） ----
     llm_text = strip_cover_page(report_text) if has_cover else report_text
+    # 输入瘦身：整篇正文（可达数万字）替换为「开头 + 关键字段锚点 + 结尾」片段，
+    # 覆盖度按片段内页码标记统计，避免整篇透传导致单次调用成本失控
+    prompt_text: str = field_level_excerpt(
+        llm_text,
+        head_chars=FALLBACK_HEAD_CHARS,
+        tail_chars=FALLBACK_TAIL_CHARS,
+        anchor_chars=FALLBACK_ANCHOR_CHARS,
+    )
+    logger.info(
+        "文档内容格式审核回退模式输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
+        len(llm_text),
+        len(prompt_text),
+        (1 - len(prompt_text) / max(1, len(llm_text))) * 100,
+    )
     result, llm_error = safe_call_review_llm(
         ctx, config,
-        {"reportText": clip_for_llm(llm_text, title="报告全文"), "structured_data": state.reportData},
+        {"reportText": prompt_text, "structured_data": state.reportData},
     )
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)

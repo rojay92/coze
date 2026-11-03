@@ -23,6 +23,8 @@ from jinja2 import Template
 from coze_coding_utils.runtime_ctx.context import Context
 from langchain_core.messages import SystemMessage, HumanMessage
 from coze_coding_dev_sdk import LLMClient
+
+from graphs.nodes._llm_helper import resolve_model_id
 from coze_coding_dev_sdk import KnowledgeClient, Config, KnowledgeDocument, DataSourceType, ChunkConfig
 from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
@@ -218,7 +220,8 @@ def _ocr_image(ctx: Context, image_url: str) -> str:
     with open(cfg_file, "r", encoding="utf-8") as fd:
         _cfg = json.load(fd)
     llm_config = dict(_cfg.get("config", {}))
-    model = llm_config.pop("model", "doubao-seed-2-0-pro-260215")
+    raw_model: Any = llm_config.pop("model", "")
+    model: str = resolve_model_id(_cfg, raw_model)
     sp = _cfg.get("sp", "")
     up = _cfg.get("up", "")
     messages = [
@@ -387,7 +390,8 @@ def ask_slot_inner_by_image(ctx: Context, file_obj: Optional[File], page_no: int
     with open(cfg_file, "r", encoding="utf-8") as fd:
         _cfg = json.load(fd)
     llm_config = dict(_cfg.get("config", {}))
-    model = llm_config.pop("model", "")
+    raw_model: Any = llm_config.pop("model", "")
+    model: str = resolve_model_id(_cfg, raw_model)
     sp = str(_cfg.get("sp", "") or "")
     up_tpl = Template(str(_cfg.get("up", "") or ""))
     user_prompt = up_tpl.render({"anchor": anchor, "hint": hint})
