@@ -42,18 +42,37 @@ def _first_page(text: str) -> str:
     return match.group(1) if match else ""
 
 
+def page_ref_text(value: Any) -> str:
+    """把页码统一成纯数字文本：「第3页」→「3」，「第91-92页」→「91-92」
+
+    分片模型常在 page 字段里自带「第X页」包装，下游若再套一层「（第{page}页）」，
+    就会输出「（第第3页页）」。所有拼页码的地方统一走这里。
+    """
+    text: str = str(value or "").strip()
+    if not text:
+        return ""
+    text = re.sub(r"[【】\[\]]", "", text)
+    text = re.sub(r"第", "", text)
+    text = re.sub(r"页", "", text)
+    text = text.replace("~", "-").replace("—", "-").replace("–", "-").replace("－", "-")
+    return text.strip(" 、,，:：;；")
+
+
 def normalize_page(item: Dict[str, Any]) -> Dict[str, Any]:
-    """补齐 page / pages：优先已有值，其次 field 中的页码，最后 summary 中的页码"""
-    page = str(item.get("page", "") or "").strip()
-    pages = str(item.get("pages", "") or "").strip()
+    """补齐 page / pages：优先已有值，其次 field 中的页码，最后 summary 中的页码
+
+    页码统一归一为纯数字文本，避免下游重复套「第X页」。
+    """
+    page: str = page_ref_text(item.get("page", ""))
+    pages: str = page_ref_text(item.get("pages", ""))
     if not page:
         page = _first_page(str(item.get("field", "") or "")) or _first_page(str(item.get("summary", "") or ""))
     if not page and pages:
         page = pages
     if not pages and page:
         pages = page
-    item["page"] = page
-    item["pages"] = pages
+    item["page"] = page_ref_text(page)
+    item["pages"] = page_ref_text(pages)
     return item
 
 
@@ -478,7 +497,7 @@ def slim_audit_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not isinstance(raw, dict):
             continue
         summary = str(raw.get("summary", "") or "").strip()
-        page = str(raw.get("page", "") or "").strip() or str(raw.get("pages", "") or "").strip()
+        page = page_ref_text(raw.get("page", "")) or page_ref_text(raw.get("pages", ""))
         if page and not _PAGE_REF_IN_SUMMARY_RE.search(summary):
             summary = f"{summary}（第{page}页）" if summary else f"第{page}页内容异常"
         slim.append(

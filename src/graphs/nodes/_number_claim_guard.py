@@ -94,6 +94,27 @@ def cell_number_present(scope_text: str, value: int) -> bool:
     return bool(pattern.search(scope_text))
 
 
+def _number_token_present(scope_text: str, value: int) -> bool:
+    """编号是否在正文里以独立数字出现（不要求单元格边界）
+
+    用途：分片模型「看不到」某个编号就断言缺号，但该编号可能落在相邻页、
+    或被行拼接挤进了别的 token。这里按独立数字再兜一次，避免跨页误报。
+    排除「第 N 页」这类页码引用，防止页码冒充表格编号。
+    """
+    if not scope_text:
+        return False
+    pattern = re.compile(r"(?<!\d)" + str(value) + r"(?!\d)")
+    for match in pattern.finditer(scope_text):
+        prefix: str = scope_text[max(0, match.start() - 2) : match.start()]
+        suffix: str = scope_text[match.end() : match.end() + 2]
+        if "第" in prefix:
+            continue
+        if "页" in suffix:
+            continue
+        return True
+    return False
+
+
 def number_coverage(scope_text: str, start: int, end: int) -> float:
     """区间 (start, end) 内编号在文本中的出现比例（区分「顺序错乱」与「真实缺号」）"""
     total = end - start - 1
@@ -138,6 +159,7 @@ _GAP_KEYWORDS: Tuple[str, ...] = (
     "跳至",
     "跳过",
     "缺号",
+    "缺",
     "重号",
     "漏号",
     "断号",
@@ -146,6 +168,10 @@ _GAP_KEYWORDS: Tuple[str, ...] = (
     "缺失",
     "缺少",
     "缺第",
+    "仅出现",
+    "未出现",
+    "只出现",
+    "只到",
     "顺序错乱",
     "抽取错位",
     "显示为",
@@ -197,16 +223,8 @@ def _detect_gap(item: Dict[str, Any]) -> Optional[NumberClaim]:
         return None
     if _chapter_exempt(item, summary):
         return None
-    pair = _GAP_PAIR_RE.search(summary)
-    if pair:
-        try:
-            start, end = int(pair.group(1)), int(pair.group(2))
-        except (TypeError, ValueError):
-            return None
-        if end < start:
-            start, end = end, start
-        if end - start > 1 and end - start <= 20000:
-            return NumberClaim(kind="gap", numbers=[start, end])
+    # 点名缺失优先：像「从 85 跳至 186 后又回到 87，缺 86 号」这类折返序列，
+    # 真正要复核的只有 86 一个数，不能按 85→186 的大区间覆盖率裁决。
     missing = _MISSING_RE.search(summary)
     if missing:
         numbers: List[int] = []
@@ -217,6 +235,16 @@ def _detect_gap(item: Dict[str, Any]) -> Optional[NumberClaim]:
                 continue
         if numbers:
             return NumberClaim(kind="missing", numbers=numbers)
+    pair = _GAP_PAIR_RE.search(summary)
+    if pair:
+        try:
+            start, end = int(pair.group(1)), int(pair.group(2))
+        except (TypeError, ValueError):
+            return None
+        if end < start:
+            start, end = end, start
+        if end - start > 1 and end - start <= 20000:
+            return NumberClaim(kind="gap", numbers=[start, end])
     return None
 
 
@@ -279,13 +307,24 @@ def _verdict_gap(claim: NumberClaim, scope: str) -> Optional[str]:
 
 
 def _verdict_missing(claim: NumberClaim, scope: str) -> Optional[str]:
-    """点名缺失：这些编号是否其实作为表格编号存在"""
+    """点名缺失：这些编号是否其实作为表格编号存在
+
+    先按「表格单元格编号」严格取证；严格取证不通过时，再按「独立数字出现」兜一次——
+    分片边界或行拼接会让编号在原页看不到，但它在相邻页/正文里是存在的，此时不能判缺号。
+    """
     if not claim.numbers:
         return None
     present: List[int] = [value for value in claim.numbers if cell_number_present(scope, value)]
     if len(present) == len(claim.numbers):
         logger.info(
             "数字断言守卫：点名的缺失编号 %s 在原文均已作为表格编号出现，判为伪影，已丢弃",
+            claim.numbers[:5],
+        )
+        return "drop"
+    loose: List[int] = [value for value in claim.numbers if _number_token_present(scope, value)]
+    if len(loose) == len(claim.numbers):
+        logger.info(
+            "数字断言守卫：点名的缺失编号 %s 在原文以独立数字出现（跨页/行拼接），判为伪影，已丢弃",
             claim.numbers[:5],
         )
         return "drop"

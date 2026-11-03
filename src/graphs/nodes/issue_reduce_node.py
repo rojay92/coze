@@ -16,7 +16,12 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.nodes._issue_merge_helper import LANG_MERGE_TYPES, merge_language_items, normalize_page
+from graphs.nodes._issue_merge_helper import (
+    LANG_MERGE_TYPES,
+    merge_language_items,
+    normalize_page,
+    page_ref_text,
+)
 from graphs.state import IssueReduceInput, IssueReduceOutput
 
 logger = logging.getLogger(__name__)
@@ -351,19 +356,22 @@ def _merge_by_field(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         details: List[Dict[str, Any]] = []
         pieces: List[str] = []
         for item in ordered:
-            page_text = str(item.get("page", "") or item.get("pages", "") or "").strip()
+            page_text = page_ref_text(item.get("page", "")) or page_ref_text(item.get("pages", ""))
             summary_text = str(item.get("summary", "") or "").strip()
             details.append(
                 {
                     "page": page_text,
-                    "pages": str(item.get("pages", "") or "").strip(),
+                    "pages": page_ref_text(item.get("pages", "")),
                     "chunk_id": int(item.get("chunk_id", 0) or 0),
                     "summary": summary_text,
                 }
             )
             if len(pieces) < MAX_FIELD_DETAILS_IN_SUMMARY:
                 piece_text = _strip_merge_decorations(summary_text)
-                piece = piece_text if not page_text else f"{piece_text}（第{page_text}页）"
+                if not page_text or re.search(r"第\s*\d+\s*页", piece_text):
+                    piece = piece_text
+                else:
+                    piece = f"{piece_text}（第{page_text}页）"
                 if piece not in pieces:
                     pieces.append(f"{len(pieces) + 1}) {piece}")
         summary = f"共 {len(details)} 处：" + "；".join(pieces)
