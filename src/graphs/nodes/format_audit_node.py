@@ -707,6 +707,23 @@ _SEQUENCE_GAP_KEYWORDS: Tuple[str, ...] = (
     "显示为",
 )
 _SEQUENCE_GAP_TARGETS: Tuple[str, ...] = ("序号", "编号", "条目号", "缺陷号")
+# 「编号写错/位数错误」类表述：模型靠相邻编号推断表格里的编号写了错位
+# （如「1199 写成 199」「200 前误加 1」），与跳号同源，都是把「文本相邻」当「序列相邻」
+_SEQUENCE_RECAST_KEYWORDS: Tuple[str, ...] = (
+    "写成",
+    "误加",
+    "误写",
+    "多写",
+    "少写",
+    "错写",
+    "应为",
+    "多一位",
+    "少一位",
+    "位数错误",
+    "多了一个",
+    "少了一个",
+    "前误加",
+)
 
 
 def _is_sequence_gap_item(item: Dict[str, Any]) -> bool:
@@ -786,6 +803,49 @@ def _number_coverage(scope_text: str, start: int, end: int) -> float:
     return hits / total
 
 
+def _is_sequence_recast_item(item: Dict[str, Any]) -> bool:
+    """是否为「编号写错位/位数错误」类结论（模型靠相邻编号推断，非跨来源比对）"""
+    summary = str(item.get("summary", "") or "")
+    field_text = f"{item.get('field', '')}{item.get('type', '')}"
+    if "章节" in field_text and not _SEQUENCE_TABLE_CONTEXT_RE.search(summary):
+        return False
+    if not any(target in field_text for target in _SEQUENCE_GAP_TARGETS):
+        return False
+    return any(keyword in summary for keyword in _SEQUENCE_RECAST_KEYWORDS)
+
+
+def _summary_sequence_numbers(summary: str) -> List[int]:
+    """从 summary 抽取编号数值，剔除「第210页」这类页码引用与个位数噪声"""
+    cleaned: str = re.sub(r"第\s*\d+\s*(?:[-~、,，]\s*\d+\s*)?页", " ", summary)
+    cleaned = re.sub(r"\d+\s*页", " ", cleaned)
+    numbers: List[int] = []
+    for token in re.findall(r"\d{2,6}", cleaned):
+        try:
+            numbers.append(int(token))
+        except (TypeError, ValueError):
+            continue
+    return numbers
+
+
+def _adjudicate_recast_item(numbers: List[int], scope: str) -> Optional[str]:
+    """裁决「编号写错」类结论，返回 "drop" 表示判为伪影，None 表示无法裁决
+
+    判据：被质疑的编号是否**嵌在真实连续序列**里。若 199 与 200 都作为表格单元格编号存在，
+    说明 199 是真实序列的一员，模型所谓「1199 写成 199」只是把相邻 token 当成了同一序列。
+    """
+    if not numbers:
+        return None
+    value: int = min(numbers)
+    if not _sequence_cell_number_present(scope, value):
+        return None
+    if _sequence_cell_number_present(scope, value + 1):
+        return "drop"
+    expected: List[int] = [number for number in numbers if number != value]
+    if expected and not any(_sequence_cell_number_present(scope, number) for number in expected):
+        return "drop"
+    return None
+
+
 def _adjudicate_sequence_gap_items(
     items: List[Dict[str, Any]], quality: Any, report_text: str = ""
 ) -> List[Dict[str, Any]]:
@@ -801,12 +861,27 @@ def _adjudicate_sequence_gap_items(
         return items
     kept: List[Dict[str, Any]] = []
     for item in items:
-        if not isinstance(item, dict) or not _is_sequence_gap_item(item):
+        if not isinstance(item, dict) or not (
+            _is_sequence_gap_item(item) or _is_sequence_recast_item(item)
+        ):
             kept.append(item)
             continue
         summary = str(item.get("summary", "") or "")
         refs = _item_page_refs(item)
         scope = _page_scope_text(report_text, refs) if refs else report_text
+
+        # 先处理「写错位/位数错误」类：靠连续序列自证，而不是靠相邻 token 推断
+        if _is_sequence_recast_item(item):
+            recast_numbers: List[int] = _summary_sequence_numbers(summary)
+            if _adjudicate_recast_item(recast_numbers, scope) == "drop":
+                logger.info(
+                    "格式审核：条目「%s」称编号写错（涉及 %s），但被质疑编号与其后继编号均作为表格编号存在，判为相邻 token 拼接伪影，已丢弃",
+                    str(item.get("field", "") or ""),
+                    recast_numbers[:4],
+                )
+                continue
+            kept.append(item)
+            continue
 
         pair = _SEQUENCE_GAP_PAIR_RE.search(summary)
         if pair:
