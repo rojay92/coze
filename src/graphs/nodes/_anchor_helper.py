@@ -29,22 +29,174 @@ _RULES_COMPILED: Tuple[Tuple[str, "re.Pattern[str]"], ...] = tuple(
     (name, re.compile(pattern)) for name, pattern in _ANCHOR_RULES
 )
 
+# 「标签 + 空白 + 值」与「a | b | c」这类表格行：表格里的字段行通常没有冒号，
+# 只有加这条规则才能在去重后仍把各页的字段行带进片段（否则表格字段整段丢失）
+_KV_LINE_RE = re.compile(
+    r"(?:^[ \t]*[\u4e00-\u9fa5]{2,12}[ \t]{2,}[^\s].{0,60}$)|(?:[^\s|]\s*\|\s*[^\s|])"
+)
+
+
+# 重复行（页眉/页脚/水印）判定：同一行内容出现 ≥ 该次数即视为版式噪声，只保留首次出现
+REPEAT_LINE_MIN = 3
+_MIN_REPEAT_LEN = 6
+# 页标记（PDF 按页抽取 / 扫描件逐页 OCR 写入）
+_PAGE_MARKER_RE = re.compile(r"【第(\d+)页】")
+# 头/尾截断向页边界对齐的容差：切点附近有页标记时，扩到页边界，避免把某一页的标签与值切开
+_PAGE_ALIGN_WINDOW = 600
+
+
+def _normalize_line_key(line: str) -> str:
+    """重复行判定用的归一键：去掉全部空白"""
+    return re.sub(r"\s+", "", line or "")
+
+
+def _demote_repeated_lines(lines: List[str]) -> Tuple[List[str], int]:
+    """重复出现的页眉/页脚/水印行只保留首次出现，返回 (处理后的行, 去掉的行数)
+
+    页眉里的「报告编号」在长报告里会重复上百次：既占满锚点预算把真正的字段行挤掉，
+    又给模型制造「同一字段多个值」的歧义。
+    """
+    counts: Dict[str, int] = {}
+    for line in lines:
+        key: str = _normalize_line_key(line)
+        if len(key) < _MIN_REPEAT_LEN or _PAGE_MARKER_RE.search(line or ""):
+            continue
+        counts[key] = counts.get(key, 0) + 1
+    repeated: set = {key for key, count in counts.items() if count >= REPEAT_LINE_MIN}
+    if not repeated:
+        return lines, 0
+    seen: set = set()
+    result: List[str] = []
+    dropped: int = 0
+    for line in lines:
+        key = _normalize_line_key(line)
+        if key in repeated:
+            if key in seen:
+                dropped += 1
+                continue
+            seen.add(key)
+        result.append(line)
+    return result, dropped
+
+
+def _line_page_numbers(lines: List[str]) -> List[int]:
+    """为每一行标注所属页码（无页标记文档记 0），用于锚点预算按页分配"""
+    pages: List[int] = []
+    current: int = 0
+    for line in lines:
+        matched = _PAGE_MARKER_RE.search(line or "")
+        if matched:
+            try:
+                current = int(matched.group(1))
+            except (TypeError, ValueError):
+                current = current
+        pages.append(current)
+    return pages
+
+
+def _align_head_to_page(text: str, position: int, window: int = _PAGE_ALIGN_WINDOW) -> int:
+    """把头部切点对齐到下一页起始：切点后不远处有页标记时，扩到该页标记处"""
+    next_marker: int = text.find("【第", position)
+    if 0 <= next_marker <= position + window:
+        return next_marker
+    return position
+
+
+def _safe_head(text: str, limit: int) -> str:
+    """按行/页边界安全截断头部，绝不把一行或一页的标签与值切开"""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    cut: int = text.rfind("\n", 0, limit)
+    if cut <= 0:
+        cut = limit
+    cut = _align_head_to_page(text, cut)
+    return text[:cut]
+
+
+def _safe_tail(text: str, limit: int) -> str:
+    """按行/页边界安全截断尾部，起始点尽量落在某页起始处"""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    start: int = text.find("\n", max(0, len(text) - limit))
+    start = max(0, len(text) - limit) if start < 0 else start + 1
+    prev_marker: int = text.rfind("【第", 0, start)
+    if 0 <= prev_marker and start - prev_marker <= _PAGE_ALIGN_WINDOW:
+        start = prev_marker
+    return text[start:]
+
+
+def _round_robin_by_page(
+    blocks: List[Tuple[int, int, str]], max_chars: int
+) -> List[Tuple[int, int, str]]:
+    """超预算时按页轮转取块：每页轮流取一块，保证后段页码也有代表，
+
+    而不是像原来那样遇到预算上限就 break（只有前几页被保留，后面的字段全部丢失）。
+    """
+    groups: Dict[int, List[Tuple[int, int, str]]] = {}
+    order: List[int] = []
+    for item in blocks:
+        page_no: int = item[1]
+        if page_no not in groups:
+            groups[page_no] = []
+            order.append(page_no)
+        groups[page_no].append(item)
+    chosen: List[Tuple[int, int, str]] = []
+    total: int = 0
+    round_index: int = 0
+    while True:
+        progressed: bool = False
+        for page_no in order:
+            bucket: List[Tuple[int, int, str]] = groups[page_no]
+            if round_index >= len(bucket):
+                continue
+            progressed = True
+            item: Tuple[int, int, str] = bucket[round_index]
+            cost: int = len(item[2]) + 1
+            if total + cost > max_chars:
+                continue
+            chosen.append(item)
+            total += cost
+        if not progressed:
+            break
+        round_index += 1
+    chosen.sort(key=lambda item: item[0])
+    return chosen
+
 
 def build_anchor_text(
     text: str,
     kinds: Optional[Iterable[str]] = None,
     max_chars: int = MAX_ANCHOR_CHARS,
+    dedupe: bool = True,
+    include_kv: bool = False,
 ) -> str:
-    """按锚点截取关键行窗口，返回带行号标记的片段文本；无命中返回空串"""
+    """按锚点截取关键行窗口，返回带行号标记的片段文本；无命中返回空串
+
+    - `dedupe=True` 先去掉重复出现的页眉/页脚/水印行（同一行出现 ≥ REPEAT_LINE_MIN 次只保留首次），
+      否则「报告编号」这类页眉会占满预算，把真正的字段行挤出片段；
+    - `include_kv=True` 额外把「标签 + 空白 + 值」/「a | b | c」这类表格字段行纳入锚点，
+      表格字段行通常不带冒号，只靠关键词锚点会整段漏掉；
+    - 超预算时按页轮转取块，保证后段页码也有代表，不再「遇到上限直接截断」。
+    """
     if not text:
         return ""
     kinds_set: Optional[set] = set(kinds) if kinds is not None else None
 
     lines: List[str] = text.splitlines()
+    if dedupe:
+        lines, _dropped = _demote_repeated_lines(lines)
+    line_pages: List[int] = _line_page_numbers(lines)
+
     hit_kinds: Dict[int, List[str]] = {}
     for index, line in enumerate(lines):
         if not line.strip():
             continue
+        if include_kv and kinds_set is None and _KV_LINE_RE.search(line):
+            hit_kinds.setdefault(index, []).append("kv")
         for name, pattern in _RULES_COMPILED:
             if kinds_set is not None and name not in kinds_set:
                 continue
@@ -62,21 +214,21 @@ def build_anchor_text(
             if 0 <= position < len(lines):
                 selected.add(position)
 
-    blocks: List[str] = []
-    total_chars: int = 0
+    blocks: List[Tuple[int, int, str]] = []
     for position in sorted(selected):
         line: str = lines[position].strip()
         if not line:
             continue
         tags: List[str] = sorted(set(hit_kinds.get(position, [])))
         tag_text: str = "/".join(tags) if tags else "上下文"
-        block: str = f"【{tag_text}】L{position + 1}: {line}"
-        if total_chars + len(block) > max_chars:
-            break
-        blocks.append(block)
-        total_chars += len(block) + 1
+        blocks.append((position, line_pages[position], f"【{tag_text}】L{position + 1}: {line}"))
 
-    return "\n".join(blocks)
+    if not blocks:
+        return ""
+    total_chars: int = sum(len(block) + 1 for _, _, block in blocks)
+    if total_chars > max_chars:
+        blocks = _round_robin_by_page(blocks, max_chars)
+    return "\n".join(block for _, _, block in blocks)
 
 
 def anchor_stats(text: str, anchor_text: str) -> Dict[str, Any]:
@@ -97,7 +249,7 @@ def cover_excerpt(text: str, head_chars: int = 2500, max_chars: int = 4500) -> s
     """封面片段：文档开头 + 编号/日期锚点窗口，供封面比对使用（不送整篇）"""
     if not text:
         return ""
-    head: str = text[:head_chars]
+    head: str = _safe_head(text, head_chars)
     anchor: str = build_anchor_text(text, kinds=("number", "date", "sample"), max_chars=max_chars - len(head))
     if not anchor:
         return head
@@ -113,11 +265,19 @@ def field_level_excerpt(
     """字段级抽取用片段：文档开头（封面/目录/依据）+ 锚点窗口 + 结尾（结论/签署）
 
     解决整篇截断「只留头尾、丢掉中间字段」的问题，同时把输入压到万字符级。
+    三处都按**行/页边界**截断，并先剔除重复页眉页脚，避免「标签在片段尾、值在片段外」
+    这种跨片段错配（字段坐标错乱的直接来源）。
     """
     if not text:
         return ""
-    head: str = text[:head_chars]
-    tail: str = text[-tail_chars:] if len(text) > tail_chars else ""
-    anchor: str = build_anchor_text(text, max_chars=anchor_chars)
-    parts: List[str] = [p for p in (head, anchor, tail) if p]
+    lines: List[str] = text.splitlines()
+    deduped_lines, _dropped = _demote_repeated_lines(lines)
+    deduped: str = "\n".join(deduped_lines)
+    head: str = _safe_head(deduped, head_chars)
+    tail: str = _safe_tail(deduped, tail_chars) if len(deduped) > tail_chars else ""
+    # 锚点只在中段检索：头/尾已包含的内容不再重复送，避免同一字段在一次输入里出现多次
+    middle_end: int = len(deduped) - len(tail) if tail else len(deduped)
+    middle: str = deduped[len(head):middle_end] if middle_end > len(head) else ""
+    anchor: str = build_anchor_text(middle, max_chars=anchor_chars, dedupe=False, include_kv=True)
+    parts: List[str] = [part for part in (head, anchor, tail) if part]
     return "\n\n===== 分段 =====\n".join(parts)

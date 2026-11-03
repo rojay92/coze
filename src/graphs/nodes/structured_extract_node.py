@@ -14,6 +14,7 @@ from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._verify_helper import verify_fields
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +267,26 @@ def structured_extract_node(
         logger.warning(f"报告入库失败（不阻断后续审核）: {e}")
         db_store_result = {"stored": False, "error": str(e)}
 
+    # 9) 字段级回验：每个抽取值回查原文，标注「是否逐字命中 + 所在页码」，
+    #    用于识别「值配错标签」与「幻觉补全」，审核侧据此把可疑值降级为待确认
+    report_data_meta: Dict[str, Any] = {}
+    try:
+        report_data_meta = verify_fields(structured_data, report_text)
+        meta_summary: Dict[str, Any] = report_data_meta.get("summary", {}) if isinstance(report_data_meta, dict) else {}
+        logger.info(
+            "结构化字段回验：检查 %s 个，命中 %s 个，未命中 %s 个（命中率 %s），未命中字段 %s",
+            meta_summary.get("checked", 0),
+            meta_summary.get("verified", 0),
+            meta_summary.get("unverified", 0),
+            meta_summary.get("pass_ratio", 0.0),
+            meta_summary.get("unverified_fields", []),
+        )
+    except Exception as e:  # noqa: BLE001 - 回验失败不应阻断抽取结果
+        logger.warning(f"结构化字段回验失败（不阻断抽取）：{e}")
+        report_data_meta = {}
+
     return StructuredExtractOutput(
         reportData=structured_data,
         dbStoreResult=db_store_result,
+        reportDataMeta=report_data_meta,
     )

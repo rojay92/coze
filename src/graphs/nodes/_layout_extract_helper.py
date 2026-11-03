@@ -11,12 +11,16 @@
 - 只做可验证的还原（结尾是冒号/等号才承接下一行），不做“猜测性重排”，避免污染正文；
 - 表格抽取失败一律返回空字典，不抛异常，调用方按“无结构化数据”降级处理。
 """
+import difflib
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from io import BytesIO
 
+import pymupdf
+
 from utils.file.file import File, FileOps
+from graphs.nodes._extract_quality_helper import is_lone_label_line
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +36,23 @@ _MAX_LABEL_LEN = 20
 _MAX_VALUE_LEN = 30
 # 页标记（扫描件 OCR 链路写入），跨页承接时保留标记
 _PAGE_MARKER_RE = re.compile(r"【\s*第\s*\d+\s*页\s*】")
+
+# ===== PDF 表格网格结构化（坐标确定，不依赖文本顺序） =====
+# 逐页表格检测代价较高（约 0.5s/页），只对「命中章节关键词」或「存在多个孤标签行（文本顺序被打乱的信号）」的页执行
+PDF_TABLE_KEYWORD_RE = re.compile(
+    r"工程概况|基本情况|概况|仪器|设备|使用情况|签\s*字|检测依据|样品|目\s*录|主要技术|人员|参数|结论"
+)
+# 单份 PDF 最多解析多少页表格（成本闸门）
+PDF_TABLE_MAX_PAGES = 30
+# 无页标记时默认解析前多少页
+PDF_TABLE_HEAD_PAGES = 12
+# 页标记（带捕获组，用于从分页文本里切出「页码 + 该页正文」）
+_PAGE_MARKER_CAPTURE_RE = re.compile(r"【\s*第\s*(\d+)\s*页\s*】")
+# 表格单元格值/记录条数上限，避免结构化字段表无限膨胀
+_GRID_MAX_VALUES = 40
+# 目录/统计文件里这些表头是「标签-值」两列语义，按行配对而不是按列聚合
+_GENERIC_KV_HEADERS = frozenset({"项目", "内容", "名称", "参数", "说明", "项目名称"})
+_CJK_CLASS = r"\u4e00-\u9fa5"
 
 
 def _split_keep_markers(text: str) -> List[str]:
@@ -196,33 +217,217 @@ def _fields_from_text(text: str) -> Dict[str, List[str]]:
     return fields
 
 
+def _clean_cell(cell: Any) -> str:
+    """单元格文本归一：去掉换行，并删掉中文字符之间的空格（水印/排版常把字拆开，如「唯 性编号」）"""
+    raw: str = str(cell or "").replace("\r", "").replace("\n", "")
+    raw = re.sub(rf"(?<=[{_CJK_CLASS}])\s+(?=[{_CJK_CLASS}])", "", raw)
+    return raw.strip()
+
+
+def _clean_header(cell: Any) -> str:
+    """表头归一：去掉全部空白/冒号/等号，便于「唯 性编号」还原成「唯一性编号」"""
+    return re.sub(r"[\s：:=/]+", "", _clean_cell(cell))
+
+
+def _looks_like_header(row: List[str]) -> bool:
+    """判断首行是否为表头：单元格都较短、不含冒号（冒号行是「标签：值」不是表头）"""
+    cells: List[str] = [cell for cell in row if cell]
+    if len(cells) < 2:
+        return False
+    if any(re.search(r"[:：]", cell) for cell in cells):
+        return False
+    return all(len(cell) <= 12 for cell in cells)
+
+
+def _merge_grid_rows(rows: List[List[Any]], fields: Dict[str, List[str]]) -> int:
+    """把一张表格的网格（行×列，坐标来自 find_tables）写入字段表，返回写入的条目数
+
+    两种表形分开处理：
+    1. 「表头 + 数据行」：按列聚合（仪器名称 / 仪器型号 / 唯一性编号 …），
+       由于值来自同一列，标签与值的配对由表头决定，不受文本行序影响；
+       同时额外产出一条「表格记录:…」的整行记录，便于还原「一台设备一行」的语义。
+    2. 「标签-值」两列表：按行配对（项目 → 内容）。
+    """
+    grid: List[List[str]] = [[_clean_cell(cell) for cell in row] for row in (rows or [])]
+    grid = [row for row in grid if any(cell for cell in row)]
+    if not grid:
+        return 0
+    header_mode: bool = len(grid) >= 2 and _looks_like_header(grid[0])
+    if not header_mode:
+        for row in grid:
+            _pair_cells(row, fields)
+        return len(grid)
+    body: List[List[str]] = grid[1:]
+    names: List[str] = [_clean_header(cell) for cell in grid[0]]
+    valid_names: List[str] = [name for name in names if name]
+    if len(valid_names) == 2 and names[0] in _GENERIC_KV_HEADERS:
+        for row in body:
+            _pair_cells(row, fields)
+        return len(body)
+    added: int = 0
+    for col, name in enumerate(names):
+        if not name:
+            continue
+        bucket: List[str] = fields.setdefault(name, [])
+        for row in body:
+            if col >= len(row):
+                continue
+            value: str = row[col]
+            if not value or value == name:
+                continue
+            if value not in bucket and len(bucket) < _GRID_MAX_VALUES:
+                bucket.append(value)
+                added += 1
+    records: List[str] = []
+    for row in body:
+        pairs: List[str] = [
+            f"{names[col]}={row[col]}"
+            for col in range(len(row))
+            if col < len(names) and names[col] and row[col]
+        ]
+        if pairs:
+            records.append("；".join(pairs))
+    if records:
+        record_key: str = "表格记录:" + "/".join(valid_names[:4])
+        record_bucket: List[str] = fields.setdefault(record_key, [])
+        for record in records[:_GRID_MAX_VALUES]:
+            if record not in record_bucket:
+                record_bucket.append(record)
+                added += 1
+    return added
+
+
+def _pdf_table_page_numbers(text: str, page_count: int) -> List[int]:
+    """从已抽取的分页文本中挑出「疑似表格页」页码（1-based），避免为检测表格重复解析 PDF
+
+    命中信号：章节关键词（工程概况/仪器设备/检测依据…）或该页存在 ≥2 个孤标签行
+    （孤标签 = 「标签：」后面没有值，说明该页文本被按行线性化、标签与值被拆散）。
+    整本报告都没有信号时，退回解析前 PDF_TABLE_HEAD_PAGES 页（封面/概况/仪器通常在最前面）。
+    """
+    candidates: List[int] = []
+    parts: List[str] = _PAGE_MARKER_CAPTURE_RE.split(text or "")
+    if len(parts) > 1:
+        for index in range(1, len(parts), 2):
+            try:
+                page_no: int = int(parts[index])
+            except (TypeError, ValueError):
+                continue
+            body: str = parts[index + 1] if index + 1 < len(parts) else ""
+            lone_labels: int = sum(1 for line in body.splitlines() if is_lone_label_line(line))
+            if lone_labels >= 2 or PDF_TABLE_KEYWORD_RE.search(body):
+                candidates.append(page_no)
+    if not candidates:
+        candidates = list(range(1, min(page_count, PDF_TABLE_HEAD_PAGES) + 1))
+    picked: List[int] = []
+    for page_no in candidates:
+        if 1 <= page_no <= page_count and page_no not in picked:
+            picked.append(page_no)
+    return picked[:PDF_TABLE_MAX_PAGES]
+
+
+def _fields_from_pdf_grid(file_obj: File, text: str) -> Dict[str, List[str]]:
+    """PDF 表格网格结构化：用 pymupdf 的表格识别拿「行列坐标」，再按表头/标签装配字段
+
+    这是修复「坐标错乱」的关键：文本层按基线排序会把多行单元格压平成独立行
+    （「钢卷尺」行的测试项目被排到上一行、签字表的「检测鉴定人」被排到数据行之后），
+    而表格网格本身就带行列坐标，标签与值天然同行同列。
+    """
+    fields: Dict[str, List[str]] = {}
+    content: bytes = FileOps.read_bytes(file_obj)
+    if not content:
+        return fields
+    document = pymupdf.open(stream=content, filetype="pdf")
+    try:
+        page_numbers: List[int] = _pdf_table_page_numbers(text, int(document.page_count))
+        for page_no in page_numbers:
+            try:
+                tables = document[page_no - 1].find_tables(strategy="lines").tables
+            except Exception as error:  # noqa: BLE001 - 单页表格识别失败不影响其它页
+                logger.debug("第%d页表格识别失败：%s", page_no, error)
+                continue
+            for table in tables or []:
+                try:
+                    rows: List[List[Any]] = table.extract()
+                except Exception as error:  # noqa: BLE001
+                    logger.debug("第%d页表格内容读取失败：%s", page_no, error)
+                    continue
+                _merge_grid_rows(rows, fields)
+    finally:
+        document.close()
+    return {label: values for label, values in fields.items() if values}
+
+
+def _merge_field_tables(
+    primary: Dict[str, List[str]], secondary: Dict[str, List[str]]
+) -> Dict[str, List[str]]:
+    """合并两份字段表：primary（表格网格，可靠性更高）在前，secondary（文本层）补缺与补充候选值"""
+    merged: Dict[str, List[str]] = {
+        label: [str(value).strip() for value in (values or []) if str(value).strip()]
+        for label, values in (primary or {}).items()
+    }
+    merged = {label: values for label, values in merged.items() if values}
+    for label, values in (secondary or {}).items():
+        clean: List[str] = [str(value).strip() for value in (values or []) if str(value).strip()]
+        if not clean:
+            continue
+        bucket: List[str] = merged.setdefault(label, [])
+        for value in clean:
+            if value not in bucket and len(bucket) < _GRID_MAX_VALUES:
+                bucket.append(value)
+    return merged
+
+
 def extract_table_fields(file_obj: Optional[File], text: str = "") -> Dict[str, List[str]]:
     """抽取「标签 → 值」结构化字段表，供真假缺失交叉校验使用
 
-    优先解析 docx 表格结构（列关联最可靠），其余格式回退文本层解析；
+    解析顺序：
+    1. docx：直接读文档表格（列关联最可靠）；
+    2. pdf：对疑似表格页做表格网格识别，按行列坐标装配（修复文本层线性化导致的标签/值错配）；
+    3. 文本层：`标签：值` 与 `a | b | c | d` 行兜底，并为网格结果补充候选值。
     任何异常都只记录日志并返回已解析到的部分，绝不抛出。
     """
-    fields: Dict[str, List[str]] = {}
+    grid_fields: Dict[str, List[str]] = {}
+    text_fields: Dict[str, List[str]] = {}
     if file_obj is not None:
         try:
             url: str = str(file_obj.url or "").strip().lower()
             if url.endswith(".docx") or url.endswith(".doc"):
-                fields = _fields_from_docx(file_obj)
+                grid_fields = _fields_from_docx(file_obj)
+            elif url.endswith(".pdf"):
+                grid_fields = _fields_from_pdf_grid(file_obj, text)
         except Exception as error:  # noqa: BLE001 - 结构化抽取失败不应中断审核
-            logger.warning("表格结构化抽取失败，回退文本层解析：%s", error)
-            fields = {}
-    if not fields:
-        try:
-            fields = _fields_from_text(text)
-        except Exception as error:  # noqa: BLE001
-            logger.warning("文本层字段解析失败：%s", error)
-            fields = {}
+            logger.warning("表格网格结构化失败，回退文本层解析：%s", error)
+            grid_fields = {}
+    try:
+        text_fields = _fields_from_text(text)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("文本层字段解析失败：%s", error)
+        text_fields = {}
+    fields: Dict[str, List[str]] = _merge_field_tables(grid_fields, text_fields)
+    logger.info(
+        "表格结构化：网格字段 %d 个（来源=%s），文本层字段 %d 个，合并后 %d 个",
+        len(grid_fields),
+        "pdf/docx-grid" if grid_fields else "none",
+        len(text_fields),
+        len(fields),
+    )
     return fields
 
 
 def _normalize_label(value: Any) -> str:
     """标签归一：去空白/标点/括号，便于「线路长约」与「线路长度」互相命中"""
     return re.sub(r"[\s：:=（）()【】\[\]]", "", str(value or ""))
+
+
+def _is_ordered_subsequence(short_text: str, long_text: str) -> bool:
+    """判断 short 是否为 long 的「按序子序列」（用于容忍水印/OCR 插入的杂字，如「唯性编号」↔「唯一性编号」）"""
+    if not short_text or not long_text or len(short_text) >= len(long_text):
+        return False
+    position: int = 0
+    for char in long_text:
+        if position < len(short_text) and char == short_text[position]:
+            position += 1
+    return position == len(short_text)
 
 
 def match_field(fields: Dict[str, List[str]], label: str) -> Tuple[str, str]:
@@ -240,8 +445,24 @@ def match_field(fields: Dict[str, List[str]], label: str) -> Tuple[str, str]:
         if not current:
             continue
         hit: bool = current == target or current in target or target in current
-        # 「线路长度」与「线路长约」这类措辞差异：首两字一致即视为同一字段
+        # 「线路长度」与「线路长约」这类措辞差异：首两字一致且只差 1 字才视为同一字段。
+        # 只比首两字会把「检测日期 / 检测类别 / 检测项目」混为一谈，从而取到别的字段的值（错配）。
         if not hit and len(current) >= 2 and len(target) >= 2 and current[:2] == target[:2]:
+            if abs(len(current) - len(target)) <= 1 and difflib.SequenceMatcher(None, current, target).ratio() >= 0.7:
+                hit = True
+        # 水印/OCR 会在表头里插入杂字（「唯 性编号」→「唯性编号」），
+        # 表头长度与目标接近且是目标的有序子序列时同样命中
+        if (
+            not hit
+            and len(target) >= 4
+            and len(current) >= 4
+            and abs(len(current) - len(target)) <= 3
+            and _is_ordered_subsequence(current, target)
+        ):
+            hit = True
+        # 水印会把杂字插到表头任意位置（「唯 性编号」+ 水印「一」→「唯性编号一」），
+        # 此时有序子序列也匹配不上，退化为相似度判定（阈值较高，避免「检测日期/检测类别」互撞）
+        if not hit and len(target) >= 4 and len(current) >= 4 and difflib.SequenceMatcher(None, current, target).ratio() >= 0.8:
             hit = True
         if hit:
             return str(field_label), clean_values[0]

@@ -638,6 +638,134 @@ def _paginate_by_footer(text: str) -> str:
     return "\n\n".join(parts)
 
 
+# 页级内容完整性：单页文字层去空白后字符数低于该值，视为「内容不足页」（只含页眉/页脚/水印）
+PAGE_TEXT_MIN_CHARS = 120
+# 内容不足页里，字符数低于该值的页无论是否有章节关键词都补 OCR（真正的扫描页通常只有页眉页脚甚至为 0）
+PAGE_OCR_FORCE_CHARS = 40
+# 字符数介于两者之间时，只有命中章节关键词才补 OCR，避免把「照片页图注」也送进 OCR 制造噪声与成本
+PAGE_OCR_KEYWORD_RE = re.compile(r"工程概况|基本情况|概况|仪器|设备|检测依据|结论|签\s*字|委托|样品|参数")
+# 内容不足页还需以图片为主（位图覆盖面积占比）才值得 OCR，避免纯空白页也发起识别
+PAGE_IMAGE_MIN_RATIO = 0.45
+# 单份报告最多补 OCR 多少页（成本闸门：只补真正以图片承载正文的页）
+PAGE_OCR_MAX_PAGES = 8
+# 补 OCR 的渲染分辨率：低于页图核对（220），仅用于取回正文文字
+PAGE_OCR_DPI = 150
+
+_PAGE_BLOCK_RE = re.compile(r"【第(\d+)页】")
+
+
+def _split_page_blocks(text: str) -> List[Tuple[int, str]]:
+    """把带【第N页】标记的文本拆成 (页码, 该页正文) 列表"""
+    if not isinstance(text, str) or not text:
+        return []
+    blocks: List[Tuple[int, str]] = []
+    matches: List[Any] = list(_PAGE_BLOCK_RE.finditer(text))
+    for index, match in enumerate(matches):
+        try:
+            page_no: int = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        start: int = match.end()
+        end: int = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        blocks.append((page_no, text[start:end]))
+    return blocks
+
+
+def _page_image_ratio(page: Any) -> float:
+    """页面被位图覆盖的面积占比（用于判断「正文以图片承载」的页）"""
+    try:
+        area: float = float(page.rect.width * page.rect.height)
+    except Exception:  # noqa: BLE001
+        return 0.0
+    if area <= 0:
+        return 0.0
+    covered: float = 0.0
+    try:
+        images: List[Any] = page.get_images(full=True) or []
+    except Exception:  # noqa: BLE001
+        return 0.0
+    for info in images:
+        try:
+            xref: int = int(info[0])
+            rects: List[Any] = page.get_image_rects(xref)
+        except Exception:  # noqa: BLE001
+            continue
+        for rect in rects or []:
+            covered += abs(float(rect.width) * float(rect.height))
+    return min(1.0, covered / area)
+
+
+def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str) -> str:
+    """对「文字层几乎为空 + 以图片承载正文」的页做定向 OCR 回填
+
+    只看总字符数会把「文字层只剩页眉页脚」的报告误判成「有文字层」（例如每页约 300 字的
+    水印扫描件）：正文静默丢失，下游只能把它当成「内容未填」而误判。这里按页判断，
+    只对内容不足且以图片为主的页补 OCR，页数受 PAGE_OCR_MAX_PAGES 限制，避免整本逐页 OCR。
+    """
+    if not paged_text or not paged_text.strip():
+        return paged_text
+    blocks: List[Tuple[int, str]] = _split_page_blocks(paged_text)
+    if not blocks:
+        return paged_text
+    try:
+        content: bytes = FileOps.read_bytes(file_obj)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("页级OCR补充：读取PDF失败：%s", error)
+        return paged_text
+    if not content:
+        return paged_text
+    try:
+        document = pymupdf.open(stream=content, filetype="pdf")
+    except Exception as error:  # noqa: BLE001
+        logger.warning("页级OCR补充：PDF解析失败：%s", error)
+        return paged_text
+    targets: List[int] = []
+    try:
+        page_count: int = int(document.page_count)
+        for page_no, body in blocks:
+            if page_no < 1 or page_no > page_count:
+                continue
+            visible: int = len(re.sub(r"\s+", "", body))
+            if visible >= PAGE_TEXT_MIN_CHARS:
+                continue
+            # 有图注的照片页（正文在文字层、图只是配图）不送 OCR：只有「几乎没字」或「命中章节关键词」才补
+            if visible >= PAGE_OCR_FORCE_CHARS and not PAGE_OCR_KEYWORD_RE.search(body):
+                continue
+            if _page_image_ratio(document[page_no - 1]) < PAGE_IMAGE_MIN_RATIO:
+                continue
+            targets.append(page_no)
+    finally:
+        document.close()
+    if not targets:
+        return paged_text
+    targets = sorted(set(targets))[:PAGE_OCR_MAX_PAGES]
+    replacements: Dict[int, str] = {}
+    for page_no in targets:
+        try:
+            png: bytes = render_pdf_page_png(file_obj, page_no, dpi=PAGE_OCR_DPI)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("页级OCR补充：第%d页渲染失败：%s", page_no, error)
+            continue
+        if not png:
+            continue
+        data_uri: str = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        try:
+            page_text: str = _ocr_image(ctx, data_uri)
+        except Exception as error:  # noqa: BLE001 - 单页 OCR 失败不影响其它页
+            logger.warning("页级OCR补充：第%d页OCR失败：%s", page_no, error)
+            continue
+        if page_text and len(re.sub(r"\s+", "", page_text)) > PAGE_TEXT_MIN_CHARS:
+            replacements[page_no] = page_text.strip()
+    if not replacements:
+        return paged_text
+    rebuilt: List[str] = []
+    for page_no, body in blocks:
+        piece: Optional[str] = replacements.get(page_no)
+        rebuilt.append(f"【第{page_no}页】\n{piece if piece else body.strip()}")
+    logger.info("页级OCR补充：共补充 %d 页（页码 %s）", len(replacements), sorted(replacements))
+    return "\n\n".join(rebuilt)
+
+
 def extract_file_text(ctx: Context, file_obj: File) -> str:
     """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别"""
     if file_obj is None:
@@ -646,6 +774,8 @@ def extract_file_text(ctx: Context, file_obj: File) -> str:
     is_pdf = ".pdf" in str(getattr(file_obj, "url", "") or "").lower()
     if is_pdf:
         paged_text = _extract_pdf_text_with_pages(file_obj)
+        # 页级完整性兜底：文字层只有页眉页脚的页（正文在图片里）定向补 OCR
+        paged_text = _supplement_low_content_pages(ctx, file_obj, paged_text)
         if len(paged_text.strip()) >= MIN_PAGED_TEXT_LEN:
             return paged_text
     text = _extract_text(file_obj)

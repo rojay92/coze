@@ -37,6 +37,7 @@ class GlobalState(BaseModel):
     sourceDataExtractDone: str = Field(default="", description="源数据提取完成标记（source_data_extract 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
+    reportDataMeta: dict = Field(default={}, description="结构化字段回验结果（字段路径 → 值是否能在原文逐字命中、所在页码），用于识别抽取错配/幻觉，供审核降级待确认")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库的结果")
     # ---- 报告专业抽取（编号抽取结果，标准/封面已合并入 reportData） ----
@@ -254,6 +255,7 @@ class StructuredExtractOutput(BaseModel):
     """报告基础数据抽取节点输出"""
     reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据（基础信息+检测依据标准，不含封面）")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
+    reportDataMeta: dict = Field(default={}, description="字段级回验结果：每个抽取值是否能在原文逐字命中、命中所在页码，用于识别错配/幻觉")
 
 
 class CoverExtractInput(BaseModel):
