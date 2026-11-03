@@ -192,9 +192,23 @@ _RECAST_KEYWORDS: Tuple[str, ...] = (
     "前误加",
 )
 _GAP_PAIR_RE = re.compile(r"(\d{1,5})\s*(?:号)?\s*(?:跳至|跳到|跳跃至|直接跳到|直接到|→|->|至)\s*(\d{1,5})")
+# 页码引用（含「第12、13页」「第 12~13 页」「12页」）：匹配断言前先剔除，
+# 否则「缺少封面（第3页）」会把页码 3 当成被点名缺失的编号
+_PAGE_REF_STRIP_RE = re.compile(r"第\s*\d+\s*(?:[-~、,，]\s*\d+\s*)?页|\d+\s*页")
+# 点名缺失：允许「缺」与编号之间夹字段名词（缺序号5、6 / 缺少编号 12、13），
+# 这类表述此前完全绕过守卫（既不裁决也不打日志）
 _MISSING_RE = re.compile(
-    r"(?:缺号|漏号|断号|缺少|缺失|缺)[:：]?\s*(?:第)?\s*([0-9]{1,5}(?:\s*[、,，和及与]\s*(?:第)?\s*[0-9]{1,5})*)"
+    r"(?:缺号|漏号|断号|缺少|缺失|缺)"
+    r"[^0-9，。；;：:\n]{0,6}?"
+    r"(?:第)?\s*([0-9]{1,5}(?:\s*[、,，和及与]\s*(?:第)?\s*[0-9]{1,5})*)"
 )
+
+
+def strip_page_refs(text: str) -> str:
+    """剔除文本中的页码引用，只留业务编号（供断言提取使用）"""
+    if not text:
+        return ""
+    return _PAGE_REF_STRIP_RE.sub(" ", text)
 
 
 def _detect_recast(item: Dict[str, Any]) -> Optional[NumberClaim]:
@@ -225,7 +239,8 @@ def _detect_gap(item: Dict[str, Any]) -> Optional[NumberClaim]:
         return None
     # 点名缺失优先：像「从 85 跳至 186 后又回到 87，缺 86 号」这类折返序列，
     # 真正要复核的只有 86 一个数，不能按 85→186 的大区间覆盖率裁决。
-    missing = _MISSING_RE.search(summary)
+    cleaned: str = strip_page_refs(summary)
+    missing = _MISSING_RE.search(cleaned)
     if missing:
         numbers: List[int] = []
         for token in re.findall(r"\d{1,5}", missing.group(1)):
@@ -235,7 +250,7 @@ def _detect_gap(item: Dict[str, Any]) -> Optional[NumberClaim]:
                 continue
         if numbers:
             return NumberClaim(kind="missing", numbers=numbers)
-    pair = _GAP_PAIR_RE.search(summary)
+    pair = _GAP_PAIR_RE.search(cleaned)
     if pair:
         try:
             start, end = int(pair.group(1)), int(pair.group(2))

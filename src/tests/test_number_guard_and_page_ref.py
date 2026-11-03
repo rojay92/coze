@@ -110,3 +110,44 @@ def test_non_sequence_field_keeps_untouched() -> None:
     out = guard_number_claims(items, None, _report_text())
     assert len(out) == 1
     assert out[0].get(SEQUENCE_VERIFIED_KEY) is None
+
+
+def _table_report_text() -> str:
+    return """【第12页】
+表5-3 病害情况调查表
+序号    病害部位        病害描述
+4       桥面            轻微网裂
+5       支座            轻微锈蚀
+【第13页】
+6       伸缩缝          杂物堵塞
+7       栏杆            局部变形
+"""
+
+
+def test_missing_with_field_noun_enters_guard() -> None:
+    """「缺序号5、6」此前不匹配缺失正则、整条绕过守卫；现在须进复核，5、6 存在 → 丢弃"""
+    items: List[Dict[str, Any]] = [
+        {
+            "field": "表5-3病害情况调查表序号",
+            "type": "编号不一致",
+            "match": "不通过",
+            "summary": "表5-3病害情况调查表缺序号5、6（第12、13页）",
+        }
+    ]
+    out = guard_number_claims(items, None, _table_report_text())
+    assert out == []
+
+
+def test_page_reference_not_treated_as_missing_number() -> None:
+    """「缺少封面（第3页）」里的页码不能被当成被点名缺失的编号 3"""
+    items: List[Dict[str, Any]] = [
+        {
+            "field": "封面签发序号",
+            "type": "编号不一致",
+            "match": "不通过",
+            "summary": "缺少封面签发的编号（第3页）",
+        }
+    ]
+    out = guard_number_claims(items, None, _table_report_text())
+    assert len(out) == 1
+    assert out[0].get(SEQUENCE_VERIFIED_KEY) is None

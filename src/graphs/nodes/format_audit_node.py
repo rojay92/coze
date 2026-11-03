@@ -702,8 +702,48 @@ def _adjudicate_sequence_gap_items(
     return guard_number_claims(items, quality, report_text)
 
 
+# 文本层兜底：列边界的坐标识别依赖「列间隙阈值」，无框线表格、合并单元格、大字号表格会被漏判
+# （实测表4-1 第7页未进 table_pages，导致「备注列与有效期拼接」类结论无法降级），
+# 这里按「一行被 2+ 空格/制表符切成 ≥3 段」的文本形态再兜一层
+_TABULAR_CELL_GAP_RE = re.compile(r"[ \t\u3000\xa0]{2,}")
+_PAGE_MARKER_SPLIT_RE = re.compile(r"【第\s*(\d+)\s*页】")
+
+
+def _page_only_text(report_text: str, page: int) -> str:
+    """取出指定页的正文（无页标记时返回空字符串）"""
+    if not report_text:
+        return ""
+    parts: List[str] = _PAGE_MARKER_SPLIT_RE.split(report_text)
+    for index in range(1, len(parts) - 1, 2):
+        try:
+            page_no: int = int(parts[index])
+        except (TypeError, ValueError):
+            continue
+        if page_no == page:
+            return parts[index + 1]
+    return ""
+
+
+def _page_text_looks_tabular(report_text: str, page: int) -> bool:
+    """该页文本层是否呈多列形态（多行被大间隙切出 ≥3 段）"""
+    text: str = _page_only_text(report_text, page)
+    if not text:
+        return False
+    lines: List[str] = [line for line in text.splitlines() if line.strip()]
+    if len(lines) < 5:
+        return False
+    tabular: int = 0
+    for line in lines:
+        segments: List[str] = [
+            segment for segment in _TABULAR_CELL_GAP_RE.split(line.strip()) if segment.strip()
+        ]
+        if len(segments) >= 3:
+            tabular += 1
+    return tabular >= 3 and tabular / len(lines) >= 0.2
+
+
 def _downgrade_table_layout_items(
-    items: List[Dict[str, Any]], quality: Any
+    items: List[Dict[str, Any]], quality: Any, report_text: str = ""
 ) -> List[Dict[str, Any]]:
     """多列表格页上的「错位类」结论降级为待确认
 
@@ -711,10 +751,9 @@ def _downgrade_table_layout_items(
     （例：检查位置列的「层」与缺陷描述列的「=0.12mm)」被压到同一行、"典型照片"与"（d指…）"
     被拼成"典型照片度"），模型据此判「排版错位」实为抽取伪影。这里统一降级为待确认并说明依据，
     保留原描述供人工复核；引用页不全为表格页时保持原判定（宁可人工看，不放过真实排版问题）。
+    坐标识别漏判的页（无框线/合并单元格表格）再用文本层多列形态兜底，避免整类结论无法降级。
     """
     table_pages = _table_layout_pages(quality)
-    if not table_pages:
-        return items
     resolved: List[Dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
@@ -731,15 +770,25 @@ def _downgrade_table_layout_items(
         if not refs:
             resolved.append(item)
             continue
-        hits = [page for page in refs if page in table_pages]
+        hits: List[int] = [page for page in refs if page in table_pages]
+        source: str = "坐标识别"
         if len(hits) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
-            resolved.append(item)
-            continue
+            fallback: List[int] = [
+                page
+                for page in refs
+                if page not in table_pages and _page_text_looks_tabular(report_text, page)
+            ]
+            if not fallback or len(fallback) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
+                resolved.append(item)
+                continue
+            hits = fallback
+            source = "文本层多列形态兜底"
         summary = str(item.get("summary", "") or "").strip()
         logger.info(
-            "格式审核：条目「%s」涉及页 %s 为多列表格页，错位类结论降级待确认",
+            "格式审核：条目「%s」涉及页 %s 为多列表格页（%s），错位类结论降级待确认",
             str(item.get("field", "") or ""),
             f"{hits[:5]}{'...' if len(hits) > 5 else ''}",
+            source,
         )
         resolved.append(
             {
@@ -1890,7 +1939,7 @@ def _to_contex_payload(
     )
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
     unique_items = _adjudicate_sequence_gap_items(unique_items, extraction_quality, report_text)
-    unique_items = _downgrade_table_layout_items(unique_items, extraction_quality)
+    unique_items = _downgrade_table_layout_items(unique_items, extraction_quality, report_text)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     unique_items = _drop_self_dismissed_items(unique_items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
@@ -2000,7 +2049,7 @@ def _build_chunked_payload(
     # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
     items = _adjudicate_sequence_gap_items(items, extraction_quality, report_text)
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
-    items = _downgrade_table_layout_items(items, extraction_quality)
+    items = _downgrade_table_layout_items(items, extraction_quality, report_text)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     items = _drop_self_dismissed_items(items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
