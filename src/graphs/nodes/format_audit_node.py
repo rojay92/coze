@@ -715,37 +715,122 @@ def _is_sequence_gap_item(item: Dict[str, Any]) -> bool:
     return any(target in field_text for target in _SEQUENCE_GAP_TARGETS)
 
 
-def _drop_table_sequence_items(items: List[Dict[str, Any]], quality: Any) -> List[Dict[str, Any]]:
-    """丢弃多列表格页上「编号/序号跳号」类条目
+# 「跳号」结论必须给出缺失区间/缺失编号；这里用「区间内编号在原文的实际覆盖率」做二次裁决：
+# 覆盖率高的说明编号都在、只是被视觉行拼接打乱了顺序（假跳号）；覆盖率近乎为零才是真缺失。
+_SEQUENCE_EVIDENCE_RATIO = 0.3
+_SEQUENCE_GAP_PAIR_RE = re.compile(
+    r"(\d{1,5})\s*(?:号)?\s*(?:跳至|跳到|跳跃至|直接跳到|直接到|→|->|至)\s*(\d{1,5})"
+)
+_SEQUENCE_MISSING_RE = re.compile(
+    r"(?:缺号|漏号|断号|缺少|缺失|缺)[:：]?\s*([0-9]{1,5}(?:\s*[、,，和及]\s*[0-9]{1,5})*)"
+)
+_SEQUENCE_VERIFIED_KEY = "_sequenceVerified"
 
-    表格内编号连续性依赖单元格行列还原，文本层还原不可靠（并排两列会被压成「85 跳至 186」）。
-    这类结论既不能判「不通过」，降级成「待确认」也无实际信息量——只会污染汇总结论、增加人工复核成本，
-    因此引用页以多列表格页为主时直接剔除；普通正文页上的同类条目保留原判定，避免放过真实缺号。
+
+def _page_scope_text(text: str, refs: List[int]) -> str:
+    """按「【第N页】」标记取出引用页及其相邻页正文（无页标记时返回全文）"""
+    if not text:
+        return ""
+    parts = _PAGE_MARKER_RE.split(text)
+    if len(parts) < 3:
+        return text
+    wanted: set = set()
+    for ref in refs:
+        wanted.update((ref - 1, ref, ref + 1))
+    collected: List[str] = []
+    for idx in range(1, len(parts) - 1, 2):
+        try:
+            page = int(parts[idx])
+        except (TypeError, ValueError):
+            continue
+        if page in wanted:
+            collected.append(parts[idx + 1])
+    return "\n".join(collected) if collected else text
+
+
+def _number_coverage(scope_text: str, start: int, end: int) -> float:
+    """区间 (start, end) 内编号在文本中的出现比例（用于区分「顺序错乱」与「真实缺号」）"""
+    total = end - start - 1
+    if total <= 0:
+        return 0.0
+    hits = 0
+    for value in range(start + 1, end):
+        if re.search(rf"(?<!\d){value}(?!\d)", scope_text):
+            hits += 1
+    return hits / total
+
+
+def _adjudicate_sequence_gap_items(
+    items: List[Dict[str, Any]], quality: Any, report_text: str = ""
+) -> List[Dict[str, Any]]:
+    """对「编号/序号跳号」类结论做证据化裁决（真判，不一刀切）
+
+    模型报跳号的依据是「两个编号在文本里相邻出现」，而多列/多段表格页的文本层按视觉行拼接，
+    并排两列的编号会被压成「85 跳至 186」，相邻关系本身不可信。因此改判据为「区间覆盖率」：
+    - 区间内编号在原文大量存在 → 只是顺序被打乱，丢弃该条（打日志留痕）
+    - 区间内编号几乎不存在 → 真实缺号，保留并标记已核实，避免再被错位类逻辑降级成待确认
+    - 模型未给出可比对的编号 → 保留，交由后续降级逻辑处理
     """
-    table_pages = _table_layout_pages(quality)
-    if not table_pages:
+    if not items or not report_text:
         return items
     kept: List[Dict[str, Any]] = []
     for item in items:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not _is_sequence_gap_item(item):
             kept.append(item)
             continue
-        if not _is_sequence_gap_item(item):
-            kept.append(item)
-            continue
+        summary = str(item.get("summary", "") or "")
         refs = _item_page_refs(item)
-        if not refs:
-            kept.append(item)
+        scope = _page_scope_text(report_text, refs) if refs else report_text
+
+        pair = _SEQUENCE_GAP_PAIR_RE.search(summary)
+        if pair:
+            try:
+                start, end = int(pair.group(1)), int(pair.group(2))
+            except (TypeError, ValueError):
+                start, end = 0, 0
+            if end < start:
+                start, end = end, start
+            if end - start > 1 and end - start <= 20000:
+                ratio = _number_coverage(scope, start, end)
+                if ratio >= _SEQUENCE_EVIDENCE_RATIO:
+                    logger.info(
+                        "格式审核：条目「%s」称 %d→%d 跳号，但区间内编号在原文覆盖 %.0f%%，判为视觉行拼接导致的顺序伪影，已丢弃",
+                        str(item.get("field", "") or ""),
+                        start,
+                        end,
+                        ratio * 100,
+                    )
+                    continue
+                logger.info(
+                    "格式审核：条目「%s」称 %d→%d 跳号，区间内编号原文覆盖仅 %.0f%%，判为真实缺号，保留",
+                    str(item.get("field", "") or ""),
+                    start,
+                    end,
+                    ratio * 100,
+                )
+                kept.append({**item, _SEQUENCE_VERIFIED_KEY: True})
+                continue
+
+        missing_match = _SEQUENCE_MISSING_RE.search(summary)
+        if missing_match:
+            numbers: List[int] = []
+            for token in re.findall(r"\d{1,5}", missing_match.group(1)):
+                try:
+                    numbers.append(int(token))
+                except (TypeError, ValueError):
+                    continue
+            present = [value for value in numbers if re.search(rf"(?<!\d){value}(?!\d)", scope)]
+            if numbers and len(present) == len(numbers):
+                logger.info(
+                    "格式审核：条目「%s」点名的缺失编号 %s 在原文均已出现，判为抽取伪影，已丢弃",
+                    str(item.get("field", "") or ""),
+                    numbers[:5],
+                )
+                continue
+            kept.append({**item, _SEQUENCE_VERIFIED_KEY: True})
             continue
-        hits = [page for page in refs if page in table_pages]
-        if len(hits) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
-            kept.append(item)
-            continue
-        logger.info(
-            "格式审核：条目「%s」属表格页编号跳号类结论（涉及页 %s），文本层编号序列不可信，已丢弃",
-            str(item.get("field", "") or ""),
-            f"{hits[:5]}{'...' if len(hits) > 5 else ''}",
-        )
+
+        kept.append(item)
     return kept
 
 
@@ -765,6 +850,10 @@ def _downgrade_table_layout_items(
     resolved: List[Dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
+            resolved.append(item)
+            continue
+        # 经文本覆盖率核实为「真实缺号」的条目，不再降级为待确认
+        if item.get(_SEQUENCE_VERIFIED_KEY):
             resolved.append(item)
             continue
         if _normalize_match(item.get("match")) != "不通过" or not _is_layout_offset_item(item):
@@ -1863,7 +1952,7 @@ def _to_contex_payload(
         unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
-    unique_items = _drop_table_sequence_items(unique_items, extraction_quality)
+    unique_items = _adjudicate_sequence_gap_items(unique_items, extraction_quality, report_text)
     unique_items = _downgrade_table_layout_items(unique_items, extraction_quality)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     unique_items = _drop_self_dismissed_items(unique_items)
@@ -1970,7 +2059,7 @@ def _build_chunked_payload(
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
     items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
     # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
-    items = _drop_table_sequence_items(items, extraction_quality)
+    items = _adjudicate_sequence_gap_items(items, extraction_quality, report_text)
     # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
     items = _downgrade_table_layout_items(items, extraction_quality)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃

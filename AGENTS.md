@@ -370,27 +370,32 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 ### 四、调用通道收敛
 全部 LLM 调用统一走 `call_review_llm()`（含 `loop_graph` 子图）；`_input_extract_helper` 的 OCR 与页图核对两处直连 `LLMClient` 的调用也已接入 `resolve_model_id()`，避免绕过档位配置。每次调用输出 `大模型调用：档位=X，模型=Y` 日志，便于核对账单。
 
-## 表格页编号跳号误报治理（本轮变更）
+## 表格页编号连续性：证据化二次裁决（本轮变更）
 
 ### 现象
-审核结果出现 `{"field":"序号","type":"编号不一致","match":"待确认","summary":"第91页缺陷编号从85跳至186…疑为抽取伪影，需人工复核"}`。
+审核结果出现 `{"field":"序号","type":"编号不一致","match":"待确认","summary":"第91页缺陷编号从85跳至186…疑为抽取伪影"}`，实际表格编号并未跳号。
 
-### 根因（两处口径打架，不是模型算错）
-1. `format_audit_llm_cfg.json` 的 S5 要求模型审「章节、**表格**、图片、附件编号连续」→ 模型见到 85 后接 186 即判跳号；
-2. 该页为多列/多段表格页，PDF 文本层按视觉行拼接，并排两列（左列 1-85、右列 86-186）会被压成 `85 → 186`，跳号纯属抽取伪影；
-3. 代码侧 `_is_layout_offset_item()` 把 `编号不一致` 计入 `_TABLE_LAYOUT_EXTRA_TYPES`，经 `_downgrade_table_layout_items()` 降级为「待确认」+ 追加伪影说明。
-   → 降级只换了标签，条目仍留在结果里污染汇总结论、白占人工复核。
+### 根因（不是模型算错，是判据错误 + 兜底无效）
+1. `format_audit` S5 要求模型审「章节、表格、图片、附件编号连续」→ 模型见到 85 后接 186 即判跳号；
+2. 该页为多列/多段表格页，PDF 文本层按视觉行拼接，并排两列（左列 1-85、右列 86-186）被压成 `85 → 186`，**相邻关系本身不可信**；
+3. 代码侧只做 `_downgrade_table_layout_items()` 降级「待确认」——既没证实也没否定，条目仍在结果里污染汇总、白占人工复核。
 
-### 修复（提示词 + 代码双管）
+### 设计原则：编号连续性必须真判，不能一刀切丢弃
+判据从「两个编号是否相邻出现」改为「**编号集合是否覆盖完整**」——文本层打乱的是顺序，不会丢编号。
+
+### 修复
 | 位置 | 改动 |
 |------|------|
-| `config/chunk_scan_llm_cfg.json` sp | 约束区新增：表格内序号/缺陷编号/条目编号的数值连续性（跳号/重号/缺号/不连续）一律不判定、不得报告；章节序号连续性仍可报（仅限标题层级） |
-| `config/format_audit_llm_cfg.json` sp S5 | 「表格编号连续」从模型职责移除，改为只审章节序号连续 + 内容衔接；表格内编号跳号明确禁止输出 |
-| `format_audit_node._drop_table_sequence_items()`（新增） | 引用页以多列表格页为主（占比 ≥ `_TABLE_LAYOUT_DOWNGRADE_RATIO`）时，**直接丢弃**「序号/编号/条目号/缺陷号 + 跳号类关键词」条目，不再降级待确认 |
-| `format_audit_node._is_sequence_gap_item()`（新增） | 判定序列连续性类条目；`章节` 相关条目排除在外（标题层级文本层稳定，保留模型判定） |
-| 调用点 | `_to_contex_payload`、`_build_chunked_payload`、`context_audit_node` 三处，均在 `_downgrade_table_layout_items` **之前**执行 `_drop_table_sequence_items` |
+| `config/chunk_scan_llm_cfg.json` sp | 表格内编号连续性**可以报**，但必须写明缺失的具体编号（如「缺 87、88」）；不得以相邻出现顺序为据；已连续覆盖仅顺序错乱则不得输出 |
+| `config/format_audit_llm_cfg.json` sp S5 | 同上口径；「表格/附件编号覆盖完整性」保留为审核项 |
+| `format_audit_node._adjudicate_sequence_gap_items()`（新增，替换原 `_drop_table_sequence_items`） | 按原文区间覆盖率二次裁决：覆盖率 ≥ `_SEQUENCE_EVIDENCE_RATIO`(0.3) → 顺序伪影，丢弃并打日志；覆盖率≈0 → 真实缺号，保留并标记 `_sequenceVerified`；模型点名缺失编号且原文均存在 → 伪影丢弃 |
+| `format_audit_node._page_scope_text()` / `_number_coverage()`（新增） | 按「【第N页】」取引用页 ±1 页正文；统计区间内编号出现比例 |
+| `format_audit_node._downgrade_table_layout_items()` | 跳过 `_sequenceVerified` 条目——已核实为真实缺号的，不再降级待确认 |
+| 调用点 | `_to_contex_payload`、`_build_chunked_payload`、`context_audit_node` 三处，均传入全文并在 `_downgrade_table_layout_items` **之前**执行 |
 
-### 判定口径
-- 表格页 + 编号跳号 → **丢弃**（文本层不可还原，判不了就不判，避免噪音）
-- 普通正文页 + 编号跳号 → **保留原判定**（真实缺号仍会报出，不放过）
-- 章节序号跳号 → **保留**（标题层级可靠）
+### 判定口径（三分法）
+| 证据 | 结论 |
+|------|------|
+| 区间内编号在原文覆盖 ≥ 30% | 顺序被行拼接打乱 → **判伪影丢弃**（你的实际案例属此类，覆盖率 100%） |
+| 区间内编号在原文几乎不出现 | **真实缺号 → 保留且不被降级** |
+| 模型未给出可比对的编号信息 | 保留，交由错位类降级逻辑处理 |
