@@ -4,8 +4,11 @@ import sys
 sys.path.insert(0, "src")
 
 from graphs.nodes._layout_extract_helper import (
+    _clean_cell,
+    _join_open_brackets,
     _merge_grid_rows,
     _pdf_table_page_numbers,
+    normalize_layout_text,
 )
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._verify_helper import verify_fields
@@ -124,3 +127,20 @@ def test_match_field_rejects_shared_prefix_but_keeps_watermark_noise():
     assert match_field(fields, "检测类别")[1] == "委托检测"
     assert match_field(fields, "检测项目")[1] == ""
     assert match_field(fields, "线路长约")[1] == "5.2km"
+
+
+def test_numeric_cells_are_never_glued_by_bracket_repair():
+    """回归：未闭合括号续行拼接时，纯数字单元格行不得被粘连（1 + 199 → 1199）"""
+    lines = ["序号", "（详见附图", "1", "199"]
+    joined = _join_open_brackets(list(lines))
+    assert "1199" not in "\n".join(joined)
+    assert "1" in joined and "199" in joined
+
+    normalized = normalize_layout_text("序号\n（详见附图\n1\n199")
+    assert "1199" not in normalized
+
+
+def test_multi_line_cell_keeps_token_separator():
+    """回归：单元格内换行不得把两个数字粘成一个数（1\\n199 → 1199）"""
+    assert _clean_cell("1\n199") == "1 199"
+    assert "1199" not in _clean_cell("1\n199")

@@ -30,6 +30,8 @@ _LABEL_TAIL_RE = re.compile(r"(?:[:：=]|约为?|为|是|含|不包括|包括|�
 _NEXT_BLOCK_RE = re.compile(r"^(?:第[一二三四五六七八九十百零\d]+[章节篇条]|[（(]?[一二三四五六七八九十]+[）)、]|\d{1,2}\s*[.、)）](?!\d)|[-—•·])")
 # 表格行分隔符（docx 解析结果用 " | " 连接同一行的多个单元格）
 _ROW_SEP_RE = re.compile(r"\s*\|\s*")
+# 纯数字短行（序号/页码单元格）：禁止与相邻行无分隔粘连，否则 1 + 199 会变成 1199
+_NUMERIC_CELL_RE = re.compile(r"^\d{1,4}$")
 # 可作为标签的最大长度（超过视为正文而非字段名）
 _MAX_LABEL_LEN = 20
 # 承接下一行作为值的最大长度（超过视为正文段落）
@@ -91,11 +93,22 @@ def _open_bracket_count(text: str) -> int:
 
 
 def _join_open_brackets(lines: List[str]) -> List[str]:
-    """括号内容被换行拆开时逐行拼回（如「（含\\n桥梁12座）」）"""
+    """括号内容被换行拆开时逐行拼回（如「（含\\n桥梁12座）」）
+
+    安全约束：遇到「纯数字短行」直接另起一行，不参与括号拼回。
+    表格里序号/页码常被拆成单独一行的数字（如「1」「199」），一旦前面有未闭合括号，
+    无分隔符拼接会把两行粘成「1199」，下游审核就会误报「序号 1199 异常」。
+    """
     joined: List[str] = []
     buffer: str = ""
     for line in lines:
-        buffer = f"{buffer}{line.strip()}" if buffer else line
+        stripped: str = line.strip()
+        if buffer and _NUMERIC_CELL_RE.match(stripped):
+            joined.append(buffer)
+            buffer = ""
+            joined.append(line)
+            continue
+        buffer = f"{buffer}{stripped}" if buffer else line
         if _open_bracket_count(buffer) > 0:
             continue
         joined.append(buffer)
@@ -228,8 +241,12 @@ def _fields_from_text(text: str) -> Dict[str, List[str]]:
 
 
 def _clean_cell(cell: Any) -> str:
-    """单元格文本归一：去掉换行，并删掉中文字符之间的空格（水印/排版常把字拆开，如「唯 性编号」）"""
-    raw: str = str(cell or "").replace("\r", "").replace("\n", "")
+    """单元格文本归一：换行改为空格，并删掉中文字符之间的空格（水印/排版常把字拆开，如「唯 性编号」）
+
+    注意：换行必须换成空格而不是直接删除——删掉会把两行的内容粘成一个数（如「1」+「199」→「1199」），
+    下游审核会把拼接串当成报告里的真实编号，从而误报「编号异常」。
+    """
+    raw: str = str(cell or "").replace("\r", "").replace("\n", " ")
     raw = re.sub(rf"(?<=[{_CJK_CLASS}])\s+(?=[{_CJK_CLASS}])", "", raw)
     return raw.strip()
 
