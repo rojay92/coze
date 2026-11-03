@@ -699,6 +699,12 @@ _SEQUENCE_GAP_KEYWORDS: Tuple[str, ...] = (
     "断号",
     "不连续",
     "未连续",
+    "缺失",
+    "缺少",
+    "缺第",
+    "顺序错乱",
+    "抽取错位",
+    "显示为",
 )
 _SEQUENCE_GAP_TARGETS: Tuple[str, ...] = ("序号", "编号", "条目号", "缺陷号")
 
@@ -709,8 +715,10 @@ def _is_sequence_gap_item(item: Dict[str, Any]) -> bool:
     if not any(keyword in summary for keyword in _SEQUENCE_GAP_KEYWORDS):
         return False
     field_text = f"{item.get('field', '')}{item.get('type', '')}"
-    # 章节序号属标题层级，文本层稳定可见，保留模型判定能力（表格内编号跳号才剔除）
-    if "章节" in field_text:
+    # 章节序号属标题层级，文本层稳定可见，保留模型判定能力；
+    # 但模型常把「表内缺陷记录/序号」误归成「章节序号异常」，此时以 summary 的实际对象为准：
+    # 只要 summary 指的是表格/调查表/记录表内的编号，仍按「表格编号」走证据化裁决。
+    if "章节" in field_text and not _SEQUENCE_TABLE_CONTEXT_RE.search(summary):
         return False
     return any(target in field_text for target in _SEQUENCE_GAP_TARGETS)
 
@@ -722,9 +730,27 @@ _SEQUENCE_GAP_PAIR_RE = re.compile(
     r"(\d{1,5})\s*(?:号)?\s*(?:跳至|跳到|跳跃至|直接跳到|直接到|→|->|至)\s*(\d{1,5})"
 )
 _SEQUENCE_MISSING_RE = re.compile(
-    r"(?:缺号|漏号|断号|缺少|缺失|缺)[:：]?\s*([0-9]{1,5}(?:\s*[、,，和及]\s*[0-9]{1,5})*)"
+    r"(?:缺号|漏号|断号|缺少|缺失|缺)[:：]?\s*(?:第)?\s*([0-9]{1,5}(?:\s*[、,，和及与]\s*(?:第)?\s*[0-9]{1,5})*)"
 )
+
+
+def _sequence_cell_number_present(scope_text: str, value: int) -> bool:
+    """编号是否作为「表格行首/单元格编号」出现（而非仅作为正文里的某个数值）
+
+    单/两位数在正文里到处都是，若用「全文是否出现」判定会把真实缺号误判成伪影；
+    这里要求它出现在行首或单元格分隔符之后，才认作该编号确实存在。
+    """
+    if not scope_text:
+        return False
+    pattern = re.compile(
+        rf"(?:^|[\n|｜\t、])\s*{value}\s*(?=[\s、.．，,)）\]】|｜\t]|$)", re.MULTILINE
+    )
+    return bool(pattern.search(scope_text))
 _SEQUENCE_VERIFIED_KEY = "_sequenceVerified"
+# summary 指向「表格/调查表/记录表内的编号」时，即使被误标成章节序号，也要按表格编号裁决
+_SEQUENCE_TABLE_CONTEXT_RE = re.compile(
+    r"(?:表|清单|记录)(?:中|内|里)?的?(?:序号|编号)|表内|表中|调查表|记录表|缺陷编号|缺陷记录"
+)
 
 
 def _page_scope_text(text: str, refs: List[int]) -> str:
@@ -819,7 +845,7 @@ def _adjudicate_sequence_gap_items(
                     numbers.append(int(token))
                 except (TypeError, ValueError):
                     continue
-            present = [value for value in numbers if re.search(rf"(?<!\d){value}(?!\d)", scope)]
+            present = [value for value in numbers if _sequence_cell_number_present(scope, value)]
             if numbers and len(present) == len(numbers):
                 logger.info(
                     "格式审核：条目「%s」点名的缺失编号 %s 在原文均已出现，判为抽取伪影，已丢弃",
@@ -897,6 +923,15 @@ _SELF_DISMISSED_KEYWORDS: Tuple[str, ...] = (
     "非内容异常",
     "非内容问题",
     "无异常",
+    # 模型自述「不该判定」的各种说法：既已自我否定，就不该以任何结论形式占位
+    "不判定",
+    "不予判定",
+    "不做判定",
+    "不属于异常",
+    "不构成异常",
+    "属抽取错位",
+    "抽取残缺而非内容漏填",
+    "疑为抽取残缺",
 )
 
 
@@ -913,7 +948,7 @@ def _drop_self_dismissed_items(items: List[Dict[str, Any]]) -> List[Dict[str, An
             kept.append(item)
             continue
         summary = str(item.get("summary", "") or "")
-        if _normalize_match(item.get("match")) != "不通过":
+        if _normalize_match(item.get("match")) not in ("不通过", "待确认"):
             kept.append(item)
             continue
         if not any(keyword in summary for keyword in _SELF_DISMISSED_KEYWORDS):
@@ -1065,6 +1100,70 @@ def _candidate_field_state(labels: List[str], candidates: Any, report_text: str)
     return ""
 
 
+# 同页字段缺失条目达到该数量，且该页被标记「文本顺序错乱」→ 判定整页抽取不可靠
+_PAGE_WIDE_MISSING_MIN_ITEMS = 3
+
+
+def _suppress_page_wide_extraction_missing(
+    items: List[Dict[str, Any]], quality: Any
+) -> List[Dict[str, Any]]:
+    """整页抽取不可靠时，抑制该页全部「字段缺失」类条目
+
+    委托书/记录表这类页面一旦「标签与取值在文本层被拆开」，该页所有栏位都会被抽成空值，
+    于是逐字段产出 N 条「字段缺失」。这类条目同源同因、且都属于「抽取残缺而非内容漏填」，
+    逐条降级成待确认只会淹没真实问题，因此整页抑制并汇总记一条日志。
+
+    仅当该页被标记「文本顺序错乱」且字段缺失条目数 ≥ `_PAGE_WIDE_MISSING_MIN_ITEMS` 时才抑制，
+    避免把个别真实漏填一并抹掉。
+    """
+    if not items or not isinstance(quality, dict):
+        return items
+    order_pages = _order_suspect_pages(quality)
+    if not order_pages:
+        return items
+
+    counts: Dict[int, int] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        field_name = str(item.get("field", "") or "").strip()
+        if type_name not in _LAYOUT_CHECK_TYPES and field_name != _EMPTY_SLOT_FIELD:
+            continue
+        for page in _collect_page_refs([item]):
+            if page in order_pages:
+                counts[page] = counts.get(page, 0) + 1
+
+    blocked = {page for page, count in counts.items() if count >= _PAGE_WIDE_MISSING_MIN_ITEMS}
+    if not blocked:
+        return items
+
+    kept: List[Dict[str, Any]] = []
+    suppressed: Dict[int, int] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        type_name = str(item.get("type", "") or "").strip()
+        field_name = str(item.get("field", "") or "").strip()
+        if type_name not in _LAYOUT_CHECK_TYPES and field_name != _EMPTY_SLOT_FIELD:
+            kept.append(item)
+            continue
+        hit_pages = [page for page in _collect_page_refs([item]) if page in blocked]
+        if not hit_pages:
+            kept.append(item)
+            continue
+        suppressed[hit_pages[0]] = suppressed.get(hit_pages[0], 0) + 1
+
+    for page, count in sorted(suppressed.items()):
+        logger.info(
+            "格式审核：第%d页文本顺序错乱且存在 %d 个字段缺失条目，判定为整页抽取不可靠，已整体抑制（抽取残缺而非内容漏填）",
+            page,
+            count,
+        )
+    return kept
+
+
 def _resolve_layout_missing(
     items: List[Dict[str, Any]],
     table_fields: Dict[str, Any],
@@ -1125,15 +1224,11 @@ def _resolve_layout_missing(
                     hit_label, hit_value = matched_label or label, value
                     break
         if hit_value:
-            resolved.append(
-                {
-                    **item,
-                    "match": "待确认",
-                    "summary": (
-                        f"{summary}；表格结构化抽取到「{hit_label}」有值“{hit_value}”，"
-                        "疑为版式/抽取导致本处取值为空，需人工复核"
-                    ),
-                }
+            # 表格结构化通道已经取到值 → 属抽取/版式缺陷，报告本身并不缺项，不应产出缺失条目
+            logger.info(
+                "格式审核：字段「%s」表格通道已取到值“%s”，抑制该字段缺失条目（抽取缺陷而非内容漏填）",
+                hit_label or field_name,
+                str(hit_value)[:40],
             )
             continue
         residual = _extraction_residual_reason(item, suspect)
@@ -1148,12 +1243,10 @@ def _resolve_layout_missing(
             continue
         state_code: str = _candidate_field_state(labels, candidates, report_text)
         if state_code == "mapped_missing":
-            resolved.append(
-                {
-                    **item,
-                    "match": "待确认",
-                    "summary": f"{summary}；候选表已解析到该字段有值，属于抽取/映射缺陷而非报告漏填，需回补抽后复核",
-                }
+            # 候选表已解析到该字段有值 → 属抽取/映射缺陷，同样不产出缺失条目
+            logger.info(
+                "格式审核：字段「%s」候选表已解析到有值，抑制该字段缺失条目（映射缺陷而非报告漏填）",
+                field_name,
             )
             continue
         if state_code == "unreadable":
@@ -1947,7 +2040,9 @@ def _to_contex_payload(
     unique_items = _merge_empty_slot_items(unique_items)
     # 封面字段缺失/不一致由「封面审核」节点判定：合并后再过滤一次，避免合并摘要重新引入封面条目
     unique_items = drop_cover_items(unique_items, has_cover)
-    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
+    # 整页抽取不可靠（文本顺序错乱 + 该页字段缺失条目 ≥ 阈值）→ 整体抑制，不逐条产出待确认
+    unique_items = _suppress_page_wide_extraction_missing(unique_items, extraction_quality)
+    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 抑制/降级（版式或抽取问题）
     unique_items = _resolve_layout_missing(
         unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
@@ -2056,7 +2151,9 @@ def _build_chunked_payload(
     items = _merge_empty_slot_items(items)
     # 封面页条目（含「首页/第1页顶部」写法）归「封面审核」节点判定，此处统一剔除
     items = drop_cover_items(items, has_cover)
-    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
+    # 整页抽取不可靠（文本顺序错乱 + 该页字段缺失条目 ≥ 阈值）→ 整体抑制，不逐条产出待确认
+    items = _suppress_page_wide_extraction_missing(items, extraction_quality)
+    # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 抑制/降级（版式或抽取问题）
     items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
     # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
     items = _adjudicate_sequence_gap_items(items, extraction_quality, report_text)
