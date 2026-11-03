@@ -12,6 +12,10 @@ from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
+from graphs.nodes.format_audit_node import (
+    _downgrade_table_layout_items,
+    _drop_page_rule_items,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +392,10 @@ def context_audit_node(
 
     llm_items, flat_issues = _parse_items(result)
     items = _merge_items(code_items, list(chunk_items) + list(llm_items))
+    # 表格页文本层按视觉行拼接：错位/序号/页码空格类结论降级待确认，重复页类（页码规则职责）剔除
+    quality = state.extractionQuality if isinstance(state.extractionQuality, dict) else {}
+    items = _downgrade_table_layout_items(items, quality)
+    items = _drop_page_rule_items(items, quality)
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")

@@ -201,6 +201,9 @@ SINGLE_CHAR_LINES_LIMIT = 2
 NUM_UNIT_BREAK_LIMIT = 2
 # 第二通道比第一通道多出该比例以上的字符时，判第一通道漏字
 ALT_RICHER_RATIO = 1.05
+# 多列表格页标记：文本层按视觉行拼接，同一行的多个单元格片段会被压成一行，
+# 单元格内换行也会被拆成独立行（如「层」落到下一行），审核侧不得据此判「排版错位」
+TABLE_LAYOUT_FLAG = "table_columns"
 
 
 def _visible_length(text: str) -> int:
@@ -259,6 +262,7 @@ def page_quality_report(
     slots: Optional[List[Dict[str, Any]]] = None,
     fill_count: int = 0,
     unverified_slots: Optional[List[Dict[str, Any]]] = None,
+    table_pages: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
     """按页汇总抽取质量，输出可疑页清单与概要
 
@@ -266,6 +270,8 @@ def page_quality_report(
     刻意不把「有空槽」本身当可疑证据，否则真漏填会被自己的空槽无限降级。
     例外：unverified_slots 传入「已确认无法核对的空槽」时，其所在页标记 unverified_slot ——
     这类页是「文字层只抽到一部分」的典型形态（无任何结构信号），必须单独暴露出来。
+    table_pages 为多列表格页（按 PDF 文字坐标识别），这类页文本层按视觉行拼接，
+    「文字错位/排版错位」类结论大多为抽取伪影，标记后由审核侧降级待确认。
     """
     if not isinstance(text, str) or not text.strip():
         return {
@@ -276,8 +282,15 @@ def page_quality_report(
             "empty_slot_count": 0,
             "empty_slot_pages": [],
             "fill_count": fill_count,
+            "table_pages": [],
             "summary": "",
         }
+    table_page_set: set = set()
+    for entry in table_pages or []:
+        try:
+            table_page_set.add(int(entry))
+        except (TypeError, ValueError):
+            continue
     slot_list: List[Dict[str, Any]] = slots if isinstance(slots, list) else find_empty_slots(text)
     stats: List[Dict[str, Any]] = _page_stats(text)
     alt_channels: List[str] = [item for item in (alt_texts or []) if isinstance(item, str) and item.strip()]
@@ -316,6 +329,9 @@ def page_quality_report(
         if int(stat.get("lone_labels", 0) or 0) >= 1 and int(stat.get("orphan_values", 0) or 0) >= 1:
             flags.append("text_order_suspect")
             order_suspect_pages.append(int(stat["page"]))
+        # 多列表格页：文本层按视觉行拼接，单元格内换行/列间文字会被压到同一行
+        if int(stat["page"]) in table_page_set:
+            flags.append(TABLE_LAYOUT_FLAG)
         if flags:
             page_no = int(stat["page"])
             if page_no not in suspect_pages:
@@ -343,6 +359,7 @@ def page_quality_report(
         "bracket_imbalance_pages": bracket_imbalance_pages(text),
         "alt_channel_count": len(alt_channels),
         "fill_count": fill_count,
+        "table_pages": sorted(table_page_set),
         "summary": "；".join(summary_parts),
     }
 

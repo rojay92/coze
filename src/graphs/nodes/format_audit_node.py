@@ -575,7 +575,229 @@ _QUALITY_FLAG_TEXT: Dict[str, str] = {
     "bracket_imbalance": "该页括号左右不配平",
     "alt_channel_richer": "该页第二通道文本明显更完整（主通道漏字）",
     "text_order_suspect": "该页标签与取值在文本层被拆开（PDF 文本顺序错乱）",
+    "table_columns": "该页为多列表格页（文本层按视觉行拼接，单元格文字会被拆到相邻行/列）",
 }
+
+# 「文字/排版错位」类结论：在多列表格页上多为文本层按视觉行拼接造成的抽取伪影
+_LAYOUT_OFFSET_KEYWORDS: Tuple[str, ...] = (
+    "错位",
+    "排版",
+    "拆分",
+    "拼接",
+    "位置错乱",
+    "文字位置",
+    "对齐异常",
+    "列标题",
+)
+_TABLE_LAYOUT_FLAG = "table_columns"
+# 表格页上同样易被「行拼接」带偏的编号类结论（序号被相邻行数字拼成 1199 之类）
+_TABLE_LAYOUT_EXTRA_TYPES: Tuple[str, ...] = ("编号不一致", "章节序号异常")
+# 模型越界判定「页码/重复页」的措辞：该类判定由系统页码规则统一负责
+_PAGE_RULE_KEYWORDS: Tuple[str, ...] = ("疑似重复页", "正文完全一致", "内容重复")
+# 页脚/页眉「空格数」类结论：pypdf 按坐标对齐补空格，字距差 0.1pt 就会多/少一个空格（实测第119/120页
+# 页脚间隙 4.38pt 未补空格、第188/189页 4.5pt 补了空格），编辑无法据此判定，统一降级待确认
+_SPACE_FORMAT_KEYWORDS: Tuple[str, ...] = (
+    "缺少空格",
+    "缺失空格",
+    "缺空格",
+    "空格缺失",
+    "空格异常",
+    "多空格",
+    "空格不一致",
+)
+_SPACE_FORMAT_TYPES: Tuple[str, ...] = ("页码异常", "页眉页脚异常", "格式异常", "其他")
+# 条目里提到的页号（支持「第13页」「第13-23页」「第13至23页」）
+_PAGE_REF_TEXT_RE = re.compile(r"第\s*(\d{1,4})\s*(?:[-~—至]\s*(\d{1,4}))?\s*页")
+# 表格页占条目引用页的比例达到该值才降级（含个别非表格页时不降级，避免放过真实排版问题）
+_TABLE_LAYOUT_DOWNGRADE_RATIO = 0.6
+
+
+def _table_layout_pages(quality: Any) -> set:
+    """取出被标记「多列表格页」的页集合（优先读 table_pages，兜底读逐页 flags）"""
+    pages: set = set()
+    if not isinstance(quality, dict):
+        return pages
+    raw_pages = quality.get("table_pages")
+    if isinstance(raw_pages, list):
+        for entry in raw_pages:
+            try:
+                pages.add(int(entry))
+            except (TypeError, ValueError):
+                continue
+    if pages:
+        return pages
+    raw_meta = quality.get("pages")
+    if isinstance(raw_meta, list):
+        for entry in raw_meta:
+            if not isinstance(entry, dict):
+                continue
+            flags = entry.get("flags")
+            if not isinstance(flags, list) or _TABLE_LAYOUT_FLAG not in flags:
+                continue
+            try:
+                pages.add(int(entry.get("page", 0) or 0))
+            except (TypeError, ValueError):
+                continue
+    return pages
+
+
+def _item_page_refs(item: Dict[str, Any]) -> List[int]:
+    """收集条目提到的页号（page/pages 字段 + summary 中的页号与页范围）"""
+    refs: List[int] = []
+    text = str(item.get("summary", "") or "")
+    direct = f"{item.get('page', '')} {item.get('pages', '')}".strip()
+    candidate_text = f"{text} {direct}"
+    for matched in _PAGE_REF_TEXT_RE.finditer(candidate_text):
+        try:
+            start = int(matched.group(1))
+        except (TypeError, ValueError):
+            continue
+        end_text = matched.group(2)
+        end = start
+        if end_text:
+            try:
+                end = int(end_text)
+            except (TypeError, ValueError):
+                end = start
+        if end < start:
+            start, end = end, start
+        for value in range(start, min(end, start + 500) + 1):
+            if value not in refs:
+                refs.append(value)
+    return refs
+
+
+def _is_layout_offset_item(item: Dict[str, Any]) -> bool:
+    """条目是否为「文字/排版错位」类结论（含表格页上易被行拼接带偏的编号/序号类）"""
+    text = f"{item.get('field', '')}{item.get('type', '')}{item.get('summary', '')}"
+    if any(keyword in text for keyword in _LAYOUT_OFFSET_KEYWORDS):
+        return True
+    item_type = str(item.get("type", "") or "")
+    if any(kind in item_type for kind in _TABLE_LAYOUT_EXTRA_TYPES):
+        return True
+    # 页脚/页眉「空格数」类：文本层空格由坐标对齐生成，字距微小差异即多/少一个空格
+    if any(keyword in text for keyword in _SPACE_FORMAT_KEYWORDS):
+        return any(kind in item_type for kind in _SPACE_FORMAT_TYPES)
+    return False
+
+
+def _downgrade_table_layout_items(
+    items: List[Dict[str, Any]], quality: Any
+) -> List[Dict[str, Any]]:
+    """多列表格页上的「错位类」结论降级为待确认
+
+    PDF 表格的文字层由独立文本块组成，按视觉行拼接后同一行会混入多个单元格片段
+    （例：检查位置列的「层」与缺陷描述列的「=0.12mm)」被压到同一行、"典型照片"与"（d指…）"
+    被拼成"典型照片度"），模型据此判「排版错位」实为抽取伪影。这里统一降级为待确认并说明依据，
+    保留原描述供人工复核；引用页不全为表格页时保持原判定（宁可人工看，不放过真实排版问题）。
+    """
+    table_pages = _table_layout_pages(quality)
+    if not table_pages:
+        return items
+    resolved: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            resolved.append(item)
+            continue
+        if _normalize_match(item.get("match")) != "不通过" or not _is_layout_offset_item(item):
+            resolved.append(item)
+            continue
+        refs = _item_page_refs(item)
+        if not refs:
+            resolved.append(item)
+            continue
+        hits = [page for page in refs if page in table_pages]
+        if len(hits) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
+            resolved.append(item)
+            continue
+        summary = str(item.get("summary", "") or "").strip()
+        logger.info(
+            "格式审核：条目「%s」涉及页 %s 为多列表格页，错位类结论降级待确认",
+            str(item.get("field", "") or ""),
+            f"{hits[:5]}{'...' if len(hits) > 5 else ''}",
+        )
+        resolved.append(
+            {
+                **item,
+                "match": "待确认",
+                "summary": (
+                    f"{summary}（该页为多列表格页，PDF 文本层按视觉行拼接，"
+                    "表格单元格内文字会被拆到相邻行/列，疑为抽取伪影，需人工复核）"
+                ),
+            }
+        )
+    return resolved
+
+
+# 条目自身已表明「无需处置 / 属抽取伪影」时，不应再作为不通过项输出
+_SELF_DISMISSED_KEYWORDS: Tuple[str, ...] = (
+    "无需处置",
+    "无需处理",
+    "符合规则",
+    "抽取伪影",
+    "属正常",
+    "无实际问题",
+    "非内容异常",
+    "非内容问题",
+    "无异常",
+)
+
+
+def _drop_self_dismissed_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """丢弃「模型自述无需处置、却仍标不通过」的自相矛盾条目
+
+    分片扫描与格式审核的提示词都明确「抽取伪影不判不通过」，但模型有时会把
+    「…属表格抽取伪影，符合规则无需处置」写进 summary 的同时仍标 match=不通过，
+    这类条目会让报告出现无意义的不通过项，按审核口径直接丢弃。
+    """
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        summary = str(item.get("summary", "") or "")
+        if _normalize_match(item.get("match")) != "不通过":
+            kept.append(item)
+            continue
+        if not any(keyword in summary for keyword in _SELF_DISMISSED_KEYWORDS):
+            kept.append(item)
+            continue
+        logger.info("格式审核：条目自述无需处置，丢弃：%s", summary[:80])
+    return kept
+
+
+# 模型越界判定的「重复页 / 正文完全一致」条目：页码与重复页由系统规则统一判定
+def _drop_page_rule_items(items: List[Dict[str, Any]], quality: Any) -> List[Dict[str, Any]]:
+    """丢弃表格页上由模型越界判定的「重复页 / 正文完全一致」条目
+
+    照片页与仅有表头的表格页文字层高度相似，分片扫描会判成「正文完全一致，疑似重复页」；
+    按提示词口径，跳号/重号/缺页/空白页/重复页一律由系统页码规则判定，模型不得输出。
+    仅当条目引用页中表格页占比达标时才丢弃，避免误删普通正文页上的真实内容不连续。
+    """
+    table_pages = _table_layout_pages(quality)
+    if not table_pages:
+        return items
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        summary = str(item.get("summary", "") or "")
+        if _normalize_match(item.get("match")) != "不通过" or not any(
+            keyword in summary for keyword in _PAGE_RULE_KEYWORDS
+        ):
+            kept.append(item)
+            continue
+        refs = _item_page_refs(item)
+        if not refs:
+            kept.append(item)
+            continue
+        hits = [page for page in refs if page in table_pages]
+        if len(hits) / len(refs) < _TABLE_LAYOUT_DOWNGRADE_RATIO:
+            kept.append(item)
+            continue
+        logger.info("格式审核：条目属页码规则越界判定（重复页/正文一致），丢弃：%s", summary[:80])
+    return kept
 
 
 def _suspect_page_flags(quality: Any) -> Dict[int, List[str]]:
@@ -1572,6 +1794,12 @@ def _to_contex_payload(
     unique_items = _resolve_layout_missing(
         unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
+    # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
+    unique_items = _downgrade_table_layout_items(unique_items, extraction_quality)
+    # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
+    unique_items = _drop_self_dismissed_items(unique_items)
+    # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
+    unique_items = _drop_page_rule_items(unique_items, extraction_quality)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -1672,6 +1900,12 @@ def _build_chunked_payload(
     items = drop_cover_items(items, has_cover)
     # 真缺失 / 假缺失分流：表格结构化有值而文本层为空 → 降级待确认（版式或抽取问题）
     items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
+    # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
+    items = _downgrade_table_layout_items(items, extraction_quality)
+    # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
+    items = _drop_self_dismissed_items(items)
+    # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
+    items = _drop_page_rule_items(items, extraction_quality)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)

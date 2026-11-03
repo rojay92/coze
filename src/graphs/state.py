@@ -375,6 +375,7 @@ class ContextAuditInput(BaseModel):
     reportData: dict = Field(default={}, description="报告中抽取的关键结构化数据")
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，仅消费 scope=context 的条目）")
     scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
+    extractionQuality: dict = Field(default={}, description="报告抽取质量报告（含多列表格页清单）：表格页上的错位/序号/重复页类结论降级或剔除，避免文本层行拼接伪影被当成报告问题")
 
 
 class ContextAuditOutput(BaseModel):

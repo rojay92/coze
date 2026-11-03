@@ -734,6 +734,93 @@ def _ocr_page_cached(
     return page_text
 
 
+# ---- 多列表格页识别（供审核侧判断「排版错位」是否为抽取伪影）----
+TABLE_COL_GAP = 25.0        # 判定「跨列」的最小水平间隙（pt）：同一单元格内的词间距远小于该值
+TABLE_ROW_TOL = 6.0         # 同一视觉行的 y 容差（pt）
+TABLE_MIN_COLUMNS = 3       # 至少几列才算多列表格页
+TABLE_MIN_ROW_RATIO = 0.35  # 含跨列间隙的行占比阈值（低于该值说明是段落页）
+TABLE_MIN_WORDS = 12        # 词数过少的页不做判定（封面/空白页）
+
+
+def _page_is_multi_column(page: Any) -> bool:
+    """判断单页是否为「多列表格页」：列簇数达标且多数行存在跨列大间隙"""
+    try:
+        words: List[Any] = page.get_text("words") or []
+    except Exception:  # noqa: BLE001
+        return False
+    if len(words) < TABLE_MIN_WORDS:
+        return False
+    rows: List[Tuple[float, List[Any]]] = []
+    for word in sorted(words, key=lambda item: (float(item[1]), float(item[0]))):
+        try:
+            y0: float = float(word[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if rows and abs(y0 - rows[-1][0]) <= TABLE_ROW_TOL:
+            rows[-1][1].append(word)
+        else:
+            rows.append((y0, [word]))
+    multi_rows: int = 0
+    cross_rows: int = 0
+    for _y0, row_words in rows:
+        if len(row_words) < 2:
+            continue
+        multi_rows += 1
+        try:
+            ordered: List[Any] = sorted(row_words, key=lambda item: float(item[0]))
+            gaps: List[float] = [float(b[0]) - float(a[2]) for a, b in zip(ordered, ordered[1:])]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if gaps and max(gaps) > TABLE_COL_GAP:
+            cross_rows += 1
+    if multi_rows <= 0:
+        return False
+    if cross_rows / multi_rows < TABLE_MIN_ROW_RATIO:
+        return False
+    try:
+        xs: List[float] = sorted(float(word[0]) for word in words)
+    except (TypeError, ValueError, IndexError):
+        return False
+    columns: int = 1
+    for left, right in zip(xs, xs[1:]):
+        if right - left > TABLE_COL_GAP:
+            columns += 1
+    return columns >= TABLE_MIN_COLUMNS
+
+
+def detect_table_layout_pages(file_obj: Optional[File]) -> List[int]:
+    """按文字坐标识别「多列表格页」，返回物理页码列表（1 基），非 PDF 返回空列表
+
+    为什么需要：PDF 表格的文字层由独立文本块组成，按视觉行拼接后同一行会混入多个单元格片段
+    （例：检查位置列的「层」与缺陷描述列的「=0.12mm)」被压到同一行），模型据此会误判「文字错位」。
+    这里只判定「是否多列表格页」，不做版面重排（重排会改变既有审核基线）。
+    """
+    if file_obj is None:
+        return []
+    try:
+        content: bytes = FileOps.read_bytes(file_obj)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("多列表格页识别：读取文件失败：%s", error)
+        return []
+    if not content:
+        return []
+    try:
+        document = pymupdf.open(stream=content, filetype="pdf")
+    except Exception as error:  # noqa: BLE001
+        logger.warning("多列表格页识别：PDF解析失败：%s", error)
+        return []
+    pages: List[int] = []
+    try:
+        for index in range(int(document.page_count)):
+            if _page_is_multi_column(document[index]):
+                pages.append(index + 1)
+    finally:
+        document.close()
+    if pages:
+        logger.info("多列表格页识别：共 %d 页命中（前10页 %s）", len(pages), pages[:10])
+    return pages
+
+
 def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str) -> str:
     """对「文字层几乎为空 + 以图片承载正文」的页做定向 OCR 回填
 

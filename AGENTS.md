@@ -181,6 +181,7 @@ LIMS 封面取数节点（全局前置）：entrust_fetch → cover_lims_fetch �
 - **[已修复] summary / report_webview 重复执行**：原 `summary` 由 4 组独立 list 汇聚边触发，单次运行 summary/report_webview 会各执行 2 次（2 次 S3 上传）。现已在各分组审核后新增 4 个透传汇聚节点（basic_collector/multi_collector/compliance_collector/qualification_collector），每组审核先汇聚到本组收集器，再由 4 个收集器以单条 list 边汇聚到 summary；经日志验证 summary/report_webview 已各执行 1 次。收集器输出写入独立标记字段（basic_group_done 等，已在 GlobalState 声明），避免空模型返回触发 LangGraph "Expected dict" 报错。
 - 已清理死代码：`basic_group_graph.py`/`compliance_group_graph.py`/`multi_group_graph.py`/`qualification_group_graph.py` 及对应 `*_group_call_node.py`（旧子图方案遗留，已不被引用）。
 - **[已删除] lims_system_fetch 节点**：原全局前置 LIMS 系统数据获取节点（人员/仪器/标准/编码规则/资质范围，type=5~9）已删除。消费方降级处理：`context_audit` 已改为大模型实现，不再依赖 LIMS 参考数据；`qualification_audit` 缺资质范围参考数据时标记"跳过"。仪器/标准数据仍由合规分组前置的 `lims_fetch_instrument`/`lims_fetch_standard`（type=1/7）提供，委托单由 `entrust_fetch`（LIMS 系统接口 `dzm_lims_http_request_test`，type=5）提供。`_lims_system_helper.py` 中 `fetch_all_lims_data`/`fetch_personnel`/`fetch_coding_rules`/`fetch_qualifications` 及 type=5/8/9 常量等死代码已清理。
+- **[已修复] 照片页触发「正文完全一致・疑似重复页」误报**：`assets/房屋排查普查报告.pdf` 第 248/250/254 页正文由照片承载，文字层只剩页眉 + 表头「轴线/位置/现状照片」+ 页脚，分片扫描把它们判成「正文完全一致，疑似重复页」。已由 `format_audit_node._drop_page_rule_items()` 在表格页（`extractionQuality.table_pages`，占比 ≥0.6）上丢弃该类越界条目——重复页/空白页/页码跳重号统一由系统页码规则判定。
 - **[待优化] 大模型返回非法 JSON 时审核项整体丢失**：`_llm_helper.extract_json` 在 `json.loads` 失败时降级为 `{"raw": text}`，下游若按 schema 取字段则拿到空列表。实测 `format_audit` 偶发模型输出字符串内**裸引号**（如 `采用"一、二、三"格式`）导致 JSON 非法，该次运行 `contexAudit` 为空、仅返回"不通过"，问题总数从 5 波动到 10（同一输入第二次运行恢复正常）。建议为 `extract_json` 增加修复步骤（转义字符串内裸引号 / 引入 json-repair）并在失败时重试一次。
 - **[已修复] 仪器设备抽取恒空（字段名不匹配）**：提示词输出 `equipment: [{equipmentName,equipmentNo}]` 列表，`structured_extract` 的 `_normalize_equipment` 原读顶层 `equipmentName`/`equipmentNo` 导致 `structuredData["equipment"]` 恒空；已改为优先解析 `equipment` 列表并兼容旧顶层标量。
 - **[已修复] 人员一致性比对恒跳过（字段名不匹配）**：原始记录提示词输出 `参与人员`，`record_crosscheck` 原读 `osd["检测人员"]` 恒空；已改为读 `参与人员`（回落 `检测人员`），并对人员/仪器按「姓名/名称」字段比对（`_name_list`），避免整 dict 字符串归一化误判。
@@ -273,6 +274,16 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - `src/tests/test_extract_quality_and_slot.py`（11 项）覆盖：空槽结构化定位（有内容/空括号、页码记录）、第二通道同锚点同引导词回填、无证据不猜内容、引导词不一致不回填、配平感知版式还原（括号完整才拼、空括号保留）、可疑页标记、可疑页上的空槽条目降待确认（正常页仍不通过）、docx 全结构通道覆盖 `w:ins`/超链接/文本框/表格、第二通道与主通道一致时丢弃。
 - 端到端：`test_run` 传入 `assets/mock/report_slot_case.docx`（括号内容以 `w:ins` 修订插入方式存在，常规通道抽不到）→ 日志「空槽二次核实：回填 1 处，未核实 0 处」，`rptContexAudit` 为 `{"status":"通过","total_count":0}`，不再出现「空括号/空项 不通过」。
 - 复跑基线：`PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q` → 153 项全通过。
+
+### 多列表格页「错位类」结论降级（本轮变更）
+- **现象**：`assets/房屋排查普查报告.pdf`（257 页缺陷清单表）第 210 页被判「序号 199 的缺陷描述排版错位，“层”字错位到括号内容之后」，另有大量表头被判「典型照片度 文字错位」；实际印刷版面正常。
+- **根因**：PDF 文字层按**视觉行**拼接，同一视觉行内的多个单元格碎片被压成一行。坐标实证（第 210 页）：`2~3×B~C轴二` 在 x≈98/142、`层` 在 x≈125（同属「检查位置」单元格的换行内容），而 `=0.12mm)` 在 x≈197（属「缺陷描述」列），文字层输出成 `层          =0.12mm)` → 模型读成“层”错位到括号之后。原页级信号 `single_char_lines` 抓不到（该行不是单字行）。
+- **修复**：
+  1. `_input_extract_helper.detect_table_layout_pages()`：用 pymupdf 文字坐标识别「多列表格页」（`TABLE_COL_GAP=25pt` 跨列间隙、列簇 ≥3、跨列行占比 ≥0.35；本报告命中 244 页），`input_extract_node` 传入 `page_quality_report(..., table_pages=)`，输出 `extractionQuality.table_pages` 与逐页 `table_columns` 标记。
+  2. `format_audit_node._downgrade_table_layout_items()`：条目 field/type/summary 含「错位/排版/拆分/拼接/列标题」等关键词，或 type 为 `编号不一致`/`章节序号异常`，且引用页中表格页占比 ≥0.6 时，`match` 降为「待确认」并追加「疑为抽取伪影，需人工复核」（实测第 210 页「序号出现 1199」= 相邻行 `1` 与 `199` 拼接）；引用页含普通正文页时保持原判定（如第 7 页检测依据括号混用仍不通过）。
+  3. `format_audit_node._drop_self_dismissed_items()`：丢弃 summary 已自述「无需处置/属抽取伪影/符合规则」却仍标「不通过」的自相矛盾条目；`_drop_page_rule_items()`：丢弃表格页上的「正文完全一致/疑似重复页」条目（重复页/空白页/页码跳重号由系统页码规则统一判定，模型不得输出；照片页文字层只剩表头会造成此类误报）。
+  4. 提示词收口：`config/chunk_scan_llm_cfg.json`（分栏/文本框假象条款后）与 `config/format_audit_llm_cfg.json`（S9 格式异常）补「表格清单页文本层按视觉行拼接，列标题与相邻列相连（典型照片度）、单元格换行字被甩到括号内容之后（层）属抽取伪影，不得判格式异常/排版错位」。
+- **验证**：`pytest src/tests` 227 项全通过（新增 `test_table_layout_offset.py` 9 项）；`test_run` 复跑同一 257 页 PDF：第 210 页「错位」「序号 1199」条目与「典型照片度」表头条目、照片页「疑似重复页」条目均消失或降为待确认，真实问题保留（第 151 页裂缝长度 m/mm 错别字、页码书写形式缺空格）。
 
 ### 页码精确化 + 同字段问题聚合（本轮变更）
 - **A. 页码精确优先**：`format_audit._build_chunked_payload.push()` 改为 `page = 精确页(raw.page) or 分片范围(raw.pages)`、`pages = 分片范围 or 精确页`，输出同时保留 `page`（模型定位的具体页）与 `pages`（所在分片覆盖页）；`count`、`details` 也一并在 push 时透传（此前会被重建丢弃）。

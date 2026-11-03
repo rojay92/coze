@@ -13,6 +13,7 @@ from graphs.nodes._input_extract_helper import (
     collect_alt_texts,
     ask_slot_inner_by_image,
     is_pdf_file,
+    detect_table_layout_pages,
     SLOT_VISION_MAX_PAGES,
 )
 from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
@@ -77,6 +78,8 @@ def extract_inputs_node(
         report_candidates = build_candidates(report_text, table_fields, tables)
         report_candidates = augment_missing(report_text, report_candidates, table_fields)
         # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
+        # 多列表格页单独标记：这类页文本层按视觉行拼接，文字「错位」多为抽取伪影，审核侧据此降级待确认
+        table_layout_pages = detect_table_layout_pages(state.reportfiles) if is_pdf_file(state.reportfiles) else []
         unresolved_slots = repair.get("unresolved")
         extraction_quality = page_quality_report(
             report_text,
@@ -84,6 +87,7 @@ def extract_inputs_node(
             find_empty_slots(report_text),
             int(repair.get("fill_count", 0) or 0),
             unresolved_slots if isinstance(unresolved_slots, list) else None,
+            table_layout_pages,
         )
 
     report_library = []
