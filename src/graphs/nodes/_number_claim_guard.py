@@ -140,6 +140,47 @@ def _joined_number_present(scope_text: str, value: int) -> bool:
     return False
 
 
+_SEQUENCE_ROW_TEMPLATE = r"(?m)^[ \t\u3000]*(?:第\s*)?0*{}\s*(?:[|｜、,，.．:：]|[ \t\u3000]{{2,}}|\t|$)"
+
+_CROSS_PAGE_SEQUENCE_HINTS: Tuple[str, ...] = (
+    "跨页",
+    "续表",
+    "续页",
+    "分页",
+    "表格空白",
+    "无对应序号",
+    "无序号内容",
+    "序号内容在另",
+)
+
+
+def _sequence_row_present(full_text: str, value: int) -> bool:
+    """全文范围取证：该编号是否以「序号行」形态出现（行首编号 + 分隔符/多空格/行尾）
+
+    跨页续排的表格，序号只出现在续页的首行或上一页末行，条目点名页里看不到，
+    因此不能只在条目涉及页内取证，否则每个跨页表都会被判成缺号。
+    """
+    if not full_text:
+        return False
+    pattern = re.compile(_SEQUENCE_ROW_TEMPLATE.format(str(value)))
+    return bool(pattern.search(full_text))
+
+
+def _is_cross_page_sequence_item(item: Dict[str, Any]) -> bool:
+    """是否为「跨页/续表」场景下的编号连续性结论（此类结论一律不采信）
+
+    跨页续表不重复序号、合并单元格跨页、续表页只有表头无序号列，都是正常排版；
+    此时任何「缺号/跳号」断言都不可判定，直接剔除。
+    """
+    field: str = str(item.get("field", "") or "")
+    type_name: str = str(item.get("type", "") or "")
+    summary: str = str(item.get("summary", "") or "")
+    label: str = f"{field}{type_name}"
+    if not any(keyword in label for keyword in SEQUENCE_TARGETS):
+        return False
+    return any(hint in summary for hint in _CROSS_PAGE_SEQUENCE_HINTS)
+
+
 def number_coverage(scope_text: str, start: int, end: int) -> float:
     """区间 (start, end) 内编号在文本中的出现比例（区分「顺序错乱」与「真实缺号」）"""
     total = end - start - 1
@@ -418,6 +459,12 @@ def guard_number_claims(
         if not isinstance(item, dict):
             kept.append(item)
             continue
+        if _is_cross_page_sequence_item(item):
+            logger.info(
+                "数字断言守卫：条目「%s」涉及跨页/续表，编号连续性不可判定，按口径直接剔除",
+                str(item.get("field", ""))[:30],
+            )
+            continue
         claim: Optional[NumberClaim] = None
         for detector in _DETECTORS:
             try:
@@ -438,6 +485,13 @@ def guard_number_claims(
         refs: List[int] = _item_pages(item)
         scope: str = page_scope_text(report_text, refs) if refs else report_text
         verdict: Optional[str] = verdict_fn(claim, scope)
+        if verdict == "verify" and claim.kind == "missing" and report_text:
+            if all(_sequence_row_present(report_text, value) for value in claim.numbers):
+                logger.info(
+                    "数字断言守卫：点名的缺失编号 %s 在全文以表格序号行出现（跨页续表），判为伪影，已丢弃",
+                    claim.numbers[:5],
+                )
+                verdict = "drop"
         if verdict == "drop":
             continue
         if verdict == "verify":
