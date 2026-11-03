@@ -99,7 +99,7 @@ def _number_token_present(scope_text: str, value: int) -> bool:
 
     用途：分片模型「看不到」某个编号就断言缺号，但该编号可能落在相邻页、
     或被行拼接挤进了别的 token。这里按独立数字再兜一次，避免跨页误报。
-    排除「第 N 页」这类页码引用，防止页码冒充表格编号。
+    排除「第 N 页」「表 N-M」「图 N」这类标号引用，防止页码/表号冒充表格编号。
     """
     if not scope_text:
         return False
@@ -107,11 +107,36 @@ def _number_token_present(scope_text: str, value: int) -> bool:
     for match in pattern.finditer(scope_text):
         prefix: str = scope_text[max(0, match.start() - 2) : match.start()]
         suffix: str = scope_text[match.end() : match.end() + 2]
-        if "第" in prefix:
+        if "第" in prefix or "表" in prefix or "图" in prefix:
             continue
         if "页" in suffix:
             continue
+        if suffix.startswith("-") or suffix.startswith("－") or suffix.startswith("—"):
+            continue
         return True
+    return False
+
+
+_JOINED_TOKEN_RE = re.compile(r"(?<!\d)\d{3,6}(?!\d)")
+
+
+def _joined_number_present(scope_text: str, value: int) -> bool:
+    """编号被相邻单元格压成拼接数字时（1|28 → 128、8|6 → 86）按前后缀拆分识别
+
+    只对两位及以上编号启用：单位编号（5、6）在「15」「56」这类数字里太容易误命中，
+    宁可保留人工复核，也不把真实缺号放掉。
+    """
+    if not scope_text or value < 10:
+        return False
+    target: str = str(value)
+    for token in _JOINED_TOKEN_RE.findall(scope_text):
+        if token == target:
+            continue
+        extra_int: int = len(token) - len(target)
+        if not 1 <= extra_int <= 2:
+            continue
+        if token.endswith(target) or token.startswith(target):
+            return True
     return False
 
 
@@ -324,8 +349,9 @@ def _verdict_gap(claim: NumberClaim, scope: str) -> Optional[str]:
 def _verdict_missing(claim: NumberClaim, scope: str) -> Optional[str]:
     """点名缺失：这些编号是否其实作为表格编号存在
 
-    先按「表格单元格编号」严格取证；严格取证不通过时，再按「独立数字出现」兜一次——
-    分片边界或行拼接会让编号在原页看不到，但它在相邻页/正文里是存在的，此时不能判缺号。
+    先按「表格单元格编号」严格取证；再按「独立数字出现」兜一次——
+    分片边界或行拼接会让编号在原页看不到，但它在相邻页/正文里是存在的，此时不能判缺号；
+    最后按「拼接数字拆分」兜一次（1|28 被压成 128、8|6 被压成 86），避免相邻单元格压行被当成缺号。
     """
     if not claim.numbers:
         return None
@@ -340,6 +366,13 @@ def _verdict_missing(claim: NumberClaim, scope: str) -> Optional[str]:
     if len(loose) == len(claim.numbers):
         logger.info(
             "数字断言守卫：点名的缺失编号 %s 在原文以独立数字出现（跨页/行拼接），判为伪影，已丢弃",
+            claim.numbers[:5],
+        )
+        return "drop"
+    joined: List[int] = [value for value in claim.numbers if _joined_number_present(scope, value)]
+    if len(joined) == len(claim.numbers):
+        logger.info(
+            "数字断言守卫：点名的缺失编号 %s 在原文以拼接数字出现（相邻单元格压行），判为伪影，已丢弃",
             claim.numbers[:5],
         )
         return "drop"

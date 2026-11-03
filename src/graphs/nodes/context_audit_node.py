@@ -451,7 +451,7 @@ def context_audit_node(
     # 表格页文本层按视觉行拼接：错位/序号/页码空格类结论降级待确认，重复页类（页码规则职责）剔除
     quality = state.extractionQuality if isinstance(state.extractionQuality, dict) else {}
     items = _adjudicate_sequence_gap_items(items, quality, report_text)
-    items = _downgrade_table_layout_items(items, quality, report_text)
+    items = _downgrade_table_layout_items(items, quality, report_text, drop=True)
     items = _drop_page_rule_items(items, quality)
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")

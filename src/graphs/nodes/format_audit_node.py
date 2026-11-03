@@ -548,6 +548,17 @@ def _merge_empty_slot_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 # 可做真假缺失交叉校验的类型：字段缺失 + 空括号/空项
 _LAYOUT_CHECK_TYPES: Tuple[str, ...] = ("字段缺失",)
+# 签字/签名/盖章类栏位：内容为手写或图片，文本层为空不代表未签，不得据此判「字段缺失」
+_SIGNATURE_SLOT_KEYWORDS: Tuple[str, ...] = ("签字", "签名", "签署", "手签", "盖章", "签章")
+
+
+def _is_signature_slot(item: Dict[str, Any]) -> bool:
+    """条目是否指向签字/签名/盖章栏位（文本层无法判定是否已签）"""
+    type_name = str(item.get("type", "") or "").strip()
+    if type_name not in _LAYOUT_CHECK_TYPES:
+        return False
+    text = f"{item.get('field', '') or ''}{item.get('summary', '') or ''}"
+    return any(keyword in text for keyword in _SIGNATURE_SLOT_KEYWORDS)
 # 从空槽原文里提取「候选标签」：去掉标点与承接词，只留字段名主干
 _SLOT_LABEL_STRIP_RE = re.compile(r"[\s，。；：、（）()【】\[\]“”\"'=]+")
 _SLOT_LABEL_TAIL_WORDS: Tuple[str, ...] = ("约为", "约", "为", "是", "包括", "含", "详见", "如下", "共计", "合计", "全长", "总长")
@@ -730,7 +741,7 @@ def _page_text_looks_tabular(report_text: str, page: int) -> bool:
     if not text:
         return False
     lines: List[str] = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 5:
+    if len(lines) < 3:
         return False
     tabular: int = 0
     for line in lines:
@@ -743,14 +754,15 @@ def _page_text_looks_tabular(report_text: str, page: int) -> bool:
 
 
 def _downgrade_table_layout_items(
-    items: List[Dict[str, Any]], quality: Any, report_text: str = ""
+    items: List[Dict[str, Any]], quality: Any, report_text: str = "", drop: bool = False
 ) -> List[Dict[str, Any]]:
-    """多列表格页上的「错位类」结论降级为待确认
+    """多列表格页上的「错位类」结论降级为待确认（drop=True 时直接剔除）
 
     PDF 表格的文字层由独立文本块组成，按视觉行拼接后同一行会混入多个单元格片段
     （例：检查位置列的「层」与缺陷描述列的「=0.12mm)」被压到同一行、"典型照片"与"（d指…）"
-    被拼成"典型照片度"），模型据此判「排版错位」实为抽取伪影。这里统一降级为待确认并说明依据，
-    保留原描述供人工复核；引用页不全为表格页时保持原判定（宁可人工看，不放过真实排版问题）。
+    被拼成"典型照片度"），模型据此判「排版错位」实为抽取伪影。
+    默认降级为待确认并保留原描述；drop=True 时按审核口径直接剔除，不再产出该条。
+    引用页不全为表格页时保持原判定（宁可人工看，不放过真实排版问题）。
     坐标识别漏判的页（无框线/合并单元格表格）再用文本层多列形态兜底，避免整类结论无法降级。
     """
     table_pages = _table_layout_pages(quality)
@@ -784,6 +796,14 @@ def _downgrade_table_layout_items(
             hits = fallback
             source = "文本层多列形态兜底"
         summary = str(item.get("summary", "") or "").strip()
+        if drop:
+            logger.info(
+                "格式审核：条目「%s」涉及页 %s 为多列表格页（%s），错位类结论按口径直接剔除",
+                str(item.get("field", "") or ""),
+                f"{hits[:5]}{'...' if len(hits) > 5 else ''}",
+                source,
+            )
+            continue
         logger.info(
             "格式审核：条目「%s」涉及页 %s 为多列表格页（%s），错位类结论降级待确认",
             str(item.get("field", "") or ""),
@@ -1120,6 +1140,22 @@ def _resolve_layout_missing(
                 "格式审核：字段「%s」表格通道已取到值“%s”，抑制该字段缺失条目（抽取缺陷而非内容漏填）",
                 hit_label or field_name,
                 str(hit_value)[:40],
+            )
+            continue
+        if _is_signature_slot(item):
+            logger.info(
+                "格式审核：条目「%s」指向签字/签名/盖章栏位，文本层无法判定是否已签，降级待确认",
+                field_name,
+            )
+            resolved.append(
+                {
+                    **item,
+                    "match": "待确认",
+                    "summary": (
+                        f"{summary}；签字/签名/盖章通常为手写或图片，"
+                        "PDF 文本层无法判定是否已签，需人工复核"
+                    ),
+                }
             )
             continue
         residual = _extraction_residual_reason(item, suspect)
@@ -1937,9 +1973,9 @@ def _to_contex_payload(
     unique_items = _resolve_layout_missing(
         unique_items, table_fields or {}, extraction_quality, report_text, candidates
     )
-    # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
+    # 多列表格页上的「错位类」结论：文本层按视觉行拼接造成的抽取伪影，按口径直接剔除
     unique_items = _adjudicate_sequence_gap_items(unique_items, extraction_quality, report_text)
-    unique_items = _downgrade_table_layout_items(unique_items, extraction_quality, report_text)
+    unique_items = _downgrade_table_layout_items(unique_items, extraction_quality, report_text, drop=True)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     unique_items = _drop_self_dismissed_items(unique_items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
@@ -2048,8 +2084,8 @@ def _build_chunked_payload(
     items = _resolve_layout_missing(items, table_fields or {}, extraction_quality, report_text, candidates)
     # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
     items = _adjudicate_sequence_gap_items(items, extraction_quality, report_text)
-    # 多列表格页上的「错位类」结论降级为待确认（文本层按视觉行拼接造成的抽取伪影）
-    items = _downgrade_table_layout_items(items, extraction_quality, report_text)
+    # 多列表格页上的「错位类」结论：文本层按视觉行拼接造成的抽取伪影，按口径直接剔除
+    items = _downgrade_table_layout_items(items, extraction_quality, report_text, drop=True)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     items = _drop_self_dismissed_items(items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
