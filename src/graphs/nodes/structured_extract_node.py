@@ -17,6 +17,7 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._field_assembler import (
     apply_evidence,
     augment_missing,
+    fill_from_candidates,
     build_candidates,
     render_prompt,
 )
@@ -189,7 +190,7 @@ def structured_extract_node(
         candidates = augment_missing(report_text, build_candidates(report_text))
 
     # 字段级锚点检索：文档开头（封面/依据）+ 关键字段锚点窗口 + 结尾（结论/签署），替代整篇尾截断
-    result: dict = {}
+    result: Dict[str, Any] = {}
     if report_text and report_text.strip():
         # 候选表已覆盖大部分字段，正文片段退化为「补漏用」，因此可以显著压缩
         prompt_text: str = field_level_excerpt(report_text, head_chars=2400, tail_chars=600, anchor_chars=3000)
@@ -217,7 +218,8 @@ def structured_extract_node(
 
     # 候选编号回填/纠正：模型只被允许「引用候选编号」，值最终取自候选表（原文逐字），
     # 即使模型把标签配错，纠正后的值仍是原文真实存在的值，不会错位到别的字段
-    evidence_map: Dict[str, Any] = result.get("evidence") if isinstance(result.get("evidence"), dict) else {}
+    evidence_raw: Any = result.get("evidence")
+    evidence_map: Dict[str, Any] = evidence_raw if isinstance(evidence_raw, dict) else {}
     if evidence_map and (candidates.get("fields") or {}):
         result, evidence_conflicts = apply_evidence(result, candidates, evidence_map)
         if evidence_conflicts:
@@ -266,6 +268,12 @@ def structured_extract_node(
 
     # 5) 报告日期别名
     structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
+
+    # 5.5) 候选回补：候选表已解析到值、但结构化结果仍为空的字段（抽取/映射缺陷兜底）
+    #      不回补会让下游审核把「抽取没抽到」误判成「报告漏填」
+    structured_data, filled_fields = fill_from_candidates(structured_data, candidates)
+    if filled_fields:
+        logger.info("结构化抽取：候选表回补 %d 个字段 %s", len(filled_fields), filled_fields)
 
     # 6) 报告编号 / 关联键：reportId 由公共上游「报告数据提取」统一产出（并行分支共用，本节点只读不写）
     report_no = _first_str(structured_data.get("reportNo"), state.reportNo)

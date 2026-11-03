@@ -121,10 +121,46 @@ def _core(value: Any) -> str:
     return _CORE_STRIP_RE.sub("", _norm(value))
 
 
+_OPEN_BRACKETS = "([（【{"
+_CLOSE_TO_OPEN: Dict[str, str] = {")": "(", "）": "（", "]": "[", "】": "【", "}": "{"}
+# 编号类字段：只取开头的编号 token（字母/数字/连字符），避免与右侧单元格内容粘连
+_NUMBER_LEAD_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z\-_/.]*")
+
+
+def _cut_unbalanced_closing_bracket(text: str) -> str:
+    """截掉「孤闭括号」之后的内容
+
+    多列/多段表格页里，标签单元格与右侧单元格会被拼成同一行，常出现
+    `WA001JD04260110)中大智能科技股份有限公司…` 这种「开括号留在上一列、闭括号落在本值里」的情况。
+    此时该闭括号就是单元格边界，其后内容属于别的字段，必须截掉，否则会污染取值。
+    """
+    depth_history: List[str] = []
+    for index, char in enumerate(text):
+        if char in _OPEN_BRACKETS:
+            depth_history.append(char)
+        elif char in _CLOSE_TO_OPEN:
+            if depth_history and depth_history[-1] == _CLOSE_TO_OPEN[char]:
+                depth_history.pop()
+            elif not depth_history:
+                return text[:index]
+    return text
+
+
+def _trim_number_value(text: str) -> str:
+    """编号字段取开头的编号 token：`WA001JD04260110中大智能…` → `WA001JD04260110`"""
+    stripped: str = str(text or "").strip()
+    matched = _NUMBER_LEAD_RE.match(stripped)
+    if not matched:
+        return stripped
+    token: str = matched.group(0).rstrip("-_/. ")
+    return token or stripped
+
+
 def _clean_value(value: Any) -> str:
     text: str = str(value or "").replace("\r", "").replace("\n", " ")
     text = re.sub(r"\s{2,}", " ", text).strip()
     text = text.strip("：:；;,，、| ")
+    text = _cut_unbalanced_closing_bracket(text).strip("：:；;,，、| ")
     return text[:MAX_VALUE_LEN]
 
 
@@ -312,6 +348,8 @@ def _add_candidate(
 ) -> bool:
     """写入一条候选值：按「去空白后相等」去重，并做类型合理性校验"""
     text: str = _clean_value(value)
+    if field in ("reportNo", "entrustNo", "taskNo", "sampleNo"):
+        text = _trim_number_value(text)
     key: str = _norm(text)
     if not key or len(bucket) >= limit:
         return False
@@ -709,6 +747,45 @@ def apply_evidence(
         corrected[field] = candidate
         conflicts.append(field)
     return corrected, sorted(set(conflicts))
+
+
+# 只有可信来源（表格单元格 / 表格键值 / 正文 KV 行）才允许回补结果，
+# fuzzy 来源是别名模糊匹配，值可能错位，不能直接写进最终字段
+_FILLABLE_SOURCES = frozenset({"table", "table_kv", "kv"})
+
+
+def fill_from_candidates(
+    data: Dict[str, Any], result: Optional[Dict[str, Any]]
+) -> Tuple[Dict[str, Any], List[str]]:
+    """候选回补：把「候选表已有值、但结构化结果为空的字段」补齐
+
+    `field_state()==mapped_missing` 的字段说明原文里确实解析到了值，只是没落到最终结构里；
+    若不回补，下游审核会把「抽取/映射缺陷」误判成「报告漏填」。
+    这里只采信高可信来源（表格/KV 行），跳过 fuzzy_* 以避免把模糊匹配的脏值写进结果。
+    返回 (补齐后的数据, 被回补的字段名)。
+    """
+    filled: List[str] = []
+    fields: Dict[str, List[Dict[str, Any]]] = (result or {}).get("fields") or {}
+    if not isinstance(data, dict) or not fields:
+        return data, filled
+    for field in FIELD_LABELS:
+        current: Any = data.get(field)
+        if current not in (None, "", [], {}):
+            continue
+        for item in fields.get(field) or []:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("source") or "") not in _FILLABLE_SOURCES:
+                continue
+            value: str = _clean_value(item.get("value"))
+            if field in ("reportNo", "entrustNo", "taskNo", "sampleNo"):
+                value = _trim_number_value(value)
+            if not value or not _value_acceptable(field, value):
+                continue
+            data[field] = value
+            filled.append(field)
+            break
+    return data, filled
 
 
 def field_state(field: str, result: Optional[Dict[str, Any]], value: Any = None, text: str = "") -> str:

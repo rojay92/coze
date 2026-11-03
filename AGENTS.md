@@ -417,6 +417,20 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
      → _drop_self_dismissed_items → _drop_page_rule_items
 ```
 
-### 遗留（本轮未处理）
-第255页表格通道取到的值本身被串行污染（`WA001JD04260110)中大智能科技股份有限公司对井`——括号截断 + 相邻单元格内容粘连），
-属 `_field_assembler` 的取值边界问题，需单独做「值截断修复 + 回补抽」，否则该字段在其他审核节点仍是空值。
+### 遗留问题已修复：取值串行污染 + 候选回补（`_field_assembler.py`）
+**根因**：`_clean_value()` 值边界取到「行尾」。双列/多段表格页会把右侧单元格拼进同一行，
+于是「委托单号」的值变成 `WA001JD04260110)中大智能科技股份有限公司对井`——开括号留在上一列、
+闭括号落在本值里，后方粘连了别的单元格内容。
+
+| 修复 | 说明 |
+|------|------|
+| `_cut_unbalanced_closing_bracket()`（新增） | 扫描值的括号栈，遇到**无配对开括号的闭括号**即判定为单元格边界，截断其后内容。`WA001JD04260110)中大智能…` → `WA001JD04260110` |
+| `_trim_number_value()`（新增） | 编号类字段（reportNo/entrustNo/taskNo/sampleNo）在 `_add_candidate` 写入前只取开头编号 token（字母/数字/连字符），`WA001JD04260110中大智能…` → `WA001JD04260110` |
+| `_clean_value()` | 在原有清洗后追加孤闭括号截断；不再把正常值误伤（配对括号、地址、日期均保持原样） |
+| `fill_from_candidates()`（新增） | **候选回补**：结构化结果为空但候选表有值的字段，用可信来源（`table`/`table_kv`/`kv`）直接补齐；`fuzzy`/`fuzzy_kv` 不采信，避免脏值入结果；已有值不覆盖 |
+| `structured_extract_node` 步骤 5.5 | 在编号/日期归一后、入库前调用 `fill_from_candidates()`，把 `mapped_missing` 字段补上，避免下游把「抽取缺陷」误判为「报告漏填」 |
+
+顺带修正 `structured_extract_node` 两处既有 pyright 报错：`result: dict` → `Dict[str, Any]`，`evidence_map` 取值改用中间变量 `evidence_raw` 收窄类型。
+
+**说明**：「通讯地址 / 代表人签字日期 / 检测费用」这类**委托书空槽**字段不在 `FIELD_LABELS` 目标字段表内，
+由 `_extract_quality_helper.find_empty_slots()` 动态定位，不走候选回补；该类误报由上面的**整页抑制**兜住。
