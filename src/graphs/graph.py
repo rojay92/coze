@@ -180,16 +180,14 @@ builder.add_edge(["number_extract", "structured_extract", "cover_extract"], "rep
 builder.add_edge("report_extract_group", "entrust_fetch")
 builder.add_edge("record_extract_group", "entrust_fetch")
 
-# 委托单获取与封面获取互不依赖（前者只需两侧抽取结果，后者只需报告编号）：并行取数
-builder.add_edge("report_extract_group", "cover_lims_fetch")
-builder.add_edge("record_extract_group", "cover_lims_fetch")
+# 串行取数（业务约束）：封面获取必须在委托单获取之后执行，禁止改为并行
+builder.add_edge("entrust_fetch", "cover_lims_fetch")
 
-# 两路取数汇聚 → 四类审核分组（透传节点）→ 子维度审核分支
-# 汇聚必须是列表边，保证分组节点在委托单与封面两路都完成后再执行
-builder.add_edge(["entrust_fetch", "cover_lims_fetch"], "basic_group")
-builder.add_edge(["entrust_fetch", "cover_lims_fetch"], "multi_group")
-builder.add_edge(["entrust_fetch", "cover_lims_fetch"], "compliance_group")
-builder.add_edge(["entrust_fetch", "cover_lims_fetch"], "qualification_group")
+# 两路取数完成 → 四类审核分组（透传节点）→ 子维度审核分支
+builder.add_edge("cover_lims_fetch", "basic_group")
+builder.add_edge("cover_lims_fetch", "multi_group")
+builder.add_edge("cover_lims_fetch", "compliance_group")
+builder.add_edge("cover_lims_fetch", "qualification_group")
 
 # 基础信息审核分组：basic_group 分发到原始记录侧 / 报告侧两个子分组
 builder.add_edge("basic_group", "origin_basic_group")
