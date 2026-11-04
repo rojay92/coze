@@ -7,6 +7,7 @@
     scan_batch → (还有批次) → scan_batch → ... → END
 """
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,8 +50,8 @@ SCOPE_ENUM = ("format", "language", "context")
 
 # 失败原因最多保留条数，避免状态膨胀
 MAX_ERRORS = 10
-# 单批次并发度
-BATCH_WORKERS = 4
+# 单批次并发度（可用环境变量 CHUNK_BATCH_WORKERS 覆盖，默认 6）
+BATCH_WORKERS = max(1, int(os.environ.get("CHUNK_BATCH_WORKERS", "6")))
 # 可疑引文前后保留的上下文字符数（用于构造精审窗口）
 SUSPECT_RADIUS = 240
 # 精审窗口文本总长上限（字符），超过则丢弃靠后的窗口

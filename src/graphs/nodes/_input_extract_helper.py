@@ -15,6 +15,7 @@ import re
 import uuid
 import zipfile
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image
 import pymupdf
@@ -30,6 +31,7 @@ from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.nodes._llm_helper import get_text_content
 from graphs.nodes._extract_quality_helper import is_lone_label_line, is_orphan_value_line
+from storage.database.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,64 @@ OCR_CFG_PATH = "config/report_parse_llm_cfg.json"
 MIN_PAGED_TEXT_LEN = 20
 # 标签-值就近重连的向前搜索行数（只做近距离、唯一候选的保守重连）
 _RECONNECT_LOOKAHEAD = 5
+
+# ---- 知识库入库去重：避免同一份文件被反复入库导致向量库膨胀、检索变噪 ----
+# 关闭方式：KNOWLEDGE_DEDUPE_ENABLED=0
+KNOWLEDGE_DEDUPE_ENABLED: bool = os.environ.get("KNOWLEDGE_DEDUPE_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+KNOWLEDGE_LEDGER_TABLE: str = os.environ.get("KNOWLEDGE_LEDGER_TABLE", "knowledge_ingest_ledger")
+
+
+def _knowledge_content_hash(text: str) -> str:
+    """内容指纹：忽略空白差异，保证同一份文件重复入库时指纹稳定一致"""
+    normalized: str = re.sub(r"\s+", "", str(text))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _ledger_lookup(digest: str) -> Optional[List[str]]:
+    """查入库台账：命中返回历史 doc_ids；未启用或查询异常返回 None（按未入库处理，保持原行为）"""
+    if not KNOWLEDGE_DEDUPE_ENABLED:
+        return None
+    try:
+        client = get_supabase_client()
+        response = client.table(KNOWLEDGE_LEDGER_TABLE).select("doc_ids,hit_count").eq("content_hash", digest).limit(1).execute()
+        rows: Any = getattr(response, "data", None)
+        if not isinstance(rows, list) or not rows:
+            return None
+        first: Any = rows[0]
+        row: Dict[str, Any] = first if isinstance(first, dict) else {}
+        raw_ids: Any = row.get("doc_ids")
+        doc_ids: List[str] = [str(i) for i in raw_ids if i] if isinstance(raw_ids, list) else []
+        hit_count: Any = row.get("hit_count")
+        _ledger_touch(digest, hit_count if isinstance(hit_count, int) else 0)
+        return doc_ids
+    except Exception as e:  # noqa: BLE001
+        # 台账表不存在/网络异常都不应影响主流程，按「未入库」继续
+        logger.warning(f"知识库入库台账查询失败，按未入库处理: {e}")
+        return None
+
+
+def _ledger_touch(digest: str, hit_count: int) -> None:
+    """命中台账时累加命中次数（失败静默，仅用于统计重复入库被省下的次数）"""
+    try:
+        client = get_supabase_client()
+        client.table(KNOWLEDGE_LEDGER_TABLE).update(
+            {"hit_count": hit_count + 1, "last_seen_at": datetime.now(timezone.utc).isoformat()}
+        ).eq("content_hash", digest).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"知识库入库台账命中计数更新失败（忽略）: {e}")
+
+
+def _ledger_record(digest: str, title: str, doc_ids: List[str]) -> None:
+    """入库成功后写台账；写失败仅告警，不影响主流程"""
+    if not KNOWLEDGE_DEDUPE_ENABLED:
+        return
+    try:
+        client = get_supabase_client()
+        client.table(KNOWLEDGE_LEDGER_TABLE).insert(
+            {"content_hash": digest, "doc_title": title, "doc_ids": doc_ids}
+        ).execute()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"知识库入库台账写入失败（不影响本次入库结果）: {e}")
 
 
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -435,11 +495,20 @@ def _parse_slot_inner(raw: str) -> str:
 
 
 def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
-    """将单份文本存入知识库（向量化存储），返回文档ID列表；空文本跳过"""
+    """将单份文本存入知识库（向量化存储），返回文档ID列表；空文本跳过
+
+    入库前按内容指纹查台账，已入库过的同一份文件直接复用历史文档ID，
+    不再重复向量化（避免同一报告重审 N 次就积 N 份文档，拖慢检索并引入噪声）。
+    """
     doc_ids: List[str] = []
     if not text or not str(text).strip():
         logger.info(f"{title}文本为空，跳过知识库存入")
         return doc_ids
+    digest: str = _knowledge_content_hash(str(text))
+    existed: Optional[List[str]] = _ledger_lookup(digest)
+    if existed is not None:
+        logger.info(f"{title}内容已入库（指纹 {digest[:12]}），跳过重复向量化，复用文档ID: {existed}")
+        return existed
     client = KnowledgeClient(config=Config(), ctx=ctx)
     doc = KnowledgeDocument(source=DataSourceType.TEXT, raw_data=str(text).strip(), uri=None, url=None)
     chunk_config = ChunkConfig(
@@ -455,6 +524,7 @@ def store_knowledge_doc(ctx: Context, text: str, title: str) -> List[str]:
     raw_ids = getattr(response, "doc_ids", None)
     if isinstance(raw_ids, list):
         doc_ids = [str(i) for i in raw_ids if i]
+    _ledger_record(digest, title, doc_ids)
     logger.info(f"{title}已存入知识库，文档ID: {doc_ids}")
     return doc_ids
 

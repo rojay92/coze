@@ -31,8 +31,8 @@ MAX_CHUNK_CHARS = 9000
 MIN_MEANINGFUL_CHARS = 40
 # 统计页数用的平均每页字符数（无页标记时用于估算页码）
 AVG_CHARS_PER_PAGE = 1200
-# 每个批次并发扫描的分片数
-BATCH_SIZE = 4
+# 每个批次并发扫描的分片数（可用环境变量 CHUNK_BATCH_SIZE 覆盖）
+BATCH_SIZE = max(1, int(os.environ.get("CHUNK_BATCH_SIZE", "4")))
 # 分片结构版本：切分参数（目标/硬上限字符数）变更时递增，读缓存时据此判断是否为旧结构缓存
 CHUNK_SCHEMA = 3
 

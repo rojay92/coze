@@ -95,6 +95,9 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
   - 两个新增状态字段名**刻意不叫 `extractStatus`**（编号/结构化分支与 `cover_extract` 并行，同名字段会触发并行写冲突，`test_graph_contract` 会拦截）
   - `report_extract_group` 新增**封面 vs 正文编号一致性留痕**：两者都非空且归一化后不同 → 写入 `reportData.numberConflict`（封面回填仍只在报告侧为空时生效）
 - **LLM 结果缓存**：`_llm_helper.call_review_llm` 内置结果缓存，键 = md5(model + 渲染后 sp + 渲染后 up)，落 `/tmp/llm_cache`，提示词/模型一改自动失效；环境变量 `LLM_CACHE_ENABLED=0` 可关闭、`LLM_CACHE_DIR` 可改目录。重跑/重试不再重复计费
+- **知识库入库去重（第二批）**：`store_knowledge_doc` 入库前按「去空白后的文本 sha256」查台账表 `knowledge_ingest_ledger`（`content_hash` / `doc_title` / `doc_ids` / `hit_count` / `last_seen_at`），命中直接复用历史 doc_ids、跳过向量化；台账读写异常一律降级为「按未入库处理」。关闭开关 `KNOWLEDGE_DEDUPE_ENABLED=0`，表名可用 `KNOWLEDGE_LEDGER_TABLE` 覆盖。
+- **分片并发与预筛阈值可配（第二批）**：`CHUNK_BATCH_SIZE`（默认4）、`CHUNK_BATCH_WORKERS`（默认6，原4）、`PRESCREEN_MIN_MEANINGFUL_CHARS`（默认80）、`PRESCREEN_MIN_INFO_DENSITY`（默认0.35）。
+- **输出预算收敛（第二批）**：JSON 审核类配置 `max_completion_tokens` 8000 → 3000；结构化抽取类 8000 → 4000；`chunk_scan` 保持 4000、预筛 600、槽位视觉 200（实测单次输出最大仅约 1.7KB，远低于新预算）。
 - **抽取入口防御**：`extract_inputs` 中知识库入库、候选装配、多列表格页探测、页级质量自检均改为 try/except 降级（`reportText` 为主产物，辅助能力失败不再让报告侧入口整体失败）
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）节点已合并入 `structured_extract`；封面判断与字段抽取已**再次拆分为独立节点 `cover_extract`**（编号唯一时与 `structured_extract` 并列，报告侧两路并行），`structured_extract` SP 已删除封面章节与 `coverData` 输出
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）

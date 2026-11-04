@@ -25,15 +25,15 @@ _PLACEHOLDER = re.compile(r"(TO\s*DO|X{2,}|待\s*填|待\s*定|待\s*补|N\s*/?\
 _UNDERLINE_BLANK = re.compile(r"[_＿]{4,}")
 # 编号结构（第 N 部分/条/项/章/节）
 _NUMBERED = re.compile(r"第\s*(\d{1,3})\s*(部分|条|项|章|节)")
-# 判定一个分片是否「有可审内容」的最小字符数
-MIN_MEANINGFUL_CHARS = 80
+# 判定一个分片是否「有可审内容」的最小字符数（环境变量 PRESCREEN_MIN_MEANINGFUL_CHARS 可覆盖）
+MIN_MEANINGFUL_CHARS = max(1, int(os.environ.get("PRESCREEN_MIN_MEANINGFUL_CHARS", "80")))
 # 重复行判定阈值
 MIN_DUPLICATE_LINES = 3
 MIN_DUPLICATE_LINE_LEN = 12
 # 编号重复/跳号触发阈值
 MIN_NUMBER_ANOMALY = 2
-# 有效信息占比阈值
-MIN_INFO_DENSITY = 0.35
+# 有效信息占比阈值（环境变量 PRESCREEN_MIN_INFO_DENSITY 可覆盖）
+MIN_INFO_DENSITY = min(1.0, max(0.0, float(os.environ.get("PRESCREEN_MIN_INFO_DENSITY", "0.35"))))
 
 # ---- 重复判定阈值（可通过 assets/rules/dup_check_cfg.json 覆盖）----
 # 注意：不能放 config/ —— 平台会把 config/*.json 全部当作大模型配置校验（要求 config/sp/up）
