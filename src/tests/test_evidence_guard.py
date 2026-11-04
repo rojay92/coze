@@ -371,3 +371,33 @@ def test_na_tokens_cover_common_placeholders():
         assert is_na_token(token) is True, token
     for token in ["张三", "ZJ-001", "工程师"]:
         assert is_na_token(token) is False, token
+
+
+# ---------------- 长报告：状态里只有 cache:// 引用，必须解引用 ----------------
+
+def test_cached_report_text_ref_is_resolved():
+    """长报告在状态中只存 cache://doc/report/<digest>，复核必须解引用才是全文
+
+    否则占位符核验(R8)与全文聚类(R5)会静默失效——这是线上「改了却没生效」的根因。
+    """
+    from graphs.nodes._doc_text_cache import TEXT_REF_PREFIX, read_doc_text, store_doc_text
+
+    pages = "【第1页】\n正文填充" + "x" * 200 + "\n【第3页】\n检测鉴定人   /   /   /\n" + "".join(
+        f"【第{i}页】\n正文填充内容{'x' * 200}\n" for i in range(4, 30)
+    )
+    ref = store_doc_text("report", pages)
+    assert ref.startswith(TEXT_REF_PREFIX), "长文本应转为缓存引用"
+    assert len(ref) < 100 and len(pages) > 4000
+
+    resolved = read_doc_text(ref)
+    assert resolved == pages, "解引用后必须是全文"
+
+    # 用引用字符串直接当正文 → 查不到 /，条目不剔除（复现线上失效）
+    item = _signer_item()
+    patched_raw, _ = guard_item(dict(item), {}, ref)
+    assert patched_raw != {}, "未解引用时命中不了占位符"
+
+    # 解引用后 → 正常剔除
+    patched, action = guard_item(dict(item), {}, resolved)
+    assert patched == {}
+    assert action["rule"] == "R8_不适用占位符熔断"

@@ -607,7 +607,10 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 |---|---|
 | `nodes/_evidence_guard_helper.py` | 纯函数内核，无 IO、无 LLM，可独立单测 |
 | `nodes/evidence_guard_node.py` | 图节点，串联 8 路审核结果 + `reportText` |
-| `graphs/state.py` | `EvidenceGuardInput` / `EvidenceGuardOutput`；`GlobalState` 新增 `guardReport`(str) / `guardStats`(dict) |
+| `graphs/state.py` | `EvidenceGuardInput` / `EvidenceGuardOutput`；`GlobalState` 新增 `guardReport`(str) / `guardStats`(dict)；`GraphOutput` 暴露 `guardStats` 便于确认闸门是否生效 |
+
+> **[CRITICAL] 长文本必须解引用**：`GlobalState.reportText` 在文本 ≥ `DOC_TEXT_CACHE_MIN_CHARS`(4000) 时只存 `cache://doc/report/<digest>` 引用。节点内**必须**用 `read_doc_text(state.reportText)` 取全文（与 `context_audit_node` / `date_logic_audit_node` / `rpt_standard_audit_node` 一致），直接 `str(state.reportText)` 会让 R8 占位符核验与 R5 全文聚类**静默失效**（取不到页标记与表格行，不报错、只不生效）。
+> 排查手法：看输出 `guardStats.reportChars` —— 若远小于报告实际字符数、且 `clusterFields=0`，说明拿到的是引用而非全文。
 
 ### 改动 1：空 diff 熔断（拦 aNo1）
 - `extract_diff_pair(summary)` 依次尝试 4 类句式：`将X误写为Y` / `X应为Y` / `X与Y不一致` / `X为A，Y为B`，优先取引号内内容；

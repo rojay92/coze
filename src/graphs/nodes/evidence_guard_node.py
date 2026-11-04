@@ -15,6 +15,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import EvidenceGuardInput, EvidenceGuardOutput
+from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._evidence_guard_helper import (
     CONSISTENT_FIELD_KEYS,
     build_clusters,
@@ -101,7 +102,9 @@ def evidence_guard_node(
         ("NoAudit", "原始记录编号编码审核", no_audit),
     ]
 
-    report_text = str(state.reportText or "")
+    # 长文本在状态中只存 cache://doc/report/<digest> 引用，必须解引用后才是全文，
+    # 否则占位符核验(R8)与全文聚类(R5)会因取不到页标记而静默失效
+    report_text = read_doc_text(state.reportText)
     cluster_fields = _collect_cluster_fields(raw_list)
     # 页眉/页脚是「全文应一致」的典型模板字段，即使本轮无相关条目也做一次聚类，
     # 用于识别「整篇都一致、被误报为不一致」的情况（对应线上 aNo1/aNo4 两类假阳性）
