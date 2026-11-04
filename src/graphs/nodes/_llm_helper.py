@@ -1,11 +1,12 @@
 """审核工作流 - LLM 调用与 JSON 解析公共辅助"""
+import hashlib
 import json
 import logging
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from jinja2 import Template
 from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import SystemMessage, HumanMessage
@@ -21,6 +22,11 @@ LLM_RETRY_BACKOFF_SECONDS = 1.5
 LLM_CALL_TIMEOUT_SECONDS = float(os.getenv("LLM_CALL_TIMEOUT_SECONDS", "180"))
 # 单节点内所有重试的总耗时预算（秒）
 LLM_TOTAL_BUDGET_SECONDS = float(os.getenv("LLM_TOTAL_BUDGET_SECONDS", "420"))
+
+# 结果级缓存：同一份文档 / 同一份提示词重复调用（重跑、失败重试、多节点共用片段）直接复用，
+# 缓存键 = md5(模型 + 渲染后的 sp + 渲染后的 up)，因此提示词或模型一改即自动失效，不会串结果。
+LLM_CACHE_DIR = os.getenv("LLM_CACHE_DIR", "/tmp/llm_cache")
+LLM_CACHE_ENABLED = os.getenv("LLM_CACHE_ENABLED", "1").strip().lower() not in ("0", "false", "no")
 
 # 模型档位 → 默认 model_id
 # 配置文件只声明「档位」（model_tier），真实 model_id 在此统一解析，便于按量级调档与整体切换模型。
@@ -68,6 +74,41 @@ def resolve_model_id(_cfg: Dict[str, Any], cfg_model: Any = "") -> str:
 
 class LLMInvokeError(RuntimeError):
     """大模型调用或输出解析失败（已重试仍失败）"""
+
+
+def _cache_key(model: str, sp_rendered: str, up_rendered: str) -> str:
+    """缓存键：模型 + 渲染后提示词（提示词/模型变更自动失效）"""
+    raw: str = f"{model}\n{sp_rendered}\n{up_rendered}"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def _read_cached_payload(key: str) -> Optional[Dict[str, Any]]:
+    """读取缓存的结构化结果；未开启、未命中、内容非法均返回 None"""
+    if not LLM_CACHE_ENABLED or not key:
+        return None
+    path: str = os.path.join(LLM_CACHE_DIR, f"{key}.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fd:
+            cached: Any = json.load(fd)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(cached, dict) and cached:
+        return cached
+    return None
+
+
+def _write_cached_payload(key: str, payload: Dict[str, Any]) -> None:
+    """写入缓存（失败只记日志，绝不影响主流程）"""
+    if not LLM_CACHE_ENABLED or not key or not payload:
+        return
+    path: str = os.path.join(LLM_CACHE_DIR, f"{key}.json")
+    try:
+        os.makedirs(LLM_CACHE_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fd:
+            json.dump(payload, fd, ensure_ascii=False)
+    except OSError as exc:
+        logger.warning("大模型结果缓存写入失败（忽略）：%s", exc)
+
 
 
 def get_text_content(content: Any) -> str:
@@ -270,6 +311,12 @@ def call_review_llm(
         HumanMessage(content=up_rendered),
     ]
 
+    cache_key: str = _cache_key(model, sp_rendered, up_rendered)
+    cached_payload: Optional[Dict[str, Any]] = _read_cached_payload(cache_key)
+    if cached_payload is not None:
+        logger.info("大模型结果缓存命中（key=%s），跳过实际调用", cache_key[:8])
+        return cached_payload
+
     last_error = ""
     attempts = max(1, int(max_attempts))
     deadline = time.monotonic() + LLM_TOTAL_BUDGET_SECONDS
@@ -295,6 +342,7 @@ def call_review_llm(
             payload = extract_json(text)
             if isinstance(payload, dict) and set(payload.keys()) == {"raw"}:
                 raise ValueError("模型输出无法解析为合法 JSON")
+            _write_cached_payload(cache_key, payload)
             return payload
         except FuturesTimeoutError:
             last_error = f"TimeoutError: 单次调用超过 {call_timeout:.0f} 秒"

@@ -1,5 +1,8 @@
 """报告侧抽取汇聚节点：收拢报告编号抽取 / 报告基础数据抽取 / 报告封面抽取三条并行分支，
 按「编号权威回填 → 封面缺失字段回填」顺序合并到报告结构化数据。"""
+import logging
+import re
+import unicodedata
 from typing import Any, Dict
 
 from langchain_core.runnables import RunnableConfig
@@ -7,6 +10,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ReportExtractGroupInput, ReportExtractGroupOutput
+
+logger = logging.getLogger(__name__)
 
 # 封面字段 → 报告结构化字段（仅在报告侧缺失时回填，保持原有字段完整度）
 _COVER_FILL_MAP: Dict[str, str] = {
@@ -25,6 +30,31 @@ _COVER_FILL_MAP: Dict[str, str] = {
 
 # 编号类字段：权威值来自编号抽取节点（统一变量），汇聚时覆盖基础数据抽取产出的暂定值
 _NUMBER_KEYS: tuple = ("reportNo", "entrustNo", "taskNo", "sampleNo")
+
+
+def _norm_no(value: Any) -> str:
+    """编号比较归一化：全半角、破折号、空白归一，字母忽略大小写"""
+    if value is None:
+        return ""
+    text: str = unicodedata.normalize("NFKC", str(value)).strip()
+    text = re.sub(r"[－—–−]", "-", text)
+    text = re.sub(r"\s+", "", text)
+    return text.casefold()
+
+
+def _detect_number_conflict(report_data: dict, cover_data: dict) -> Dict[str, Any]:
+    """比对封面与正文编号：两者都非空且归一化后不同时留痕，供编号审核/汇总提示人工确认"""
+    conflicts: Dict[str, Any] = {}
+    for key in _NUMBER_KEYS:
+        report_value: Any = report_data.get(key)
+        cover_value: Any = cover_data.get(key)
+        report_norm: str = _norm_no(report_value)
+        cover_norm: str = _norm_no(cover_value)
+        if report_norm and cover_norm and report_norm != cover_norm:
+            conflicts[key] = {"report": str(report_value).strip(), "cover": str(cover_value).strip()}
+    if conflicts:
+        logger.warning("封面与正文编号不一致（留痕待人工确认）：%s", conflicts)
+    return conflicts
 
 
 def _is_blank(value: Any) -> bool:
@@ -68,6 +98,10 @@ def _merge_cover_into_report(report_data: dict, cover_data: dict) -> dict:
 
     # 封面明确为封面时，记录封面识别结果，供后续审核节点追溯
     merged["cover"] = {"isCover": True, "coverData": cover_data}
+    # 封面 vs 正文编号一致性留痕：封面回填只在报告侧为空时生效，两者都非空且不一致时需人工确认
+    number_conflict: Dict[str, Any] = _detect_number_conflict(merged, cover_data)
+    if number_conflict:
+        merged["numberConflict"] = number_conflict
     return merged
 
 

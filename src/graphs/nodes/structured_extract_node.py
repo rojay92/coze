@@ -29,14 +29,14 @@ logger = logging.getLogger(__name__)
 _SPECIAL_KEYS = ("detectionStandards", "evidence")
 
 # 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
-# 仅保留「真正需要改名」的项；恒等字段（entrustUnit/testUnit/... 等）由步骤①原样保留，无需重复映射。
-# 语义重复的源键（engName、entrust_date）在步骤①不保留，统一由步骤②以驼峰目标键写入，避免同义并存。
+# 仅保留「真正需要改名」的项；恒等字段（engName/testUnit/... 等）由步骤①原样保留，无需重复映射。
+# 语义重复的源键（entrust_date）在步骤①不保留，统一由步骤②以驼峰目标键写入，避免同义并存。
 _FIELD_MAP = {
-    "engName": "engName",
     "entrust_date": "entrustDate",
-    "formDate": "formDate",
-    "receiveDate": "receiveDate",
 }
+
+# 需要强制收敛为字符串的字段（原恒等映射项：只做类型收敛，不改字段名）
+_STR_FIELDS: tuple = ("engName", "formDate", "receiveDate")
 
 # 封面字段（coverData）→ 报告结构化字段的补充映射已迁移至「报告封面抽取」节点 + 汇聚节点处理
 
@@ -191,6 +191,7 @@ def structured_extract_node(
 
     # 字段级锚点检索：文档开头（封面/依据）+ 关键字段锚点窗口 + 结尾（结论/签署），替代整篇尾截断
     result: Dict[str, Any] = {}
+    llm_error: str = ""
     if report_text and report_text.strip():
         # 候选表已覆盖大部分字段，正文片段退化为「补漏用」，因此可以显著压缩
         prompt_text: str = field_level_excerpt(report_text, head_chars=2400, tail_chars=600, anchor_chars=3000)
@@ -247,6 +248,11 @@ def structured_extract_node(
             structured_data[target_key] = [str(x) for x in raw_val]
         else:
             structured_data[target_key] = _safe_str(raw_val).strip()
+
+    # 2.5) 类型收敛：只做 str 归一，不改字段名（原恒等映射项）
+    for plain_key in _STR_FIELDS:
+        if plain_key in structured_data:
+            structured_data[plain_key] = _safe_str(structured_data.get(plain_key)).strip()
 
     # 3) 人员 / 仪器 / 检测依据
     structured_data["testUsers"] = _normalize_users(result.get("testUsers"))
@@ -328,4 +334,41 @@ def structured_extract_node(
         reportData=structured_data,
         dbStoreResult=db_store_result,
         reportDataMeta=report_data_meta,
+        structuredExtractStatus=_build_extract_status(report_text, candidates, structured_data, llm_error),
     )
+
+
+def _build_extract_status(
+    report_text: str,
+    candidates: dict,
+    structured_data: dict,
+    llm_error: str,
+) -> Dict[str, Any]:
+    """汇总结构化抽取状态，供下游区分「报告没填」与「抽取失败」，避免误判不合规。"""
+    coverage: dict = candidates.get("coverage", {}) if isinstance(candidates, dict) else {}
+    filled_count: int = len([key for key in structured_data.keys() if _safe_str(structured_data.get(key)).strip()])
+    status: str = "ok"
+    message: str = ""
+    if not report_text or not report_text.strip():
+        status = "empty"
+        message = "报告文本为空"
+    elif llm_error and filled_count == 0:
+        status = "failed"
+        message = llm_error
+    elif filled_count == 0:
+        status = "empty"
+        message = "模型未返回可解析的字段"
+    logger.info(
+        "结构化抽取状态：%s（有效字段 %d 个，候选覆盖 %s/%s）%s",
+        status,
+        filled_count,
+        coverage.get("filled", 0),
+        coverage.get("total", 0),
+        f"，原因：{message}" if message else "",
+    )
+    return {
+        "status": status,
+        "message": message,
+        "filledFields": filled_count,
+        "candidateCoverage": coverage.get("filled", 0),
+    }

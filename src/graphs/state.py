@@ -35,6 +35,8 @@ class GlobalState(BaseModel):
     reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：抽取结果中存在多个不同报告编号时为 True")
     reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
+    numberExtractStatus: dict = Field(default={}, description="编号抽取状态（number_extract 产出）：{status: ok|empty|failed, message, source(candidates/llm/mixed), numberCount}，供下游区分「报告没填」与「抽取失败」")
+    structuredExtractStatus: dict = Field(default={}, description="报告结构化抽取状态（structured_extract 产出）：{status: ok|empty|failed, message, filledFields, candidateCoverage}，供下游区分「报告没填」与「抽取失败」")
     sourceDataExtractDone: str = Field(default="", description="源数据提取完成标记（source_data_extract 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
@@ -228,6 +230,7 @@ class NumberExtractInput(BaseModel):
     """编号抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
+    reportCandidates: dict = Field(default={}, description="报告字段候选表（上游确定性解析的编号候选值），四类编号全部命中时直接取值、不调用大模型")
 
 
 class NumberExtractOutput(BaseModel):
@@ -240,6 +243,7 @@ class NumberExtractOutput(BaseModel):
     reportNoConflict: bool = Field(default=False, description="报告编号是否冲突：抽取结果中存在多个不同报告编号时为 True")
     reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
+    numberExtractStatus: dict = Field(default={}, description="编号抽取状态：{status: ok|empty|failed, message, source(candidates/llm/mixed), numberCount}，供下游区分「报告没填」与「抽取失败」（字段名与并行分支输出保持唯一，避免并行写冲突）")
 
 
 class StructuredExtractInput(BaseModel):
@@ -252,6 +256,7 @@ class StructuredExtractInput(BaseModel):
     entrustNo: str = Field(default="", description="委托编号（编号抽取节点产出）")
     taskNo: str = Field(default="", description="任务编号（编号抽取节点产出）")
     sampleNo: str = Field(default="", description="样品编号（编号抽取节点产出）")
+    extractionQuality: dict = Field(default={}, description="上游报告抽取质量报告（可疑页/空槽未核实等），用于识别抽取残缺并标注抽取状态")
 
 
 class StructuredExtractOutput(BaseModel):
@@ -259,6 +264,7 @@ class StructuredExtractOutput(BaseModel):
     reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据（基础信息+检测依据标准，不含封面）")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
     reportDataMeta: dict = Field(default={}, description="字段级回验结果：每个抽取值是否能在原文逐字命中、命中所在页码，用于识别错配/幻觉")
+    structuredExtractStatus: dict = Field(default={}, description="结构化抽取状态：{status: ok|empty|failed, message, filledFields, candidateCoverage}，供下游区分「报告没填」与「抽取失败」（字段名与并行分支输出保持唯一，避免并行写冲突）")
 
 
 class CoverExtractInput(BaseModel):
@@ -703,6 +709,7 @@ class ReportExtractGroupOutput(BaseModel):
     """报告侧抽取汇聚节点输出"""
     reportData: dict = Field(default={}, description="编号权威回填 + 封面缺失字段回填后的报告结构化数据")
     coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
+    numberConflict: dict = Field(default={}, description="编号口径冲突：{reportNo: {cover, text, message}}，封面与正文报告编号归一化后不一致时置位，供汇总阶段提示人工确认")
     ok: bool = Field(default=True, description="汇聚通过标记")
 
 

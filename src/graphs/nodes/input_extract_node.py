@@ -75,24 +75,43 @@ def extract_inputs_node(
         table_fields = extract_table_fields(state.reportfiles, report_text, tables)
         # 字段候选装配：把 KV 行 / 表格单元格 / 标准编号整理成「目标字段→候选值（带页码）」，
         # 让结构化抽取从「整篇找字段」变为「在候选表里选值 + 归一」，从机制上消除错配与改写
-        report_candidates = build_candidates(report_text, table_fields, tables)
-        report_candidates = augment_missing(report_text, report_candidates, table_fields)
+        # 候选表是增强项：装配失败不能连带丢掉已成功提取的 reportText，降级为空表继续
+        try:
+            report_candidates = build_candidates(report_text, table_fields, tables)
+            report_candidates = augment_missing(report_text, report_candidates, table_fields)
+        except Exception as e:  # noqa: BLE001 - 候选装配失败降级，不阻断主链路
+            logger.error("字段候选装配失败（降级为空候选表，抽取改走纯文本路径）：%s", e)
+            report_candidates = {}
         # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
         # 多列表格页单独标记：这类页文本层按视觉行拼接，文字「错位」多为抽取伪影，审核侧据此降级待确认
-        table_layout_pages = detect_table_layout_pages(state.reportfiles) if is_pdf_file(state.reportfiles) else []
+        table_layout_pages: list = []
+        if is_pdf_file(state.reportfiles):
+            try:
+                table_layout_pages = detect_table_layout_pages(state.reportfiles)
+            except Exception as e:  # noqa: BLE001 - 多列表格页探测失败仅影响降级提示
+                logger.warning("多列表格页探测失败（不影响抽取）：%s", e)
         unresolved_slots = repair.get("unresolved")
-        extraction_quality = page_quality_report(
-            report_text,
-            alt_texts,
-            find_empty_slots(report_text),
-            int(repair.get("fill_count", 0) or 0),
-            unresolved_slots if isinstance(unresolved_slots, list) else None,
-            table_layout_pages,
-        )
+        try:
+            extraction_quality = page_quality_report(
+                report_text,
+                alt_texts,
+                find_empty_slots(report_text),
+                int(repair.get("fill_count", 0) or 0),
+                unresolved_slots if isinstance(unresolved_slots, list) else None,
+                table_layout_pages,
+            )
+        except Exception as e:  # noqa: BLE001 - 质量自检失败不阻断抽取
+            logger.warning("页级抽取质量自检失败（不影响抽取）：%s", e)
+            extraction_quality = {}
 
     report_library = []
     if report_text and report_text.strip():
-        report_library = store_knowledge_doc(ctx, report_text, "报告")
+        # 知识库是辅助能力：入库失败不应让整个报告侧入口失败（reportText 才是主产物）
+        try:
+            report_library = store_knowledge_doc(ctx, report_text, "报告")
+        except Exception as e:  # noqa: BLE001 - 知识库异常降级
+            logger.error("报告文本入库失败（降级为空知识库，reportText 仍可用）：%s", e)
+            report_library = []
 
     report_id = build_report_id(report_text)
     coverage: dict = (report_candidates or {}).get("coverage") or {}
