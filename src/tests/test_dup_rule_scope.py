@@ -72,6 +72,33 @@ def test_header_line_excluded_by_keyword() -> None:
     assert [signal for signal in rule_signals(text, spans) if "重复" in signal] == []
 
 
+def test_two_page_chunk_footer_not_judged_as_duplicate() -> None:
+    """分片只含两页时（如第6、7页），相邻两页的「公司名+网址」页脚不得判为正文重复"""
+    footer_a = "中大智能科技股份有限公司                             www.zdjtcm.com"
+    footer_b = "中大智能科技股份有限公司                                        www.zdjtcm.com"
+    pages = [
+        "井湾子家具城 C 座外观照一\n图 1-1 电力隧道与井湾子家具城平面位置图\n" + footer_a,
+        "该房屋基本情况如表5-1所示，建筑平面示意图详见报告附图第7.1节。\n" + footer_b,
+    ]
+    text, spans = _build_doc(pages)
+    assert "中大智能科技股份有限公司www.zdjtcm.com" in fixed_line_keys(text, spans, min_pages=3, edge_lines=3)
+    assert data_duplicate_groups(text, spans) == []
+
+
+def test_two_page_chunk_body_duplicate_still_detected() -> None:
+    """正文逐字重复（跨两页）仍必须命中，不能被固定行规则误伤"""
+    body = "检测结果表明该房屋部分构件存在明显开裂，裂缝宽度已超过规范限值要求。"
+    pages = [
+        "第一页正文内容若干行。\n" + body + "\n页尾一\n页尾二\n页尾三",
+        "第二页正文内容若干行。\n" + body + "\n页尾一\n页尾二\n页尾三",
+    ]
+    text, spans = _build_doc(pages)
+    groups = data_duplicate_groups(text, spans)
+    assert len(groups) == 1
+    assert groups[0]["real_pages"] == [1, 2]
+    assert groups[0]["evidence"] == "verbatim"
+
+
 # ---------------- 2. 指纹不碰撞 ----------------
 
 

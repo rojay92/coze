@@ -141,6 +141,10 @@ def iter_lines_with_page(
     return result
 
 
+# 行内句读：带句读的多为正文语句，不带句读的多为页眉/页脚（公司名、网址、报告名）
+_SENTENCE_PUNCT_RE = re.compile(r"[。；;！!？?]")
+
+
 def fixed_line_keys(
     text: str,
     page_spans: List[Dict[str, Any]],
@@ -151,23 +155,43 @@ def fixed_line_keys(
 
     单靠关键词（报告编号/页码）无法覆盖「××公司 检测报告」「××普查报告（续）」这类页眉，
     因此改用「位置 + 跨页频次」判定，避免把所有每页都出现的行当成复制粘贴的正文。
+
+    判定两条通道，满足其一即视为固定行：
+    1. 在 ≥ min_pages 个不同页的页首页尾出现（整篇都会带页眉页脚的报告）；
+    2. **只在**页首页尾出现、跨 ≥ 2 页且行内不带句读（公司名+网址这类页脚形态）：
+       分片只含两页时页脚也只出现两次，若仍要求 3 页，就会把「相邻两页页脚」
+       误判成正文重复；同时用「无句读」兜底，避免正文整段落在短页页边时被误排除。
     """
-    per_page: Dict[int, List[str]] = {}
+    per_page: Dict[int, List[Tuple[str, str]]] = {}
     for _offset, line, page in iter_lines_with_page(text, page_spans):
         if page <= 0 or not line:
             continue
-        per_page.setdefault(page, []).append(_normalize_fingerprint(line))
-    if len(per_page) < min_pages:
-        return set()
-    counts: Dict[str, int] = {}
-    for _page, lines in per_page.items():
-        if not lines:
+        fingerprint: str = _normalize_fingerprint(line)
+        if not fingerprint:
             continue
-        edge: List[str] = lines[:edge_lines] + lines[-edge_lines:]
-        for fingerprint in set(edge):
-            if fingerprint:
-                counts[fingerprint] = counts.get(fingerprint, 0) + 1
-    return {fingerprint for fingerprint, count in counts.items() if count >= min_pages}
+        per_page.setdefault(page, []).append((fingerprint, line))
+    if len(per_page) < 2:
+        return set()
+    edge_counts: Dict[str, int] = {}
+    body_pages: Dict[str, Set[int]] = {}
+    bare_pages: Dict[str, bool] = {}
+    for page, entries in per_page.items():
+        edge_entries: List[Tuple[str, str]] = entries[:edge_lines] + entries[-edge_lines:]
+        edge: Set[str] = {fingerprint for fingerprint, _line in edge_entries}
+        for fingerprint, raw_line in edge_entries:
+            bare_pages[fingerprint] = bare_pages.get(fingerprint, True) and not _SENTENCE_PUNCT_RE.search(raw_line)
+        for fingerprint in edge:
+            edge_counts[fingerprint] = edge_counts.get(fingerprint, 0) + 1
+        for fingerprint in {fingerprint for fingerprint, _line in entries}:
+            if fingerprint not in edge:
+                body_pages.setdefault(fingerprint, set()).add(page)
+    fixed: Set[str] = {fingerprint for fingerprint, count in edge_counts.items() if count >= min_pages}
+    fixed |= {
+        fingerprint
+        for fingerprint, count in edge_counts.items()
+        if count >= 2 and fingerprint not in body_pages and bare_pages.get(fingerprint, False)
+    }
+    return fixed
 
 
 # 行首编号前缀（「第8部分第6条：」「第3条、」等），做重复指纹前先剔除，
