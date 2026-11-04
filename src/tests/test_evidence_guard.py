@@ -10,6 +10,8 @@ import json
 from typing import Any, Dict, List
 
 from graphs.nodes._evidence_guard_helper import (
+    is_na_row,
+    is_na_token,
     build_clusters,
     cluster_field,
     evidence_pair,
@@ -310,3 +312,62 @@ def test_semantic_with_missing_element_not_weak():
     patched, action = guard_item(item, {})
     assert patched["match"] == "不通过"
     assert action == {}
+
+
+# ---------------- R8：不适用占位符熔断 ----------------
+
+_NA_REPORT = (
+    "【第1页】\n报告编号：BA001JD04260110\n"
+    "【第3页】\n检测鉴定人   /   /   /\n检测人  张三  工程师  ZJ-001  张三\n"
+)
+_BLANK_REPORT = "【第1页】\n报告编号：BA001JD04260110\n【第3页】\n检测鉴定人\n"
+
+
+def _signer_item():
+    return {
+        "aNo": 2,
+        "field": "检测鉴定人",
+        "type": "字段缺失",
+        "match": "待确认",
+        "summary": (
+            "第3页签字表中检测鉴定人对应姓名、职业资格/职称证书编号、职称字段值为空；"
+            "签字/签名/盖章通常为手写或图片，PDF 文本层无法判定是否已签，需人工复核"
+        ),
+    }
+
+
+def test_na_placeholder_rejects_missing_field():
+    """/ 表示该栏不适用，签名为空属正常约定 → 必须撤销「字段缺失」，而不是转人工"""
+    patched, action = guard_item(_signer_item(), {}, _NA_REPORT)
+    assert patched == {}, "占位符行不应保留任何结论"
+    assert action["action"] == "reject"
+    assert action["rule"] == "R8_不适用占位符熔断"
+
+
+def test_real_blank_still_goes_to_manual_review():
+    """真空白（无占位符）不得被 R8 放行，仍应转人工复核"""
+    patched, action = guard_item(_signer_item(), {}, _BLANK_REPORT)
+    assert patched != {}
+    assert patched["type"] == "人工复核"
+    assert action["rule"] == "R3_能力边界改归类"
+
+
+def test_no_report_text_keeps_previous_behaviour():
+    """无原文时无法核验占位符，行为必须与改造前一致（转人工），不得误撤"""
+    patched, action = guard_item(_signer_item(), {})
+    assert patched["match"] == "待确认"
+    assert action["rule"] == "R3_能力边界改归类"
+
+
+def test_na_row_requires_multiple_placeholder_columns():
+    """单列取值 / 不足以判定「整行不适用」，避免把真实字段值放行"""
+    assert is_na_row("/   /   /") is True
+    assert is_na_row("/") is False
+    assert is_na_row("张三  工程师  ZJ-001") is False
+
+
+def test_na_tokens_cover_common_placeholders():
+    for token in ["/", "／", "-", "—", "无", "N/A", "不适用", "无需", "  "]:
+        assert is_na_token(token) is True, token
+    for token in ["张三", "ZJ-001", "工程师"]:
+        assert is_na_token(token) is False, token

@@ -115,7 +115,7 @@ def evidence_guard_node(
     guarded: Dict[str, str] = {}
 
     for field_name, label, raw in raw_list:
-        patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters)
+        patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters, report_text)
         guarded[field_name] = patched_raw
         for key in total_stats:
             total_stats[key] += int(source_stats.get(key, 0) or 0)

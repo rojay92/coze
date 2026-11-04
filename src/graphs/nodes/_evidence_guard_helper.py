@@ -30,6 +30,16 @@ RULE_TYPO_NO_PAIR = "R4_错别字无配对证据"
 RULE_CLUSTER_PASS = "R5_全文聚类唯一簇"
 RULE_CLUSTER_OUTLIER = "R6_全文聚类离群页"
 RULE_SEMANTIC_WEAK = "R7_语义类依据缺失"
+RULE_NA_PLACEHOLDER = "R8_不适用占位符熔断"
+
+# 不适用占位符：签字表/信息表中 "/" "-" "无" "N/A" 等表示该栏不适用，
+# 后续签名留空属正常业务约定，不能判为「字段缺失」。
+_NA_TOKENS: set = {
+    "", "/", "\\", "-", "—", "–", "－", "无", "空", "略",
+    "n/a", "na", "不适用", "不涉及", "无需", "不填", "空项", "无此项",
+}
+# 注意：分隔符中刻意不含 "/"，避免把占位符本身切碎
+_NA_SPLIT_RE = re.compile(r"[\s|｜丨,，;；、]+")
 
 # 语义类结论（必须有「改写建议」或「缺失要素」才够格判「不通过」）
 SEMANTIC_TYPES = {
@@ -340,6 +350,77 @@ def audit_sub_issues(summary: str) -> Tuple[List[str], List[int]]:
     return subs, weak
 
 
+def _na_key(value: Any) -> str:
+    """占位符专用归一化：只做全角转半角 + 去首尾空白 + 小写，保留符号本身
+
+    不能复用 norm_text——它会删除标点，导致「/」「-」被吞掉而无法识别占位符。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    out_chars: List[str] = []
+    for char in text:
+        code = ord(char)
+        if code == 0x3000:
+            code = 0x20
+        elif 0xFF01 <= code <= 0xFF5E:
+            code -= 0xFEE0
+        out_chars.append(chr(code))
+    return "".join(out_chars).strip().lower()
+
+
+def is_na_token(value: Any) -> bool:
+    """判断单个取值是否为「不适用」占位符（/、-、无、N/A 等）"""
+    return _na_key(value) in _NA_TOKENS
+
+
+def is_na_row(row_text: str) -> bool:
+    """判断整行取值是否「全部为不适用占位符」
+
+    典型场景：签字表「检测鉴定人 | / | / | / | <空白>」——内容为 / 表示该行人员不适用，
+    后续签名留空是正常业务约定，不能判「字段缺失」。
+    """
+    text = str(row_text or "").strip()
+    if not text:
+        return False
+    tokens = [token for token in _NA_SPLIT_RE.split(text) if token]
+    if not tokens:
+        return False
+    # 至少要有 2 个占位符列，避免把单列的真实取值误判为「整行不适用」
+    if len(tokens) < 2:
+        return False
+    return all(is_na_token(token) for token in tokens)
+
+
+def find_field_row_value(report_text: str, field: str, pages: List[int]) -> str:
+    """在指定页（未指定则全篇）定位「字段名」所在行，返回字段名之后的内容
+
+    返回空串表示未定位到该行（抽取不到），调用方必须视为「不可判定」，
+    绝不能当成「不适用」——否则会把真实的字段缺失放行。
+    """
+    name = str(field or "").strip()
+    if not name or not str(report_text or "").strip():
+        return ""
+    segments = split_pages(report_text)
+    if not segments:
+        return ""
+    if pages:
+        scoped = [(no, text) for no, text in segments if no in pages]
+        if scoped:
+            segments = scoped
+    for _, page_text in segments:
+        for line in str(page_text or "").splitlines():
+            row = line.strip()
+            if not row or name not in row:
+                continue
+            index = row.find(name)
+            rest = row[index + len(name):]
+            rest = rest.strip(" \u3000:：|｜丨\t")
+            if rest:
+                return rest
+    return ""
+
+
 def split_pages(report_text: str) -> List[Tuple[int, str]]:
     """按【第N页】标记切页，返回 [(页号, 页文本)]；无标记时返回整篇单页"""
     text = str(report_text or "")
@@ -514,7 +595,11 @@ def _slim_action(item: Dict[str, Any], action: str, rule: str, reason: str, evid
     return record
 
 
-def guard_item(item: Dict[str, Any], clusters: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def guard_item(
+    item: Dict[str, Any],
+    clusters: Dict[str, Dict[str, Any]],
+    report_text: str = "",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """复核单条审核结论
 
     返回 (处理后的条目, 留痕)。留痕为空 dict 表示原样保留。
@@ -529,6 +614,29 @@ def guard_item(item: Dict[str, Any], clusters: Dict[str, Dict[str, Any]]) -> Tup
     summary = _item_text(item)
     item_type = str(item.get("type", "") or "")
     current_match = normalize_match(item.get("match", ""))
+
+    # ---- R8：不适用占位符熔断（「字段缺失」最大的假阳性来源）----
+    # 签字表/信息表中该行取值是 "/" "-" "无" 等占位符时，表示该栏不适用，
+    # 其后的签名为空属正常业务约定 → 不是缺陷，连「待确认」都不应保留。
+    # 置于 R3 之前：先判断「本就不适用」，再判断「是否机器读不到」。
+    if report_text and (
+        "缺失" in item_type
+        or any(word in summary for word in ("为空", "空白", "未填写", "值为空", "空缺"))
+    ):
+        field = str(item.get("field", "") or "")
+        rows: List[str] = [field]
+        rows.extend(str(part).strip() for part in re.split(r"[、,，;；]", field) if str(part).strip())
+        for row_name in rows:
+            row_value = find_field_row_value(report_text, row_name, page_refs(summary))
+            if row_value and is_na_row(row_value):
+                return {}, _slim_action(
+                    item,
+                    "reject",
+                    RULE_NA_PLACEHOLDER,
+                    f"「{row_name}」该行取值为不适用占位符（{row_value}），"
+                    "本栏不适用、无需填写与签名，字段缺失不成立",
+                    {"row_value": row_value},
+                )
 
     # ---- R3：能力边界（手写/图片/文本层不可读）不得计入缺陷类 ----
     # 置于最前：即使结论已是「待确认」，也要把类型从缺陷类改为「人工复核」，
@@ -659,6 +767,7 @@ def _iter_items(payload: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]
 def guard_payload(
     payload: Any,
     clusters: Dict[str, Dict[str, Any]],
+    report_text: str = "",
 ) -> Tuple[Any, List[Dict[str, Any]], Dict[str, int]]:
     """复核单个审核结果对象，返回 (修正后对象, 留痕列表, 统计)
 
@@ -674,7 +783,7 @@ def guard_payload(
         if not dict_items:
             return payload, actions, stats
         wrapper: Dict[str, Any] = {"non_compliant_items": dict_items}
-        patched_wrapper, actions, stats = guard_payload(wrapper, clusters)
+        patched_wrapper, actions, stats = guard_payload(wrapper, clusters, report_text)
         return patched_wrapper.get("non_compliant_items", []), actions, stats
     if not isinstance(payload, dict):
         return payload, actions, stats
@@ -684,7 +793,7 @@ def guard_payload(
         kept: List[Dict[str, Any]] = []
         for item in items:
             stats["total"] += 1
-            patched, action = guard_item(item, clusters)
+            patched, action = guard_item(item, clusters, report_text)
             if action:
                 actions.append(action)
                 if action.get("action") == "reject":
@@ -710,6 +819,7 @@ def guard_audit_json(
     raw: Any,
     source: str,
     clusters: Dict[str, Dict[str, Any]],
+    report_text: str = "",
 ) -> Tuple[str, List[Dict[str, Any]], Dict[str, int]]:
     """复核 JSON 字符串形式的审核结果
 
@@ -725,7 +835,7 @@ def guard_audit_json(
     if not isinstance(payload, (dict, list)):
         return raw, [], stats
 
-    patched, actions, stats = guard_payload(payload, clusters)
+    patched, actions, stats = guard_payload(payload, clusters, report_text)
     # 未产生任何动作且结构未变 → 原样返回，避免无谓的重新序列化
     if not actions and patched == payload:
         return raw, [], stats
