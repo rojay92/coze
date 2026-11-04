@@ -29,6 +29,39 @@ RULE_CAPABILITY = "R3_能力边界改归类"
 RULE_TYPO_NO_PAIR = "R4_错别字无配对证据"
 RULE_CLUSTER_PASS = "R5_全文聚类唯一簇"
 RULE_CLUSTER_OUTLIER = "R6_全文聚类离群页"
+RULE_SEMANTIC_WEAK = "R7_语义类依据缺失"
+
+# 语义类结论（必须有「改写建议」或「缺失要素」才够格判「不通过」）
+SEMANTIC_TYPES = {
+    "语句不通",
+    "表述不完整",
+    "语句错误",
+    "表述不清",
+    "语义不清",
+    "语病",
+}
+
+# 改写建议标记：出现即说明已给出「应该改成什么」
+REWRITE_HINTS = ("应为", "应改为", "建议改为", "可改为", "修改为", "更正为", "拟改为")
+
+# 缺失要素标记：出现即说明已给出「缺什么」，依据可追溯
+# 注意：不能用单字「缺」，否则「缺陷描述」会被误判为已说明缺失要素
+MISSING_ELEMENT_HINTS = (
+    "缺少",
+    "缺失",
+    "缺漏",
+    "未说明",
+    "未注明",
+    "未标明",
+    "未给出",
+    "应补充",
+    "应包含",
+    "应注明",
+    "应标明",
+)
+
+# 多问题合并条目：「1) ... 2) ... 3) ...」或「① ② ③」
+_SUB_ISSUE_SPLIT_RE = re.compile(r"(?:^|[；;，,\s])\s*(?:\d{1,2}\s*[)）、.]|[①②③④⑤⑥⑦⑧⑨⑩])")
 
 # 需要证据支撑的「否定类」类型（用于判定是否需要 diff）
 JUDGEMENT_TYPES = {
@@ -259,6 +292,52 @@ _REPORT_NO_RE = re.compile(r"报告编号\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-�
 _NO_LINE_RE = re.compile(r"编号[^\n]{0,10}?[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-—_/.]{3,40})")
 # 全文应一致的字段关键词（命中才做聚类，避免把正文内容当模板值）
 CONSISTENT_FIELD_KEYS = ("页眉", "页脚", "报告编号", "文档编号", "编号")
+
+
+def split_sub_issues(summary: str) -> List[str]:
+    """拆分「一条结论塞多个问题」的摘要，返回各子项文本
+
+    典型输入：'共 3 处：1) 第144页…；2) 第210页…；3) 第213页…'
+    无法拆出 2 项及以上时返回空列表，调用方按单问题处理。
+    """
+    if not isinstance(summary, str) or not summary:
+        return []
+    raw_parts = _SUB_ISSUE_SPLIT_RE.split(summary)
+    parts: List[str] = []
+    for part in raw_parts:
+        if not isinstance(part, str):
+            continue
+        text = part.strip(" 　；;，,。：:")
+        if len(text) < 6:
+            continue
+        if re.fullmatch(r"共\s*\d+\s*处[：:]?", text):
+            continue
+        parts.append(text)
+    return parts if len(parts) >= 2 else []
+
+
+def has_rewrite_hint(text: str) -> bool:
+    """子项是否给出了「应该改成什么」"""
+    return any(hint in text for hint in REWRITE_HINTS)
+
+
+def has_missing_hint(text: str) -> bool:
+    """子项是否说清了「缺什么要素」"""
+    return any(hint in text for hint in MISSING_ELEMENT_HINTS)
+
+
+def audit_sub_issues(summary: str) -> Tuple[List[str], List[int]]:
+    """逐处核验语义类结论的证据强度
+
+    返回 (子项列表, 依据不足的子项序号)，序号从 1 开始；无法拆分时返回 ([], [])。
+    依据不足 = 既没给「应该改成什么」，也没说「缺什么要素」。
+    """
+    subs = split_sub_issues(summary)
+    weak: List[int] = []
+    for index, sub in enumerate(subs, 1):
+        if not has_rewrite_hint(sub) and not has_missing_hint(sub):
+            weak.append(index)
+    return subs, weak
 
 
 def split_pages(report_text: str) -> List[Tuple[int, str]]:
@@ -533,6 +612,37 @@ def guard_item(item: Dict[str, Any], clusters: Dict[str, Dict[str, Any]]) -> Tup
                 "错别字结论未给出可核对的错字/正字配对，依据不足",
             )
 
+    # ---- R7：语义类结论必须逐处给出「改写建议」或「缺失要素」 ----
+    if item_type in SEMANTIC_TYPES:
+        subs, weak = audit_sub_issues(summary)
+        if subs and weak:
+            if len(weak) == len(subs):
+                patched = dict(item)
+                patched["match"] = "待确认"
+                patched["summary"] = (
+                    f"{summary}（共 {len(subs)} 处均未给出改写建议或缺失要素说明，依据不足，转人工确认）"
+                )
+                return patched, _slim_action(
+                    patched,
+                    "downgrade",
+                    RULE_SEMANTIC_WEAK,
+                    f"{len(subs)} 处语义类问题均未给出可核对的改写建议或缺失要素，依据不足",
+                    {"subIssues": len(subs), "weakSubs": weak},
+                )
+            weak_text = "、".join(str(index) for index in weak)
+            patched = dict(item)
+            patched["summary"] = (
+                f"{summary}（复核提示：第 {weak_text} 处未给出改写建议或缺失要素说明，"
+                "依据不足，建议人工确认）"
+            )
+            return patched, _slim_action(
+                patched,
+                "keep",
+                RULE_SEMANTIC_WEAK,
+                f"第 {weak_text} 处语义类问题无改写建议/缺失要素，已标注待人工确认",
+                {"subIssues": len(subs), "weakSubs": weak},
+            )
+
     return item, {}
 
 
@@ -547,12 +657,25 @@ def _iter_items(payload: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]
 
 
 def guard_payload(
-    payload: Dict[str, Any],
+    payload: Any,
     clusters: Dict[str, Dict[str, Any]],
-) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Dict[str, int]]:
-    """复核单个审核结果对象，返回 (修正后对象, 留痕列表, 统计)"""
+) -> Tuple[Any, List[Dict[str, Any]], Dict[str, int]]:
+    """复核单个审核结果对象，返回 (修正后对象, 留痕列表, 统计)
+
+    兼容两种形态：
+    - dict 结果对象（含 non_compliant_items / details / comparisons 列表）；
+    - 顶层条目数组（部分审核链路直接输出数组，无外壳字段），按 non_compliant_items 处理，
+      输出保持数组形态，避免破坏下游对该字段的既有解析。
+    """
     stats = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
     actions: List[Dict[str, Any]] = []
+    if isinstance(payload, list):
+        dict_items = [item for item in payload if isinstance(item, dict)]
+        if not dict_items:
+            return payload, actions, stats
+        wrapper: Dict[str, Any] = {"non_compliant_items": dict_items}
+        patched_wrapper, actions, stats = guard_payload(wrapper, clusters)
+        return patched_wrapper.get("non_compliant_items", []), actions, stats
     if not isinstance(payload, dict):
         return payload, actions, stats
 
@@ -599,10 +722,13 @@ def guard_audit_json(
         payload = json.loads(raw)
     except (json.JSONDecodeError, TypeError, ValueError):
         return raw, [], stats
-    if not isinstance(payload, dict):
+    if not isinstance(payload, (dict, list)):
         return raw, [], stats
 
     patched, actions, stats = guard_payload(payload, clusters)
+    # 未产生任何动作且结构未变 → 原样返回，避免无谓的重新序列化
+    if not actions and patched == payload:
+        return raw, [], stats
     for action in actions:
         action["source"] = source
     try:

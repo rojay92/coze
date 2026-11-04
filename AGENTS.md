@@ -623,7 +623,9 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | R3 | 摘要命中能力边界词（`无法判定/无法识别/文本层无法/手写/图片/需人工复核`） | **downgrade** 为 `待确认`，`type` 改归类 `人工复核` |
 | R4 | `type=错别字` 但解析不出对照对 | **downgrade** |
 | R5 | `type=字段缺失` 且摘要无定位（页码/`第N页`/章节号） | **downgrade** |
+| R7 | `type ∈ {语句不通/表述不完整/语句错误/表述不清}`，且条目被拆分后**每一处**都既无改写建议（`应为/应改为/修改为`）也无缺失要素（`未说明/缺少/未注明`） | **downgrade**；部分子项缺依据时保留 `不通过` 但在摘要追加「复核提示：第 N 处依据不足，建议人工确认」 |
 
+- **结构兼容（历史盲区）**：审核结果顶层为**裸数组**时同样复核（内部包成 `non_compliant_items` 处理，输出保持数组形态）；元素全非对象的数组（如 `[1,2,3]`）原样返回。此前 `isinstance(payload, dict)` 直接放行，会导致闸门整条链路空转。
 - 只对 `match ∈ {不通过, 不合规, 不一致}` 的条目动手，`通过/待确认` 原样透传；
 - 三种动作 `keep / downgrade / reject` 全部写入 `guardReport.actions`（含 `source / aNo / field / rule / reason / before / after`），可点击回溯。
 
@@ -633,7 +635,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - `cluster_values()` 以**值 → 页列表**做频次聚类：**单簇 → `consistent=True`**，证明全文一致，直接驳回该字段上的「不一致/错别字」类条目并附「N 页一致」证据；**多簇 → 最大簇为主流值**，输出 `majority/outlier_pages`，把「主流值 vs 离群值」写进条款摘要作为 diff 证据；
 - 收益：不依赖外部标准值，天然免疫「基准值配错 / 变量同源渲染」导致的假阳性。
 
-### 回归口径（单测 `src/tests/test_evidence_guard.py`，14 例全通过）
+### 回归口径（单测 `src/tests/test_evidence_guard.py`，19 例全通过）
 | 场景 | 期望 |
 |---|---|
 | `将“报告编号”误写为“报告编号”` | reject（R2 空 diff） |
@@ -644,6 +646,11 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | 真实不一致（`误写为“报告编号”` vs 其他值） | keep，不误伤 |
 | 空 `reportText` | 聚类跳过，退化为规则复核，不报错 |
 | `match=通过` 的条目 | 原样透传，永不改写 |
+| 顶层裸数组（`[{...}]`） | 同样复核，输出保持数组形态（防闸门空转） |
+| 非对象数组（`[1,2,3]`） | 原样返回，不重新序列化 |
+| 多问题合并条目，部分无改写建议 | keep + 「复核提示：第 N 处依据不足」 |
+| 多问题合并条目，全部无依据 | downgrade（R7） |
+| 语义类子项已说清「未说明渗漏面积」 | keep（有效依据，不降级） |
 
 ### 端到端验证（test_run）
 - `assets/mock/干净报告_40页.docx`：全链路通过，`rptContexAudit` 透传未被破坏；
