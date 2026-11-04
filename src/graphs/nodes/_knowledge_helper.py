@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from coze_coding_dev_sdk import KnowledgeClient, Config
 from coze_coding_utils.runtime_ctx.context import Context
 
+from graphs.nodes._doc_text_cache import read_doc_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -130,14 +132,17 @@ def resolve_document_text(
     统一解析文档内容获取策略。
 
     优先级：
-    1. text：state 中已解析的文本，优先复用。
+    1. text：state 中已解析的文本（可能是 /tmp 缓存引用），优先复用。
     2. library_ids：文本为空时从知识库召回。
 
     返回：可用的文档文本；若均不可用，返回空字符串。
     """
+    # 0. state 里存的可能是缓存引用（cache://doc/...），先还原成全文
+    resolved_text: str = read_doc_text(text) if text else ""
+
     # 1. 优先使用已解析文本
-    if text and str(text).strip():
-        result = str(text).strip()
+    if resolved_text and resolved_text.strip():
+        result = resolved_text.strip()
         logger.info(f"{title} 使用已解析文本，长度 {len(result)}")
         return result
 

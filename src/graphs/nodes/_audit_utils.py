@@ -9,6 +9,8 @@ import re
 from datetime import datetime, date
 from typing import Any, Dict, List, Optional
 
+from graphs.nodes._doc_text_cache import read_doc_texts
+
 logger = logging.getLogger(__name__)
 
 # 审核结论统一词表（对外只允许出现这四种取值）
@@ -233,9 +235,8 @@ def origin_text_available(origin_texts: Any, origin_data: Any = None) -> bool:
     """
     total = 0
     if isinstance(origin_texts, (list, tuple)):
-        for item in origin_texts:
-            if isinstance(item, str):
-                total += len(item.strip())
+        for item in read_doc_texts(origin_texts):
+            total += len(item.strip())
     if total >= ORIGIN_MIN_TEXT_CHARS:
         return True
     return has_content(origin_data)

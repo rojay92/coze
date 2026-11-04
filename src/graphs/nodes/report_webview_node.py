@@ -553,9 +553,22 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
         bucket_name=os.getenv("COZE_BUCKET_NAME"),
         region="cn-beijing",
     )
+    # 按 reportId 归一分目录，同名报告只保留最新一份（上传后清理历史对象）
+    report_id = (state.reportId or "").strip()
+    previous_key: str = ""
+    if report_id:
+        try:
+            client = get_supabase_client()
+            rows = client.table("report_records").select("report_key").eq("report_id", report_id).limit(1).execute()
+            rows_data = getattr(rows, "data", None) or []
+            if rows_data and isinstance(rows_data[0], dict):
+                previous_key = str(rows_data[0].get("report_key") or "")
+        except Exception as e:
+            logger.warning(f"读取历史 report_key 失败（不阻断）: {e}")
+
     key = storage.upload_file(
         file_content=html_content.encode("utf-8"),
-        file_name="audit_report.html",
+        file_name=f"audit_reports/{report_id or 'unknown'}.html",
         content_type="text/html; charset=utf-8",
     )
     url = storage.generate_presigned_url(key=key, expire_time=604800)
@@ -563,7 +576,6 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
 
     # 回填 report_records.report_url / report_key（失败仅告警，不阻断）
     # report_key 用于预签名 URL 过期后重新签发访问链接
-    report_id = (state.reportId or "").strip()
     if report_id:
         try:
             client = get_supabase_client()
@@ -573,5 +585,13 @@ def report_webview_node(state: ReportWebviewInput, config: RunnableConfig, runti
             logger.info(f"已回填 report_records.report_url / report_key, report_id={report_id}")
         except Exception as e:
             logger.warning(f"回填 report_records.report_url 失败（不阻断）: {e}")
+
+    # 清理同一报告的历史报告对象，避免对象存储无限累积
+    if report_id and previous_key and previous_key != key:
+        try:
+            storage.delete_file(key=previous_key)
+            logger.info(f"已清理历史审核报告对象 key={previous_key}（同报告仅保留最新一份）")
+        except Exception as e:
+            logger.warning(f"清理历史审核报告对象失败（不阻断）: key={previous_key}, {e}")
 
     return ReportWebviewOutput(reportUrl=url)

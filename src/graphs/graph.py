@@ -205,9 +205,12 @@ builder.add_edge("cover_lims_fetch", "rpt_cover_audit")
 builder.add_edge("rpt_basic_group", "doc_slice")
 builder.add_edge("doc_slice", "chunk_scan")
 builder.add_edge("chunk_scan", "issue_reduce")
+# 格式审核与上下文一致性审核都以 issue_reduce 的问题清单为输入，彼此不消费对方结果：
+# 并行执行可省掉一次串行的整篇大模型调用（两者输入均为全文，耗时最长），分组汇聚节点统一等待三路
 builder.add_edge("issue_reduce", "rpt_format_audit")
-builder.add_edge("rpt_format_audit", "rpt_context_audit")
-builder.add_edge(["rpt_cover_audit", "rpt_context_audit"], "rpt_basic_collector")
+builder.add_edge("issue_reduce", "rpt_context_audit")
+builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "rpt_basic_collector")
+builder.add_edge("rpt_cover_audit", "rpt_basic_collector")
 builder.add_edge(["origin_basic_collector", "rpt_basic_collector"], "basic_collector")
 
 # 多源数据审核分组：multi_group →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）

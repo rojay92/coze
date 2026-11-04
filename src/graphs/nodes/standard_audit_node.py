@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import StandardAuditInput, StandardAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._doc_text_cache import read_doc_texts
 from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ def _join_texts(texts: Any) -> str:
     """拼接原始记录全文"""
     if not isinstance(texts, list):
         return ""
-    parts: List[str] = [t for t in texts if isinstance(t, str) and t.strip()]
+    parts: List[str] = [t for t in read_doc_texts(texts) if t.strip()]
     return "\n".join(parts)
 
 

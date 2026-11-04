@@ -6,6 +6,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ExtractInputsInput, ExtractInputsOutput
+from graphs.nodes._doc_text_cache import store_doc_text
 from graphs.nodes._input_extract_helper import (
     extract_file_text,
     store_knowledge_doc,
@@ -127,7 +128,8 @@ def extract_inputs_node(
         str(extraction_quality.get("summary", "")),
     )
     return ExtractInputsOutput(
-        reportText=report_text,
+        # 长文本落 /tmp 缓存，状态里只保存引用，避免 checkpoint 反复序列化全文
+        reportText=store_doc_text("report", report_text),
         reportLibrary=report_library,
         reportId=report_id,
         reportTableFields=table_fields,

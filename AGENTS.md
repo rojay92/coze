@@ -61,7 +61,7 @@
 | 子图名 | 文件位置 | 功能描述 | 被调用节点 |
 |-------|---------|---------|-----------|
 | chunk_loop_graph | `graphs/loop_graph.py` | **分片扫描列表循环子图**：`ChunkLoopState`（cacheKey/batchCount/batchIndex/issues/scannedChunks/failedChunks/coveredChars/errors）逐批次推进，每个批次内用 4 线程并发调用大模型审核该批分片，逐片归一 field/type/scope（非法值按关键词兜底）、单批失败不影响整体（记录错误并累计 failedChunks）；条件边「继续/结束」控制循环 | `chunk_scan`（主图普通节点内部 `chunk_loop_graph.invoke`，禁止直接把子图 add_node 到主图） |
-| 子图配置注入 | 同上 | 子图节点同样从 `config.metadata.llm_cfg` 读取模型配置：`chunk_scan_node` 从主图 `add_node` metadata 取出 `llm_cfg` 后以 `{"metadata": {"llm_cfg": ...}}` 传给子图，禁止在节点内硬编码配置路径 | - |
+| 子图配置注入 | 同上 | 子图节点同样从 `config.metadata.llm_cfg` 读取模型配置：`chunk_scan_node` 从主图 `add_node` metadata 取出 `llm_cfg` 后以 `{"metadata": {"llm_cfg": ...}}` 传给子图，禁止在节点内硬编码配置路径；同时按 `batch_count * 2 + 10` 自适应设置 `recursion_limit`（默认 25 会在超长报告批次数 > 24 时误报 `GraphRecursionError`） | - |
 
 ### 主图 DAG 结构（graph.py）
 【入参校验（菱形）→ 报告数据提取 → 编号抽取前置闸门 → 源数据提取 → 两侧并行分出】
@@ -82,7 +82,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[basic_group]、[multi_group]、[compliance_group]、[qualification_group] →
 各分组向下分发到子维度审核分支：
-- entrust_fetch → 四类分组并行：① [basic_group → [origin_basic_group → origin_format_audit → origin_basic_collector, rpt_basic_group → doc_slice → {cover_lims_fetch → rpt_cover_audit ∥ (chunk_scan → issue_reduce → rpt_format_audit → rpt_context_audit)} → rpt_basic_collector] → basic_collector]；② multi_group / ③ compliance_group / ④ qualification_group 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者不再整篇入模；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
+- entrust_fetch → 四类分组并行：① [basic_group → [origin_basic_group → origin_format_audit → origin_basic_collector, rpt_basic_group → doc_slice → {cover_lims_fetch → rpt_cover_audit ∥ (chunk_scan → issue_reduce → {rpt_format_audit ∥ rpt_context_audit})} → rpt_basic_collector] → basic_collector]；② multi_group / ③ compliance_group / ④ qualification_group 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者互不消费对方结果、**同层并行**，省掉一次串行整篇大模型调用；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
 - multi_group → [date_logic_audit, entrust_consistency, record_crosscheck]（三条并列分支，结论由 summary 派生 `rptDataAudit`/`DataAudit`）
 - compliance_group → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit→rpt_instrument_audit, lims_fetch_standard→standard_audit→rpt_standard_audit]
 - qualification_group → report_seal_fetch → qualif_scope_fetch → [qualification_audit]

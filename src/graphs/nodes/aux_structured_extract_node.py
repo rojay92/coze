@@ -7,6 +7,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import AuxStructuredExtractInput, AuxStructuredExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
+from graphs.nodes._doc_text_cache import read_doc_texts
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._audit_utils import clip_for_llm, origin_text_available  # noqa: F401 - clip_for_llm 兼容历史引用
 from graphs.nodes._anchor_helper import field_level_excerpt
@@ -37,7 +38,7 @@ def aux_structured_extract_node(
     # 统一文档内容获取策略：优先复用已解析文本，其次知识库
     original_record_text = resolve_document_text(
         ctx,
-        text="\n\n".join([t for t in (state.originTexts or []) if t and t.strip()]),
+        text="\n\n".join(read_doc_texts(state.originTexts)),
         library_ids=state.originLibrary,
         title="原始记录",
     )

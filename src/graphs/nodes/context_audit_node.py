@@ -10,6 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ContextAuditInput, ContextAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._anchor_helper import value_occurrence_excerpt
 from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
@@ -376,7 +377,7 @@ def context_audit_node(
     """
     ctx = runtime.context
 
-    report_text = state.reportText if isinstance(state.reportText, str) else ""
+    report_text: str = read_doc_text(state.reportText)
     report_data = state.reportData if isinstance(state.reportData, dict) else {}
 
     # 报告全文为空：无法审核，收敛为待确认

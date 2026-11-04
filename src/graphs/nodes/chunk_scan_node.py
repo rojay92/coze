@@ -43,7 +43,10 @@ def chunk_scan_node(state: ChunkScanInput, config: RunnableConfig, runtime: Runt
         "metadata": {
             "llm_cfg": llm_cfg,
             "prescreen_llm_cfg": prescreen_llm_cfg if isinstance(prescreen_llm_cfg, str) else llm_cfg,
-        }
+        },
+        # 子图每处理一个批次消耗一个超级步，LangGraph 默认 recursion_limit=25，
+        # 超长报告（批次数 > 24）会误报 GraphRecursionError；这里按批次数自适应放宽上限。
+        "recursion_limit": max(25, batch_count * 2 + 10),
     }
 
     init_state: Dict[str, Any] = {

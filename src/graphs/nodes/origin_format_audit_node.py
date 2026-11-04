@@ -12,6 +12,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginFormatAuditInput, OriginFormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes.format_audit_node import _infer_type, _normalize_match
+from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import origin_text_available
 
 logger = logging.getLogger(__name__)
@@ -126,7 +127,7 @@ def origin_format_audit_node(
     ctx = runtime.context
 
     texts: List[str] = []
-    for text in state.originTexts or []:
+    for text in read_doc_texts(state.originTexts):
         if isinstance(text, str) and text.strip():
             texts.append(text.strip())
 

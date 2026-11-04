@@ -13,6 +13,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import DateLogicAuditInput, DateLogicAuditOutput
+from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import first_str, parse_date
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
 
     sd = state.reportData if isinstance(state.reportData, dict) else {}
     osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
-    text = _safe_str(state.reportText)
+    text = _safe_str(read_doc_text(state.reportText))
 
     # 报告日期：结构化抽取的 reportDate（= 签发日期）
     report_date = _pick_date(first_str(sd.get("reportDate"), sd.get("issueDate")), text, "reportDate")

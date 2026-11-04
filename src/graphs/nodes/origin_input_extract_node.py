@@ -8,6 +8,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from utils.file.file import File
 from graphs.state import OriginInputExtractInput, OriginInputExtractOutput
+from graphs.nodes._doc_text_cache import store_doc_text
 from graphs.nodes._input_extract_helper import extract_file_text, store_knowledge_doc
 
 logger = logging.getLogger(__name__)
@@ -72,4 +73,7 @@ def origin_input_extract_node(
         f"无文本 {len(empty_indexes)} 份{empty_indexes if empty_indexes else ''}，"
         f"知识库文档 {len(origin_library)} 个"
     )
-    return OriginInputExtractOutput(originTexts=origin_texts, originLibrary=origin_library)
+    # 每份原始记录的长文本落 /tmp 缓存，状态里只保存引用
+    origin_text_refs: List[str] = [store_doc_text(f"origin{index}", text) for index, text in enumerate(origin_texts, start=1)]
+
+    return OriginInputExtractOutput(originTexts=origin_text_refs, originLibrary=origin_library)

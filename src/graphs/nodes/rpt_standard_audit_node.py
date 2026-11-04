@@ -9,6 +9,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import RptStandardAuditInput, RptStandardAuditOutput
+from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._llm_helper import call_review_llm
 
 logger = logging.getLogger(__name__)
@@ -375,7 +376,7 @@ def rpt_standard_audit_node(
     ctx = runtime.context
 
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
-    report_text = state.reportText if isinstance(state.reportText, str) else ""
+    report_text: str = read_doc_text(state.reportText)
     std_audit: Dict[str, Any] = {}
     if isinstance(state.StdAudit, str) and state.StdAudit.strip().startswith("{"):
         try:

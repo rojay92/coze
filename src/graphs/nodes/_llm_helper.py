@@ -27,6 +27,12 @@ LLM_TOTAL_BUDGET_SECONDS = float(os.getenv("LLM_TOTAL_BUDGET_SECONDS", "420"))
 # 缓存键 = md5(模型 + 渲染后的 sp + 渲染后的 up)，因此提示词或模型一改即自动失效，不会串结果。
 LLM_CACHE_DIR = os.getenv("LLM_CACHE_DIR", "/tmp/llm_cache")
 LLM_CACHE_ENABLED = os.getenv("LLM_CACHE_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+# 缓存保留天数与最大文件数：定期清理，避免 /tmp 随历史文档无限膨胀
+LLM_CACHE_TTL_DAYS = float(os.getenv("LLM_CACHE_TTL_DAYS", "7"))
+LLM_CACHE_MAX_FILES = int(os.getenv("LLM_CACHE_MAX_FILES", "2000"))
+# 清理动作节流间隔（秒），避免每次写缓存都扫描目录
+LLM_CACHE_PRUNE_INTERVAL_SECONDS = float(os.getenv("LLM_CACHE_PRUNE_INTERVAL_SECONDS", "600"))
+_last_prune_at: float = 0.0
 
 # 模型档位 → 默认 model_id
 # 配置文件只声明「档位」（model_tier），真实 model_id 在此统一解析，便于按量级调档与整体切换模型。
@@ -76,10 +82,67 @@ class LLMInvokeError(RuntimeError):
     """大模型调用或输出解析失败（已重试仍失败）"""
 
 
-def _cache_key(model: str, sp_rendered: str, up_rendered: str) -> str:
-    """缓存键：模型 + 渲染后提示词（提示词/模型变更自动失效）"""
-    raw: str = f"{model}\n{sp_rendered}\n{up_rendered}"
+def _cache_key(
+    model: str,
+    sp_rendered: str,
+    up_rendered: str,
+    sampling: Optional[Dict[str, Any]] = None,
+) -> str:
+    """缓存键：模型 + 采样参数 + 渲染后提示词（任一变更即自动失效）
+
+    采样参数必须参与键计算：调整 max_completion_tokens / temperature 后若仍命中旧结果，
+    会拿到调参前的（可能被截断的）输出，导致调参看似无效。
+    """
+    raw: str = json.dumps(
+        {
+            "model": model,
+            "sampling": sampling or {},
+            "sp": sp_rendered,
+            "up": up_rendered,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def _prune_cache_dir() -> None:
+    """按 TTL 与最大文件数清理缓存目录（失败只记日志，绝不影响主流程）"""
+    global _last_prune_at
+    if not LLM_CACHE_ENABLED:
+        return
+    now: float = time.time()
+    if now - _last_prune_at < LLM_CACHE_PRUNE_INTERVAL_SECONDS:
+        return
+    _last_prune_at = now
+    try:
+        os.makedirs(LLM_CACHE_DIR, exist_ok=True)
+        ttl_seconds: float = LLM_CACHE_TTL_DAYS * 86400
+        alive: List[Tuple[float, str]] = []
+        with os.scandir(LLM_CACHE_DIR) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    mtime: float = entry.stat().st_mtime
+                except OSError:
+                    continue
+                if ttl_seconds > 0 and now - mtime > ttl_seconds:
+                    try:
+                        os.remove(entry.path)
+                    except OSError:
+                        pass
+                    continue
+                alive.append((mtime, entry.path))
+        if LLM_CACHE_MAX_FILES > 0 and len(alive) > LLM_CACHE_MAX_FILES:
+            alive.sort()
+            for _, path in alive[: len(alive) - LLM_CACHE_MAX_FILES]:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError as exc:
+        logger.warning("大模型缓存清理失败（忽略）：%s", exc)
 
 
 def _read_cached_payload(key: str) -> Optional[Dict[str, Any]]:
@@ -108,6 +171,9 @@ def _write_cached_payload(key: str, payload: Dict[str, Any]) -> None:
             json.dump(payload, fd, ensure_ascii=False)
     except OSError as exc:
         logger.warning("大模型结果缓存写入失败（忽略）：%s", exc)
+        return
+    # 写入成功后按节流间隔做一次目录清理（TTL + 容量上限）
+    _prune_cache_dir()
 
 
 
@@ -311,7 +377,7 @@ def call_review_llm(
         HumanMessage(content=up_rendered),
     ]
 
-    cache_key: str = _cache_key(model, sp_rendered, up_rendered)
+    cache_key: str = _cache_key(model, sp_rendered, up_rendered, llm_config)
     cached_payload: Optional[Dict[str, Any]] = _read_cached_payload(cache_key)
     if cached_payload is not None:
         logger.info("大模型结果缓存命中（key=%s），跳过实际调用", cache_key[:8])
@@ -346,7 +412,10 @@ def call_review_llm(
             return payload
         except FuturesTimeoutError:
             last_error = f"TimeoutError: 单次调用超过 {call_timeout:.0f} 秒"
-            logger.warning("大模型调用超时（第 %d/%d 次，限时 %.0f 秒）", attempt, attempts, call_timeout)
+            logger.warning("大模型调用超时（第 %d/%d 次，限时 %.0f 秒），不再重试", attempt, attempts, call_timeout)
+            # SDK 不支持取消，超时后底层请求仍在跑；继续重试会叠加并发与配额消耗，
+            # 因此超时直接结束，交由节点降级为「待确认」，保证整体耗时有界。
+            break
         except Exception as exc:  # noqa: BLE001
             last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("大模型调用失败（第 %d/%d 次）：%s", attempt, attempts, last_error)
