@@ -84,6 +84,9 @@ class GlobalState(BaseModel):
     docSliceStats: dict = Field(default={}, description="分片统计信息：total_chars/page_count/page_source/chunk_count/batch_count/skipped_chunks 等")
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（每项含 chunk_id/pages/field/summary/type/scope/match），供格式审核与上下文一致性审核消费，不再整篇入模")
     scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况：total_chars/covered_chars/total_chunks/scanned_chunks/failed_chunks/skipped_chunks/truncated/mode")
+    # ---- 证据复核（结论-依据一致性校验） ----
+    guardReport: str = Field(default="", description="证据复核留痕（JSON 字符串：stats 统计 + actions 逐条动作[field/type/match/action/rule/reason] + clusters 全文聚类结果），record 保留/降级/驳回三态")
+    guardStats: dict = Field(default={}, description="证据复核统计（total/kept/downgraded/rejected/clusterFields/reportChars），供画布快速查看复核效果")
     # ---- 最终汇总 ----
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
@@ -586,6 +589,29 @@ class StageQualificationLinkInput(BaseModel):
     """资质审核分组节点输入"""
     qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
 
+
+
+class EvidenceGuardInput(BaseModel):
+    """审核结论证据复核节点输入"""
+    reportText: str = Field(default="", description="检测报告全文（用于页眉/页脚/报告编号的全文聚类与离群页定位）")
+    rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：non_compliant_items + status）")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
+    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
+
+
+class EvidenceGuardOutput(BaseModel):
+    """审核结论证据复核节点输出（同名覆盖，下游汇总读到的是复核后的结果）"""
+    rptContexAudit: str = Field(default="", description="复核后的文档内容格式审核结果（假阳性已剔除、能力边界已降级）")
+    contexAudit: str = Field(default="", description="复核后的原始记录内容格式审核结果")
+    rptContextAudit: str = Field(default="", description="复核后的报告上下文一致性审核结果")
+    rptCoverAudit: str = Field(default="", description="复核后的封面内容审核结果")
+    rptNoAudit: str = Field(default="", description="复核后的报告侧编号编码审核结果")
+    NoAudit: str = Field(default="", description="复核后的原始记录编号编码审核结果")
+    guardReport: str = Field(default="", description="复核留痕（JSON 字符串：stats + actions[action=keep/downgrade/reject, rule, reason] + clusters）")
+    guardStats: dict = Field(default={}, description="复核统计（total/kept/downgraded/rejected/clusterFields/reportChars）")
 
 
 class SummaryAuditInput(BaseModel):

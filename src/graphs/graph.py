@@ -58,6 +58,7 @@ from graphs.nodes.qualif_scope_fetch_node import qualif_scope_fetch_node
 from graphs.nodes.report_seal_fetch_node import report_seal_fetch_node
 from graphs.nodes.stage_qualification_link_node import stage_qualification_link_node
 from graphs.nodes.summary_audit_node import summary_audit_node
+from graphs.nodes.evidence_guard_node import evidence_guard_node
 from graphs.nodes.report_webview_node import report_webview_node
 # 分组汇聚透传节点（保证 summary/report_webview 只执行一次）
 from graphs.nodes.join_basic_node import join_basic_node
@@ -143,6 +144,7 @@ builder.add_node("join_basic", join_basic_node)
 builder.add_node("join_multi", join_multi_node)
 builder.add_node("join_compliance", join_compliance_node)
 builder.add_node("stage_qualification_sync", stage_qualification_sync_node)
+builder.add_node("evidence_guard", evidence_guard_node)  # 证据复核（结论-依据一致性校验，不改动各审核节点实现）
 builder.add_node("summary", summary_audit_node)
 
 # ---- 阶段七：审核结果网页应用展示 ----
@@ -237,8 +239,9 @@ builder.add_edge("qualif_scope_fetch", "qualification_audit")
 builder.add_edge(["date_logic_audit", "entrust_consistency", "record_crosscheck"], "join_multi")
 builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
-# 4 个分组收集器单次汇聚 → 汇总（保证 summary/report_webview 只执行一次）
-builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "summary")
+# 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
+builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")
+builder.add_edge("evidence_guard", "summary")
 builder.add_edge("summary", "report_webview")
 builder.add_edge("report_webview", END)
 

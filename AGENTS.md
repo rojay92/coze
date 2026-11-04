@@ -50,6 +50,7 @@
 | join_multi | `nodes/join_multi_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待 `date_logic_audit`、`entrust_consistency`、`record_crosscheck` 三个分支完成后汇聚，不写任何状态字段 | - | - |
 | join_compliance | `nodes/join_compliance_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 coding_audit/rpt_instrument_audit/rpt_standard_audit 完成后汇聚，不写任何状态字段 | - | - |
 | stage_qualification_sync | `nodes/stage_qualification_sync_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，不写任何状态字段 | - | - |
+| evidence_guard | `nodes/evidence_guard_node.py`（逻辑在 `nodes/_evidence_guard_helper.py`） | task | 审核结论复核闸门（纯代码，零 LLM 调用）：消费 8 路审核结果 JSON + `reportText`，执行三项最小改动——**① 空 diff 熔断**：把条目的对比对解析出来（`将X误写为Y`/`X应为Y`/`cover vs system`/`value`），两侧归一化后完全相同即判「差异不存在」，一律驳回；**② 结论—依据一致性复核**：R1 摘要含「与其他页一致/无格式错误」等肯定语义却判不通过 → 驳回；R2 依据方向与结论相反 → 驳回；R3 命中能力边界词（无法判定/手写/图片/文本层无法）→ 降级「待确认」并改归类 `人工复核`；R4 错别字解析不出对照对 → 降级；R5 字段缺失无定位信息 → 降级；**③ 全文聚类替代基准值比对**：对页眉/报告编号/页脚按「页 → 值」做频次聚类，单簇即证明全文一致并驳回该字段的「不一致/错别字」类不通过项（附「N 页一致」证据），多簇则以最大簇为主流值、输出离群页清单与 diff。动作三态 `keep/downgrade/reject` 全量留痕到 `guardReport`，统计到 `guardStats`；修正后的各审核结果同名覆盖写回，供 `summary_audit` 直接消费 | - | - |
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果，直接输出各结束节点变量（**不再输出 `finalReport`**）；若入参 `reportNoConflict=True`，在最前面直接返回「报告编号不唯一」阻断结论（`rptResult`/`rptNoAudit`/`DataAudit`/`InvalidRpt`），不再聚合 11 个维度；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差），并派生语言类结论 `rptJudgAudit`/`tepAudit`；**报告上下文一致性审核结果（`rptContextAudit`）合并到 `rptContexAudit` 输出中**（`summary_audit` 内 `_merge_contex_audit` 实现，不添加内部标识字段）；两侧结果均以 JSON 字符串透传输出 | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 由汇总输出的各维度字段（rptResult/各 Audit/DataAudit/DateAudit/tepAudit/InvalidXxx）**重建渲染数据模型**（`_build_view_model`，替代原 finalReport），渲染为网页应用列表，上传对象存储并返回访问 URL | - | - |
 
@@ -86,7 +87,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 - stage_multi_split → [date_logic_audit, entrust_consistency, record_crosscheck]（三条并列分支，结论由 summary 派生 `rptDataAudit`/`DataAudit`）
 - stage_compliance_split → [coding_rule_fetch→coding_audit, lims_fetch_instrument→instrument_audit→rpt_instrument_audit, lims_fetch_standard→standard_audit→rpt_standard_audit]
 - stage_qualification_link → report_seal_fetch → qualif_scope_fetch → [qualification_audit]
-→ 11 个子维度审核结果先按分组汇聚到 4 个透传收集器（join_basic / join_multi / join_compliance / stage_qualification_sync）→ 4 个收集器以单条 list 边单次汇聚 → summary_audit → report_webview(生成网页应用URL) → END
+→ 11 个子维度审核结果先按分组汇聚到 4 个透传收集器（join_basic / join_multi / join_compliance / stage_qualification_sync）→ 4 个收集器以单条 list 边单次汇聚 → evidence_guard(审核结论复核闸门) → summary_audit → report_webview(生成网页应用URL) → END
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_lims_fetch）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取链路成本优化（本轮）**：
   - `number_extract` 改为**候选表优先**：读 `reportCandidates.fields` 中确定性解析的编号候选，「候选已命中 + 原文无该类标签行（真实未标注）」视为已定论，四类全部定论时**跳过模型调用（0 token）**；只有存在标签但候选缺失/需补抽时才调用模型，且候选值恒被并入结果并参与冲突判定（提升页眉/封面多值冲突召回）。输出新增 `numberExtractStatus{status,message,source(candidates/llm/mixed),numberCount}`
@@ -150,7 +151,7 @@ entrust_fetch
 ├─ stage_multi_split → date_logic_audit ∥ entrust_consistency ∥ record_crosscheck → join_multi
 ├─ stage_compliance_split → (coding_rule_fetch→coding_audit) ∥ (lims_fetch_instrument→instrument_audit→rpt_instrument_audit) ∥ (lims_fetch_standard→standard_audit→rpt_standard_audit) → join_compliance
 └─ stage_qualification_link → report_seal_fetch → qualif_scope_fetch → qualification_audit → stage_qualification_sync
-join_basic ∥ join_multi ∥ join_compliance ∥ stage_qualification_sync → summary_audit → report_webview → END
+join_basic ∥ join_multi ∥ join_compliance ∥ stage_qualification_sync → evidence_guard → summary_audit → report_webview → END
 ```
 
 **为什么保留这些透传节点**（成本已量化）：
@@ -594,3 +595,56 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 ### 回归口径（9 个场景，全部通过）
 跳号顺序伪影→丢；跳号真缺失→留+标记；缺号真缺失→留+标记；缺号实为伪影→丢；
 位数写错伪影→丢；位数写错有依据→留；页码类→丢；非数字类→不动；无原文→不误杀。
+
+---
+
+## 审核结论复核闸门（evidence_guard）——最小改动三项
+
+> 背景：线上审核结果出现 4 类「结论与依据断裂」的假阳性——① 两侧文本完全相同却判「错别字/不通过」；② 把「PDF 文本层读不到」当成「字段为空」；③ 把抽取串行噪声（`d层=0.12mm`、`竖向 3条，层`）判成原文语病；④ 摘要自述「与其他页一致、无格式错误」却判「不通过」。落地最小改动三件，不改动任何审核节点的抽取逻辑。
+
+### 结构
+| 文件 | 职责 |
+|---|---|
+| `nodes/_evidence_guard_helper.py` | 纯函数内核，无 IO、无 LLM，可独立单测 |
+| `nodes/evidence_guard_node.py` | 图节点，串联 8 路审核结果 + `reportText` |
+| `graphs/state.py` | `EvidenceGuardInput` / `EvidenceGuardOutput`；`GlobalState` 新增 `guardReport`(str) / `guardStats`(dict) |
+
+### 改动 1：空 diff 熔断（拦 aNo1）
+- `extract_diff_pair(summary)` 依次尝试 4 类句式：`将X误写为Y` / `X应为Y` / `X与Y不一致` / `X为A，Y为B`，优先取引号内内容；
+- 归一化（全角转半角、去空白/标点/引号）后 **X == Y → 判定「差异不存在」→ reject**；
+- `comparisons` 条目走 `cover/system` 两侧比对，`value` 类条目要求 `value` 非空，否则视为无证据。
+- 原则：**diff 为空不得「不通过」**；只做高置信拦截（两侧完全相等），不做模糊匹配，避免误伤。
+
+### 改动 2：结论—依据一致性复核（拦 aNo1/aNo4，纠正 aNo2）
+| 规则 | 触发条件 | 动作 |
+|---|---|---|
+| R1 | 摘要含 `与其他页一致/无格式错误/无错误/无异常/均正确` 等肯定语义，且不含 `不一致/应为/误写/缺失/为空`，但 `match=不通过` | **reject**（结论方向与依据相反） |
+| R2 | 空 diff 命中（同改动 1） | **reject** |
+| R3 | 摘要命中能力边界词（`无法判定/无法识别/文本层无法/手写/图片/需人工复核`） | **downgrade** 为 `待确认`，`type` 改归类 `人工复核` |
+| R4 | `type=错别字` 但解析不出对照对 | **downgrade** |
+| R5 | `type=字段缺失` 且摘要无定位（页码/`第N页`/章节号） | **downgrade** |
+
+- 只对 `match ∈ {不通过, 不合规, 不一致}` 的条目动手，`通过/待确认` 原样透传；
+- 三种动作 `keep / downgrade / reject` 全部写入 `guardReport.actions`（含 `source / aNo / field / rule / reason / before / after`），可点击回溯。
+
+### 改动 3：全文聚类替代基准值比对（aNo1/aNo4 第二道防线）
+- `split_pages(reportText)` 按 `【第N页】` 切页（兼容 `第N页` 行首无括号写法）；
+- `extract_field_values(pages, field)`：报告编号类走 `报告编号[:：]值` 正则并做全文去重统计，页眉/页脚类按页首尾行取值；
+- `cluster_values()` 以**值 → 页列表**做频次聚类：**单簇 → `consistent=True`**，证明全文一致，直接驳回该字段上的「不一致/错别字」类条目并附「N 页一致」证据；**多簇 → 最大簇为主流值**，输出 `majority/outlier_pages`，把「主流值 vs 离群值」写进条款摘要作为 diff 证据；
+- 收益：不依赖外部标准值，天然免疫「基准值配错 / 变量同源渲染」导致的假阳性。
+
+### 回归口径（单测 `src/tests/test_evidence_guard.py`，14 例全通过）
+| 场景 | 期望 |
+|---|---|
+| `将“报告编号”误写为“报告编号”` | reject（R2 空 diff） |
+| 签字栏为空 + 「手写/文本层无法判定」 | downgrade → `待确认` + `type=人工复核`（R3） |
+| 「与其他页一致…无格式错误」但判不通过 | reject（R1） |
+| 页眉全文同一编号（1 簇） | consistent=True，簇内条目 reject |
+| 页眉出现 1 页离群 | 输出离群页 + 主流值 diff |
+| 真实不一致（`误写为“报告编号”` vs 其他值） | keep，不误伤 |
+| 空 `reportText` | 聚类跳过，退化为规则复核，不报错 |
+| `match=通过` 的条目 | 原样透传，永不改写 |
+
+### 端到端验证（test_run）
+- `assets/mock/干净报告_40页.docx`：全链路通过，`rptContexAudit` 透传未被破坏；
+- `assets/mock/检测报告.docx` + `原始记录.docx`：`contexAudit` 中「页码」条目被 R3 改写为 `type=人工复核`/`match=待确认` 并追加「命中能力边界『无法确认』」说明，证明闸门在真实链路生效且不阻断主流程。

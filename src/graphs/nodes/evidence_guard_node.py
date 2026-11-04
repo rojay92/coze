@@ -1,0 +1,177 @@
+"""审核结论证据复核节点（最小改动三件套的落地节点）
+
+在四类审核分组全部完成后、汇总节点之前插入一道「证据复核」：
+把「结论」与「依据」放回同一条链路上校验，剔除依据不成立的假阳性、
+把机器不可判的结论降级转人工、用全文聚类替代基准值比对的页眉/编号判定。
+
+不改变任何审核节点的既有实现，只对审核结果的条目做后置修正。
+"""
+import json
+import logging
+from typing import Any, Dict, List, Tuple
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.runtime import Runtime
+from coze_coding_utils.runtime_ctx.context import Context
+
+from graphs.state import EvidenceGuardInput, EvidenceGuardOutput
+from graphs.nodes._evidence_guard_helper import (
+    CONSISTENT_FIELD_KEYS,
+    build_clusters,
+    guard_audit_json,
+)
+
+logger = logging.getLogger(__name__)
+
+# 参与复核的审核结果来源：（状态字段名, 中文名）
+SOURCES: Tuple[Tuple[str, str], ...] = (
+    ("rptContexAudit", "文档内容格式审核"),
+    ("contexAudit", "原始记录内容格式审核"),
+    ("rptContextAudit", "报告上下文一致性审核"),
+    ("rptCoverAudit", "封面内容审核"),
+    ("rptNoAudit", "报告编号编码审核"),
+    ("NoAudit", "原始记录编号编码审核"),
+)
+
+# 聚类字段上限（全文切页成本随字段数线性增长，限制在 4 个以内）
+MAX_CLUSTER_FIELDS = 4
+
+
+def _load_payload(raw: Any) -> Dict[str, Any]:
+    """把 JSON 字符串解析为 dict，失败返回空 dict"""
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _collect_cluster_fields(raw_list: List[Tuple[str, str, str]]) -> List[str]:
+    """从审核条目中收集「应全文一致」的字段（页眉/页脚/编号类）"""
+    fields: List[str] = []
+    for _, _, raw in raw_list:
+        payload = _load_payload(raw)
+        if not payload:
+            continue
+        for key in ("non_compliant_items", "details", "comparisons"):
+            items = payload.get(key)
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                field = str(item.get("field", "") or "").strip()
+                if not field or field in fields:
+                    continue
+                if any(marker in field for marker in CONSISTENT_FIELD_KEYS):
+                    fields.append(field)
+                if len(fields) >= MAX_CLUSTER_FIELDS:
+                    return fields
+    return fields
+
+
+def evidence_guard_node(
+    state: EvidenceGuardInput,
+    config: RunnableConfig,
+    runtime: Runtime[Context],
+) -> EvidenceGuardOutput:
+    """
+    title: 审核结论证据复核
+    desc: 对四类审核产出的每一条结论做「结论—依据」一致性校验：①空 diff 熔断，把「错误值与正确值完全相同」的假阳性直接剔除；②结论方向校验，摘要写「与其他页一致/无格式错误」却判「不通过」的条目剔除；③能力边界改归类，手写签章、图片盖章、文本层不可读的结论降级为「待确认」并转人工复核；④错别字无配对证据的降级；⑤对页眉、页脚、报告编号等应全文一致的字段做全文聚类，只有唯一取值簇时直接判通过并剔除对应不一致结论，存在离群页时才保留并补齐聚类证据。复核动作与依据全部写入 guardReport 留痕，不改变原有审核节点逻辑。
+    integrations: 无
+    """
+    ctx = runtime.context
+
+    # 先取原值兜底：任一来源解析失败时原样透传，保证下游行为不变
+    rpt_contex = str(state.rptContexAudit or "")
+    contex = str(state.contexAudit or "")
+    rpt_context = str(state.rptContextAudit or "")
+    rpt_cover = str(state.rptCoverAudit or "")
+    rpt_no = str(state.rptNoAudit or "")
+    no_audit = str(state.NoAudit or "")
+
+    raw_list: List[Tuple[str, str, str]] = [
+        ("rptContexAudit", "文档内容格式审核", rpt_contex),
+        ("contexAudit", "原始记录内容格式审核", contex),
+        ("rptContextAudit", "报告上下文一致性审核", rpt_context),
+        ("rptCoverAudit", "封面内容审核", rpt_cover),
+        ("rptNoAudit", "报告编号编码审核", rpt_no),
+        ("NoAudit", "原始记录编号编码审核", no_audit),
+    ]
+
+    report_text = str(state.reportText or "")
+    cluster_fields = _collect_cluster_fields(raw_list)
+    # 页眉/页脚是「全文应一致」的典型模板字段，即使本轮无相关条目也做一次聚类，
+    # 用于识别「整篇都一致、被误报为不一致」的情况（对应线上 aNo1/aNo4 两类假阳性）
+    for default_field in ("页眉", "页脚"):
+        if default_field not in cluster_fields and len(cluster_fields) < MAX_CLUSTER_FIELDS:
+            cluster_fields.append(default_field)
+    clusters = build_clusters(report_text, cluster_fields)
+
+    actions: List[Dict[str, Any]] = []
+    total_stats = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
+    guarded: Dict[str, str] = {}
+
+    for field_name, label, raw in raw_list:
+        patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters)
+        guarded[field_name] = patched_raw
+        for key in total_stats:
+            total_stats[key] += int(source_stats.get(key, 0) or 0)
+        actions.extend(source_actions)
+
+    cluster_summary: List[Dict[str, Any]] = []
+    for name, cluster in clusters.items():
+        if not isinstance(cluster, dict):
+            continue
+        cluster_summary.append(
+            {
+                "field": name,
+                "consistent": bool(cluster.get("consistent")),
+                "majority": str(cluster.get("majority", "") or ""),
+                "majorityPages": len(cluster.get("majorityPages", []) or []),
+                "sampleCount": int(cluster.get("sampleCount", 0) or 0),
+                "outliers": [
+                    {"value": str(item.get("value", "") or ""), "pages": item.get("pages", [])}
+                    for item in (cluster.get("outliers", []) or [])
+                    if isinstance(item, dict)
+                ][:10],
+            }
+        )
+
+    report = {
+        "version": "1.0",
+        "stats": dict(total_stats),
+        "clusterFields": len(clusters),
+        "clusters": cluster_summary,
+        "actions": actions,
+    }
+    try:
+        guard_report = json.dumps(report, ensure_ascii=False)
+    except (TypeError, ValueError):
+        guard_report = ""
+
+    guard_stats = dict(total_stats)
+    guard_stats["clusterFields"] = len(clusters)
+    guard_stats["reportChars"] = len(report_text)
+
+    logger.info(
+        "证据复核完成: 条目=%d 保留=%d 降级=%d 驳回=%d 聚类字段=%d",
+        int(total_stats.get("total", 0) or 0),
+        int(total_stats.get("kept", 0) or 0),
+        int(total_stats.get("downgraded", 0) or 0),
+        int(total_stats.get("rejected", 0) or 0),
+        len(clusters),
+    )
+
+    return EvidenceGuardOutput(
+        rptContexAudit=guarded.get("rptContexAudit", rpt_contex),
+        contexAudit=guarded.get("contexAudit", contex),
+        rptContextAudit=guarded.get("rptContextAudit", rpt_context),
+        rptCoverAudit=guarded.get("rptCoverAudit", rpt_cover),
+        rptNoAudit=guarded.get("rptNoAudit", rpt_no),
+        NoAudit=guarded.get("NoAudit", no_audit),
+        guardReport=guard_report,
+        guardStats=guard_stats,
+    )
