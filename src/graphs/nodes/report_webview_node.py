@@ -106,7 +106,7 @@ _DIM_GROUPS: List[tuple] = [
             ("封面内容审核", ["rptCoverAudit"], ["rptCoverAudit"]),
             (
                 "文档内容格式审核",
-                ["rptContexAudit", "contexAudit", "rptJudgAudit"],
+                ["rptContexAudit", "contexAudit"],
                 ["rptContexAudit", "contexAudit", "tepAudit"],
             ),
             ("上下文一致性审核", ["rptContextAudit"], ["rptContextAudit"]),
@@ -348,6 +348,7 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
         "categories": categories,
         "total_issues": len(total_issues),
         "issues": total_issues,
+        "detection_basis": str(state.rptJudgAudit or "").strip(),
     }
 
 
@@ -377,6 +378,20 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     for issue in issues:
         overall_issue_items.append(f'<li class="issue-item">{_esc(issue)}</li>')
     overall_issue_html = "\n".join(overall_issue_items) if overall_issue_items else '<div class="empty">无问题</div>'
+
+    # 报告检测依据（仅陈列报告中抽取到的标准清单，不做判定）
+    detection_basis = str(_safe_get(final_report, "detection_basis", "") or "").strip()
+    basis_items = [part.strip() for part in re.split(r"[；;]", detection_basis) if part.strip()]
+    if basis_items:
+        basis_html = (
+            '<section class="overall-issues">'
+            "<h2>报告检测依据</h2>"
+            '<ol class="issue-list">'
+            + "".join(f'<li class="issue-item">{_esc(item)}</li>' for item in basis_items)
+            + "</ol></section>"
+        )
+    else:
+        basis_html = ""
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -515,6 +530,8 @@ def _render_html(final_report: Dict[str, Any]) -> str:
         <div class="summary-item"><span>问题总数：</span><strong>{total_issues}</strong> 项</div>
       </div>
     </header>
+
+    {basis_html}
 
     <section class="overall-issues">
       <h2>全部问题清单</h2>

@@ -1,5 +1,5 @@
 """汇总节点：聚合四类审核分组的子维度结果生成最终审核报告，
-并按资源库 Report_Approval2_R 结束节点变量结构输出 19 个审核结果变量"""
+并按资源库 Report_Approval2_R 结束节点变量结构输出 18 个审核结果变量"""
 import json
 import logging
 import re
@@ -8,6 +8,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import SummaryAuditInput, SummaryAuditOutput
+from graphs.nodes._doc_text_cache import read_doc_text
 
 logger = logging.getLogger(__name__)
 
@@ -94,15 +95,64 @@ def _dim_text(result: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def _judg_text(lang_issues: List[str], date_r: Dict[str, Any]) -> str:
-    """判定结论：语言类问题判不通过；日期维度无可审核数据时提示待确认（避免「未审核=通过」）"""
-    parts: List[str] = []
-    if lang_issues:
-        parts.append("不通过：" + "；".join(lang_issues))
-    date_status = str(date_r.get("status", "") or "") if isinstance(date_r, dict) else ""
-    if date_status in ("待确认", "无法判定"):
-        parts.append(_dim_text(date_r))
-    return "；".join(parts) if parts else "通过"
+# 「检测依据」章节定位：标题行（如「三、检测依据」），排除目录行（含省略号/页码点线）
+_BASIS_HEADING_MAX_LEN = 14
+_BASIS_STOP_RE = re.compile(r"^[（(]?[一二三四五六七八九十\d]+[)）.、]?(检测设备|检测内容|检测结果|检测结论|结论|工程概况|检测目的|检测对象)")
+_BASIS_STD_RE = re.compile(r"《[^》]{2,60}》\s*[（(]?\s*[A-Z]{2,}(?:/[A-Z]+)?\s*[\d.]+(?:\s*[-—－~～:：]\s*[\d.]+)*\s*[)）]?")
+
+
+def _basis_from_text(report_text: str) -> List[str]:
+    """从报告正文「检测依据」章节按原文抽取标准条目（含标准编号），不做推断与补全。"""
+    if not report_text:
+        return []
+    items: List[str] = []
+    in_section = False
+    for raw_line in report_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        compact = line.replace(" ", "")
+        if not in_section:
+            if (
+                "检测依据" in compact
+                and len(compact) <= _BASIS_HEADING_MAX_LEN
+                and "…" not in line
+                and "..." not in line
+            ):
+                in_section = True
+            continue
+        if _BASIS_STOP_RE.match(compact):
+            break
+        match = _BASIS_STD_RE.search(line)
+        if not match:
+            continue
+        text = re.sub(r"\s+", " ", match.group(0).strip()).replace(" 》", "》").replace("（ ", "（").rstrip("；;。，,")
+        if text and text not in items:
+            items.append(text)
+        if len(items) >= 20:
+            break
+    return items
+
+
+def _detection_basis(report_data: Dict[str, Any], report_text: str = "") -> str:
+    """报告检测依据：优先按正文「检测依据」章节原文抽取（保留标准编号），
+
+    章节缺失时回落报告结构化抽取的 detectionStandards；去空白、去重、保序后以「；」连接。
+    仅做陈列（不审核、不推断、不补全）：报告未给出检测依据时返回空串。
+    """
+    items: List[str] = _basis_from_text(report_text)
+    if not items:
+        raw: Any = report_data.get("detectionStandards") if isinstance(report_data, dict) else None
+        if isinstance(raw, list):
+            for entry in raw:
+                text = str(entry or "").strip()
+                if text and text not in items:
+                    items.append(text)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if text:
+                items.append(text)
+    return "；".join(items)
 
 
 def _parse_coding_audit(raw: Any) -> Dict[str, Any]:
@@ -1139,7 +1189,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
-        rptJudgAudit=_judg_text(lang_issues, date_r),
+        rptJudgAudit=_detection_basis(state.reportData, read_doc_text(state.reportText)),
         tepAudit=lang_issues,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

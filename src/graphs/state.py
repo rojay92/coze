@@ -1,5 +1,5 @@
 """审核报告工作流 - 状态与数据结构定义"""
-from typing import Optional, List, Dict
+from typing import Any, Optional, List, Dict
 from pydantic import BaseModel, Field
 from utils.file.file import File
 
@@ -102,7 +102,7 @@ class GlobalState(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -133,7 +133,7 @@ class GraphOutput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -623,6 +623,8 @@ class SummaryAuditInput(BaseModel):
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据标准，用于输出 rptJudgAudit 的兜底来源）")
+    reportText: str = Field(default="", description="报告全文文本（用于按「检测依据」章节原文抽取标准清单）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
@@ -659,7 +661,7 @@ class SummaryAuditOutput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本（由文档内容格式审核的语言类条目派生）")
+    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单（由文档内容格式审核的语言类条目派生）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -684,7 +686,7 @@ class ReportWebviewInput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
-    rptJudgAudit: str = Field(default="", description="错别字与语言逻辑审核结论文本")
+    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
     tepAudit: List[str] = Field(default=[], description="错别字与语言逻辑审核问题清单")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
