@@ -350,7 +350,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **修复**：
   1. `_input_extract_helper.detect_table_layout_pages()`：用 pymupdf 文字坐标识别「多列表格页」（`TABLE_COL_GAP=25pt` 跨列间隙、列簇 ≥3、跨列行占比 ≥0.35；本报告命中 244 页），`input_extract_node` 传入 `page_quality_report(..., table_pages=)`，输出 `extractionQuality.table_pages` 与逐页 `table_columns` 标记。
   2. `format_audit_node._downgrade_table_layout_items()`：条目 field/type/summary 含「错位/排版/拆分/拼接/列标题」等关键词，或 type 为 `编号不一致`/`章节序号异常`，且引用页中表格页占比 ≥0.6 时，`match` 降为「待确认」并追加「疑为抽取伪影，需人工复核」（实测第 210 页「序号出现 1199」= 相邻行 `1` 与 `199` 拼接）；引用页含普通正文页时保持原判定（如第 7 页检测依据括号混用仍不通过）。
-  3. `format_audit_node._drop_self_dismissed_items()`：丢弃 summary 已自述「无需处置/属抽取伪影/符合规则」却仍标「不通过」的自相矛盾条目；`_drop_page_rule_items()`：丢弃表格页上的「正文完全一致/疑似重复页」条目（重复页/空白页/页码跳重号由系统页码规则统一判定，模型不得输出；照片页文字层只剩表头会造成此类误报）。
+  3. `format_audit_node._drop_self_dismissed_items()`：丢弃 summary 已自述「无需处置/属抽取伪影/符合规则」却仍标「不通过」的自相矛盾条目；判定走 `_is_self_dismissed_summary()`，除命中既定词表外，还按「肯定语义且无任何缺陷表述」的句式兜底（覆盖 `与其他页一致 / 无格式错误 / 全篇一致` 等词表补不完的变体，典型如「第239页页眉编号与其他页一致，但页脚页码为235，无格式错误」）；`_drop_page_rule_items()`：丢弃表格页上的「正文完全一致/疑似重复页」条目（重复页/空白页/页码跳重号由系统页码规则统一判定，模型不得输出；照片页文字层只剩表头会造成此类误报）。
   4. 提示词收口：`config/chunk_scan_llm_cfg.json`（分栏/文本框假象条款后）与 `config/format_audit_llm_cfg.json`（S9 格式异常）补「表格清单页文本层按视觉行拼接，列标题与相邻列相连（典型照片度）、单元格换行字被甩到括号内容之后（层）属抽取伪影，不得判格式异常/排版错位」。
 - **验证**：`pytest src/tests` 227 项全通过（新增 `test_table_layout_offset.py` 9 项）；`test_run` 复跑同一 257 页 PDF：第 210 页「错位」「序号 1199」条目与「典型照片度」表头条目、照片页「疑似重复页」条目均消失或降为待确认，真实问题保留（第 151 页裂缝长度 m/mm 错别字、页码书写形式缺空格）。
 

@@ -845,6 +845,50 @@ _SELF_DISMISSED_KEYWORDS: Tuple[str, ...] = (
     "疑为抽取残缺",
 )
 
+# 「自述检查通过」的肯定语义：条目若整段只是在汇报检查过程，不构成缺陷项
+_SELF_DISMISSED_AFFIRM_RE = re.compile(
+    r"(与其他页一致|与全文一致|与其余页一致|与其余页面一致|均一致|全部一致|完全一致"
+    r"|无格式错误|无格式问题|格式正确|无错误|无差异|无异常|未见异常|未发现问题|不存在错误)"
+)
+# 真正的缺陷表述：出现即说明摘要确实在描述问题，不得按「自述无问题」丢弃
+_SELF_DISMISSED_NEGATIVE_WORDS: Tuple[str, ...] = (
+    "不一致",
+    "应为",
+    "应改为",
+    "误写",
+    "为空",
+    "缺失",
+    "未填写",
+    "未标注",
+    "不符合",
+    "遗漏",
+    "缺少",
+    "不符",
+    "错误地",
+    "矛盾",
+)
+
+
+def _is_self_dismissed_summary(summary: str) -> bool:
+    """判断条目是否「模型已自述无问题，却仍给出不通过/待确认结论」
+
+    两条路径：
+    1. 命中既定「无需处置 / 抽取伪影 / 不判定」等自述词；
+    2. 摘要整体是肯定结论（与其他页一致、无格式错误…）且**不含任何缺陷表述**，
+       即整条只是在汇报「我检查了什么、结果没问题」，不应作为缺陷项占位。
+
+    第 2 条用于覆盖关键词表补不完的变体写法，例如：
+    「第239页页眉报告编号为 X，与其他页一致，但页脚页码为 235，无格式错误」。
+    """
+    text = str(summary or "").strip()
+    if not text:
+        return False
+    if any(keyword in text for keyword in _SELF_DISMISSED_KEYWORDS):
+        return True
+    if not _SELF_DISMISSED_AFFIRM_RE.search(text):
+        return False
+    return not any(word in text for word in _SELF_DISMISSED_NEGATIVE_WORDS)
+
 
 def _drop_self_dismissed_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """丢弃「模型自述无需处置、却仍标不通过」的自相矛盾条目
@@ -862,7 +906,7 @@ def _drop_self_dismissed_items(items: List[Dict[str, Any]]) -> List[Dict[str, An
         if _normalize_match(item.get("match")) not in ("不通过", "待确认"):
             kept.append(item)
             continue
-        if not any(keyword in summary for keyword in _SELF_DISMISSED_KEYWORDS):
+        if not _is_self_dismissed_summary(summary):
             kept.append(item)
             continue
         logger.info("格式审核：条目自述无需处置，丢弃：%s", summary[:80])
