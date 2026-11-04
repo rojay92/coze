@@ -37,7 +37,6 @@ class GlobalState(BaseModel):
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
     numberExtractStatus: dict = Field(default={}, description="编号抽取状态（number_extract 产出）：{status: ok|empty|failed, message, source(candidates/llm/mixed), numberCount}，供下游区分「报告没填」与「抽取失败」")
     structuredExtractStatus: dict = Field(default={}, description="报告结构化抽取状态（structured_extract 产出）：{status: ok|empty|failed, message, filledFields, candidateCoverage}，供下游区分「报告没填」与「抽取失败」")
-    sourceDataExtractDone: str = Field(default="", description="源数据提取完成标记（source_data_extract 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportDataMeta: dict = Field(default={}, description="结构化字段回验结果（字段路径 → 值是否能在原文逐字命中、所在页码），用于识别抽取错配/幻觉，供审核降级待确认")
@@ -159,15 +158,23 @@ class InputValidateOutput(BaseModel):
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
 
-class SourceDataExtractInput(BaseModel):
+class StagePassOutput(BaseModel):
+    """透传节点统一输出模型。
+
+    透传节点（stage_*_split / stage_*_link / stage_*_sync / join_*）不产生业务数据；
+    但 LangGraph 1.0 以「返回类型的注释键集合」判定节点返回值合法性，空模型会被判为
+    非法返回值（InvalidUpdateError），因此保留一个占位字段。
+    `stage` 不在 GlobalState 中，写入时会被图按输出键过滤，不会污染全局状态。
+    """
+
+    stage: str = Field(default="", description="透传节点标识（仅用于满足图节点返回值约束，不写入全局状态）")
+
+
+class StageSourceSplitInput(BaseModel):
     """源数据提取节点输入（报告/原始记录抽取前的分发点）"""
     reportfiles: Optional[File] = Field(default=None, description="检测报告文件（源数据提取后由报告数据提取节点处理）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（源数据提取后由原始记录数据提取节点处理）")
 
-
-class SourceDataExtractOutput(BaseModel):
-    """源数据提取节点输出"""
-    sourceDataExtractDone: str = Field(default="done", description="源数据提取完成标记")
 
 
 class ExtractInputsInput(BaseModel):
@@ -548,31 +555,23 @@ class QualificationAuditOutput(BaseModel):
     qualificationAudit: dict = Field(..., description="检测项目与参数资质范围审核结果")
 
 
-class BasicGroupInput(BaseModel):
+class StageBasicSplitInput(BaseModel):
     """基础信息审核分组节点输入"""
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串）")
 
 
-class BasicGroupOutput(BaseModel):
-    """基础信息审核分组节点输出"""
-    basicGroupResult: dict = Field(default={}, description="基础信息审核分组汇总（含子维度明细）")
 
-
-class MultiGroupInput(BaseModel):
+class StageMultiSplitInput(BaseModel):
     """多源数据审核分组节点输入"""
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
 
 
-class MultiGroupOutput(BaseModel):
-    """多源数据审核分组节点输出"""
-    multiGroupResult: dict = Field(default={}, description="多源数据审核分组汇总（含子维度明细）")
 
-
-class ComplianceGroupInput(BaseModel):
+class StageComplianceSplitInput(BaseModel):
     """合规性审核分组节点输入"""
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
@@ -582,19 +581,11 @@ class ComplianceGroupInput(BaseModel):
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
 
 
-class ComplianceGroupOutput(BaseModel):
-    """合规性审核分组节点输出"""
-    complianceGroupResult: dict = Field(default={}, description="合规性审核分组汇总（含子维度明细）")
 
-
-class QualificationGroupInput(BaseModel):
+class StageQualificationLinkInput(BaseModel):
     """资质审核分组节点输入"""
     qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
 
-
-class QualificationGroupOutput(BaseModel):
-    """资质审核分组节点输出"""
-    qualificationGroupResult: dict = Field(default={}, description="资质审核分组汇总（含子维度明细）")
 
 
 class SummaryAuditInput(BaseModel):
@@ -682,7 +673,7 @@ class ReportWebviewOutput(BaseModel):
     reportUrl: str = Field(..., description="审核结果网页应用的访问URL")
 
 
-class BasicCollectorInput(BaseModel):
+class JoinBasicInput(BaseModel):
     """基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
 
@@ -739,76 +730,44 @@ class RecordOriginNoExtractOutput(BaseModel):
 
 
 
-class BasicCollectorOutput(BaseModel):
-    """基础信息审核分组汇聚节点输出"""
-    basicGroupDone: str = Field(default="done", description="基础信息审核分组汇聚完成标记")
 
-
-class OriginBasicGroupInput(BaseModel):
+class StageOriginBasicLinkInput(BaseModel):
     """原始记录基础信息审核分组节点输入"""
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
 
 
-class OriginBasicGroupOutput(BaseModel):
-    """原始记录基础信息审核分组节点输出"""
-    originBasicGroupResult: dict = Field(default={}, description="原始记录基础信息审核分组汇总（含子维度明细）")
 
-
-class RptBasicGroupInput(BaseModel):
+class StageRptBasicLinkInput(BaseModel):
     """报告基础信息审核分组节点输入"""
     rptCoverAudit: str = Field(default="", description="报告封面内容审核结果（JSON 字符串：status + comparisons）")
     rptContexAudit: str = Field(default="", description="报告文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
 
 
-class RptBasicGroupOutput(BaseModel):
-    """报告基础信息审核分组节点输出"""
-    rptBasicGroupResult: dict = Field(default={}, description="报告基础信息审核分组汇总（含子维度明细）")
 
-
-class OriginBasicCollectorInput(BaseModel):
+class StageOriginBasicSyncInput(BaseModel):
     """原始记录基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
 
-class OriginBasicCollectorOutput(BaseModel):
-    """原始记录基础信息审核分组汇聚节点输出"""
-    originBasicGroupDone: str = Field(default="done", description="原始记录基础信息审核分组汇聚完成标记")
 
-
-class RptBasicCollectorInput(BaseModel):
+class JoinRptBasicInput(BaseModel):
     """报告基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
 
-class RptBasicCollectorOutput(BaseModel):
-    """报告基础信息审核分组汇聚节点输出"""
-    rptBasicGroupDone: str = Field(default="done", description="报告基础信息审核分组汇聚完成标记")
 
-
-class MultiCollectorInput(BaseModel):
+class JoinMultiInput(BaseModel):
     """多源数据审核分组汇聚节点输入（透传，不消费字段）"""
 
 
-class MultiCollectorOutput(BaseModel):
-    """多源数据审核分组汇聚节点输出"""
-    multiGroupDone: str = Field(default="done", description="多源数据审核分组汇聚完成标记")
 
-
-class ComplianceCollectorInput(BaseModel):
+class JoinComplianceInput(BaseModel):
     """合规性审核分组汇聚节点输入（透传，不消费字段）"""
 
 
-class ComplianceCollectorOutput(BaseModel):
-    """合规性审核分组汇聚节点输出"""
-    complianceGroupDone: str = Field(default="done", description="合规性审核分组汇聚完成标记")
 
-
-class QualificationCollectorInput(BaseModel):
+class StageQualificationSyncInput(BaseModel):
     """资质审核分组汇聚节点输入（透传，不消费字段）"""
 
-
-class QualificationCollectorOutput(BaseModel):
-    """资质审核分组汇聚节点输出"""
-    qualificationGroupDone: str = Field(default="done", description="资质审核分组汇聚完成标记")
 
 
 class EntrustFetchInput(BaseModel):

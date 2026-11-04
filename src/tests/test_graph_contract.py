@@ -123,11 +123,16 @@ def test_parallel_branch_outputs_do_not_conflict() -> None:
         name: ast.unparse(func.returns) for name, func in _node_functions().items()
     }
 
+    state_fields: Set[str] = set(classes.get("GlobalState", []))
+
     def outputs(node_name: str) -> Set[str]:
         func_name = node_to_func.get(node_name)
         if not func_name or func_name not in node_returns:
             return set()
-        return set(classes.get(node_returns[func_name], []))
+        # 只统计真正会成为全局状态键的字段：不属于 GlobalState 的输出字段在写入时
+        # 会被图按输出键过滤掉（实测不产生并行写冲突），透传节点的 StagePassOutput
+        # 占位字段即属此类，不应被判为冲突。
+        return set(classes.get(node_returns[func_name], [])) & state_fields
 
     builders: Dict[str, List[str]] = {}
     for src, dst in graph_module.builder.edges:
@@ -144,6 +149,34 @@ def test_parallel_branch_outputs_do_not_conflict() -> None:
                     f"并行写冲突：{parent} 的子节点 {owner[field]} 与 {child} 都会写字段 {field}"
                 )
                 owner[field] = child
+
+
+def test_stage_pass_output_not_in_global_state() -> None:
+    """透传节点统一返回 StagePassOutput(stage=...)，该字段不得进入 GlobalState。
+
+    否则多个透传节点并行写同一状态键会触发 LangGraph InvalidUpdateError。
+    """
+    classes = _state_classes()
+    assert "stage" not in set(classes.get("GlobalState", [])), "stage 不得作为全局状态字段"
+
+    graph_source_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "graph.py")
+    with open(graph_source_path, encoding="utf-8") as fd:
+        graph_source = fd.read()
+    node_funcs = set(re.findall(r'add_node\("([^"]+)",\s*([A-Za-z_0-9]+)', graph_source))
+    passthrough = {
+        "stage_source_split", "stage_basic_split", "stage_multi_split", "stage_compliance_split",
+        "stage_qualification_link", "stage_origin_basic_link", "stage_rpt_basic_link",
+        "stage_origin_basic_sync", "stage_qualification_sync",
+        "join_basic", "join_multi", "join_compliance", "join_rpt_basic",
+    }
+    registered = {name for name, _ in node_funcs}
+    assert passthrough <= registered, f"缺少透传节点注册: {passthrough - registered}"
+
+    node_returns = {name: ast.unparse(func.returns) for name, func in _node_functions().items()}
+    node_to_func = dict(node_funcs)
+    for name in passthrough:
+        ret = node_returns.get(node_to_func.get(name, ""), "")
+        assert ret == "StagePassOutput", f"{name} 应返回 StagePassOutput，实际 {ret}"
 
 
 def test_llm_configs_valid() -> None:
@@ -248,11 +281,11 @@ def test_extract_branch_topology() -> None:
     """报告数据提取位于源数据提取下游；编号抽取串行在报告数据提取之后；不再存在编号冲突分流。"""
     graph_module = _import_graph()
     edges = {tuple(edge) for edge in graph_module.builder.edges}
-    assert ("source_data_extract", "extract_inputs") in edges
-    assert ("source_data_extract", "origin_input_extract") in edges
+    assert ("stage_source_split", "extract_inputs") in edges
+    assert ("stage_source_split", "origin_input_extract") in edges
     assert ("extract_inputs", "number_extract") in edges
     assert ("extract_inputs", "cover_extract") in edges
-    assert ("source_data_extract", "structured_extract") not in edges
+    assert ("stage_source_split", "structured_extract") not in edges
     assert ("number_extract", "summary") not in edges
     # 报告侧三条分支并行：编号抽取 / 基础数据抽取 / 封面抽取
     assert ("extract_inputs", "structured_extract") in edges

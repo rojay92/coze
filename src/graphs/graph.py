@@ -10,7 +10,7 @@ from graphs.state import (
     InputValidateOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
-from graphs.nodes.source_data_extract_node import source_data_extract_node
+from graphs.nodes.stage_source_split_node import stage_source_split_node
 from graphs.nodes.input_extract_node import extract_inputs_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
@@ -32,16 +32,16 @@ from graphs.nodes.context_audit_node import context_audit_node
 from graphs.nodes.doc_slice_node import doc_slice_node
 from graphs.nodes.chunk_scan_node import chunk_scan_node
 from graphs.nodes.issue_reduce_node import issue_reduce_node
-from graphs.nodes.basic_group_node import basic_group_node
-from graphs.nodes.origin_basic_group_node import origin_basic_group_node
-from graphs.nodes.rpt_basic_group_node import rpt_basic_group_node
-from graphs.nodes.origin_basic_collector_node import origin_basic_collector_node
-from graphs.nodes.rpt_basic_collector_node import rpt_basic_collector_node
+from graphs.nodes.stage_basic_split_node import stage_basic_split_node
+from graphs.nodes.stage_origin_basic_link_node import stage_origin_basic_link_node
+from graphs.nodes.stage_rpt_basic_link_node import stage_rpt_basic_link_node
+from graphs.nodes.stage_origin_basic_sync_node import stage_origin_basic_sync_node
+from graphs.nodes.join_rpt_basic_node import join_rpt_basic_node
 # 多源数据审核分组
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
 from graphs.nodes.entrust_consistency_node import entrust_consistency_node
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
-from graphs.nodes.multi_group_node import multi_group_node
+from graphs.nodes.stage_multi_split_node import stage_multi_split_node
 # 合规性审核分组
 from graphs.nodes.instrument_audit_node import instrument_audit_node
 from graphs.nodes.rpt_instrument_audit_node import rpt_instrument_audit_node
@@ -51,19 +51,19 @@ from graphs.nodes.coding_rule_fetch_node import coding_rule_fetch_node
 from graphs.nodes.coding_audit_node import coding_audit_node
 from graphs.nodes.lims_fetch_instrument_node import lims_fetch_instrument_node
 from graphs.nodes.lims_fetch_standard_node import lims_fetch_standard_node
-from graphs.nodes.compliance_group_node import compliance_group_node
+from graphs.nodes.stage_compliance_split_node import stage_compliance_split_node
 # 资质审核分组
 from graphs.nodes.qualification_audit_node import qualification_audit_node
 from graphs.nodes.qualif_scope_fetch_node import qualif_scope_fetch_node
 from graphs.nodes.report_seal_fetch_node import report_seal_fetch_node
-from graphs.nodes.qualification_group_node import qualification_group_node
+from graphs.nodes.stage_qualification_link_node import stage_qualification_link_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.nodes.report_webview_node import report_webview_node
 # 分组汇聚透传节点（保证 summary/report_webview 只执行一次）
-from graphs.nodes.basic_collector_node import basic_collector_node
-from graphs.nodes.multi_collector_node import multi_collector_node
-from graphs.nodes.compliance_collector_node import compliance_collector_node
-from graphs.nodes.qualification_collector_node import qualification_collector_node
+from graphs.nodes.join_basic_node import join_basic_node
+from graphs.nodes.join_multi_node import join_multi_node
+from graphs.nodes.join_compliance_node import join_compliance_node
+from graphs.nodes.stage_qualification_sync_node import stage_qualification_sync_node
 
 
 def route_after_input_validate(state: InputValidateOutput) -> str:
@@ -81,7 +81,7 @@ builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOu
 
 # ---- 阶段一：入参校验（入口）→ 源数据提取（扇出）→ 两侧并列 ----
 builder.add_node("input_validate", input_validate_node)  # 入参校验（菱形 condition 节点）：校验必填项
-builder.add_node("source_data_extract", source_data_extract_node)  # 源数据提取：扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）
+builder.add_node("stage_source_split", stage_source_split_node)  # 源数据提取：扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）
 builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（报告侧入口，位于源数据提取下游）
 builder.add_node("origin_input_extract", origin_input_extract_node)  # 原始记录数据提取（原始记录侧入口，与报告数据提取并列）
 
@@ -112,14 +112,14 @@ builder.add_node("rpt_context_audit", context_audit_node, metadata={"type": "age
 builder.add_node("doc_slice", doc_slice_node)
 builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "llm_cfg": "config/chunk_scan_llm_cfg.json", "prescreen_llm_cfg": "config/chunk_prescreen_llm_cfg.json"})
 builder.add_node("issue_reduce", issue_reduce_node)
-builder.add_node("basic_group", basic_group_node)
-builder.add_node("origin_basic_group", origin_basic_group_node)
-builder.add_node("rpt_basic_group", rpt_basic_group_node)
+builder.add_node("stage_basic_split", stage_basic_split_node)
+builder.add_node("stage_origin_basic_link", stage_origin_basic_link_node)
+builder.add_node("stage_rpt_basic_link", stage_rpt_basic_link_node)
 # 多源数据审核分组
 builder.add_node("date_logic_audit", date_logic_audit_node)
 builder.add_node("entrust_consistency", entrust_consistency_node)
 builder.add_node("record_crosscheck", record_crosscheck_node)
-builder.add_node("multi_group", multi_group_node)
+builder.add_node("stage_multi_split", stage_multi_split_node)
 # 合规性审核分组
 builder.add_node("coding_rule_fetch", coding_rule_fetch_node)
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})
@@ -129,20 +129,20 @@ builder.add_node("rpt_instrument_audit", rpt_instrument_audit_node, metadata={"t
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
 builder.add_node("rpt_standard_audit", rpt_standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_standard_audit_llm_cfg.json"})
-builder.add_node("compliance_group", compliance_group_node)
+builder.add_node("stage_compliance_split", stage_compliance_split_node)
 # 资质审核分组
 builder.add_node("report_seal_fetch", report_seal_fetch_node)
 builder.add_node("qualif_scope_fetch", qualif_scope_fetch_node)
 builder.add_node("qualification_audit", qualification_audit_node)
-builder.add_node("qualification_group", qualification_group_node)
+builder.add_node("stage_qualification_link", stage_qualification_link_node)
 
 # ---- 阶段六：分组汇聚 + 汇总 ----
-builder.add_node("origin_basic_collector", origin_basic_collector_node)
-builder.add_node("rpt_basic_collector", rpt_basic_collector_node)
-builder.add_node("basic_collector", basic_collector_node)
-builder.add_node("multi_collector", multi_collector_node)
-builder.add_node("compliance_collector", compliance_collector_node)
-builder.add_node("qualification_collector", qualification_collector_node)
+builder.add_node("stage_origin_basic_sync", stage_origin_basic_sync_node)
+builder.add_node("join_rpt_basic", join_rpt_basic_node)
+builder.add_node("join_basic", join_basic_node)
+builder.add_node("join_multi", join_multi_node)
+builder.add_node("join_compliance", join_compliance_node)
+builder.add_node("stage_qualification_sync", stage_qualification_sync_node)
 builder.add_node("summary", summary_audit_node)
 
 # ---- 阶段七：审核结果网页应用展示 ----
@@ -155,14 +155,14 @@ builder.add_conditional_edges(
     source="input_validate",
     path=route_after_input_validate,
     path_map={
-        "校验通过": "source_data_extract",
+        "校验通过": "stage_source_split",
         "校验失败": END,
     },
 )
 
 # ---- 源数据提取 → 报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列 ----
-builder.add_edge("source_data_extract", "extract_inputs")
-builder.add_edge("source_data_extract", "origin_input_extract")
+builder.add_edge("stage_source_split", "extract_inputs")
+builder.add_edge("stage_source_split", "origin_input_extract")
 # 报告侧：报告数据提取 → 报告编号抽取（串行，编号为基础数据抽取的必要入参）与报告封面抽取并列
 # 报告侧三条分支并行：编号抽取 / 基础数据抽取 / 封面抽取（编号不参与基础数据抽取的 LLM 入参，仅用于编号回填，故可并行）
 builder.add_edge("extract_inputs", "number_extract")
@@ -184,61 +184,61 @@ builder.add_edge("record_extract_group", "entrust_fetch")
 # 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），
 # 使其与正文审核链路重叠，不再阻塞四类审核分组的启动
 # 四类审核分组（透传节点）→ 子维度审核分支，由委托单获取完成后触发
-builder.add_edge("entrust_fetch", "basic_group")
-builder.add_edge("entrust_fetch", "multi_group")
-builder.add_edge("entrust_fetch", "compliance_group")
-builder.add_edge("entrust_fetch", "qualification_group")
+builder.add_edge("entrust_fetch", "stage_basic_split")
+builder.add_edge("entrust_fetch", "stage_multi_split")
+builder.add_edge("entrust_fetch", "stage_compliance_split")
+builder.add_edge("entrust_fetch", "stage_qualification_link")
 
-# 基础信息审核分组：basic_group 分发到原始记录侧 / 报告侧两个子分组
-builder.add_edge("basic_group", "origin_basic_group")
-builder.add_edge("basic_group", "rpt_basic_group")
+# 基础信息审核分组：stage_basic_split 分发到原始记录侧 / 报告侧两个子分组
+builder.add_edge("stage_basic_split", "stage_origin_basic_link")
+builder.add_edge("stage_basic_split", "stage_rpt_basic_link")
 # 原始记录侧：原始记录基础信息审核 → 原始记录内容格式审核 → 原始记录分组汇聚
-builder.add_edge("origin_basic_group", "origin_format_audit")
-builder.add_edge("origin_format_audit", "origin_basic_collector")
+builder.add_edge("stage_origin_basic_link", "origin_format_audit")
+builder.add_edge("origin_format_audit", "stage_origin_basic_sync")
 # 报告侧：报告基础信息审核 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
 # 封面取数后置（V2）：报告基础信息审核之后、报告封面内容审核之前
 # 挂在「文档切片」之后，使其与耗时的「分片扫描」落在同一超级步内并行执行（LangGraph 按超级步同步，
-# 若挂在 rpt_basic_group 之后，会与耗时极短的 doc_slice 同批，下游 chunk_scan 仍需等它结束，收益被屏障吃掉）
+# 若挂在 stage_rpt_basic_link 之后，会与耗时极短的 doc_slice 同批，下游 chunk_scan 仍需等它结束，收益被屏障吃掉）
 # 该位置仍晚于委托单获取，串行语义不变
 builder.add_edge("doc_slice", "cover_lims_fetch")
 builder.add_edge("cover_lims_fetch", "rpt_cover_audit")
-builder.add_edge("rpt_basic_group", "doc_slice")
+builder.add_edge("stage_rpt_basic_link", "doc_slice")
 builder.add_edge("doc_slice", "chunk_scan")
 builder.add_edge("chunk_scan", "issue_reduce")
 # 格式审核与上下文一致性审核都以 issue_reduce 的问题清单为输入，彼此不消费对方结果：
 # 并行执行可省掉一次串行的整篇大模型调用（两者输入均为全文，耗时最长），分组汇聚节点统一等待三路
 builder.add_edge("issue_reduce", "rpt_format_audit")
 builder.add_edge("issue_reduce", "rpt_context_audit")
-builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "rpt_basic_collector")
-builder.add_edge("rpt_cover_audit", "rpt_basic_collector")
-builder.add_edge(["origin_basic_collector", "rpt_basic_collector"], "basic_collector")
+builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
+builder.add_edge("rpt_cover_audit", "join_rpt_basic")
+builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
-# 多源数据审核分组：multi_group →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）
-builder.add_edge("multi_group", "date_logic_audit")
-builder.add_edge("multi_group", "entrust_consistency")
-builder.add_edge("multi_group", "record_crosscheck")
+# 多源数据审核分组：stage_multi_split →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）
+builder.add_edge("stage_multi_split", "date_logic_audit")
+builder.add_edge("stage_multi_split", "entrust_consistency")
+builder.add_edge("stage_multi_split", "record_crosscheck")
 
-# 合规性审核分组：compliance_group → 3 条等长 2 节点分支
-builder.add_edge("compliance_group", "coding_rule_fetch")
+# 合规性审核分组：stage_compliance_split → 3 条等长 2 节点分支
+builder.add_edge("stage_compliance_split", "coding_rule_fetch")
 builder.add_edge("coding_rule_fetch", "coding_audit")
-builder.add_edge("compliance_group", "lims_fetch_instrument")
+builder.add_edge("stage_compliance_split", "lims_fetch_instrument")
 builder.add_edge("lims_fetch_instrument", "instrument_audit")
 builder.add_edge("instrument_audit", "rpt_instrument_audit")
-builder.add_edge("compliance_group", "lims_fetch_standard")
+builder.add_edge("stage_compliance_split", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge("standard_audit", "rpt_standard_audit")
 
-# 资质审核分组：qualification_group → 报告印章获取(LIMS) → 资质范围获取 → 资质范围审核
-builder.add_edge("qualification_group", "report_seal_fetch")
+# 资质审核分组：stage_qualification_link → 报告印章获取(LIMS) → 资质范围获取 → 资质范围审核
+builder.add_edge("stage_qualification_link", "report_seal_fetch")
 builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-builder.add_edge(["date_logic_audit", "entrust_consistency", "record_crosscheck"], "multi_collector")
-builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "compliance_collector")
-builder.add_edge(["qualification_audit"], "qualification_collector")
+builder.add_edge(["date_logic_audit", "entrust_consistency", "record_crosscheck"], "join_multi")
+builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "join_compliance")
+builder.add_edge(["qualification_audit"], "stage_qualification_sync")
 # 4 个分组收集器单次汇聚 → 汇总（保证 summary/report_webview 只执行一次）
-builder.add_edge(["basic_collector", "multi_collector", "compliance_collector", "qualification_collector"], "summary")
+builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "summary")
 builder.add_edge("summary", "report_webview")
 builder.add_edge("report_webview", END)
 

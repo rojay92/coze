@@ -1,4 +1,7 @@
-"""源数据提取节点：抽取阶段的入口分发点，扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）。"""
+"""
+    title: 源数据分发（扇出）
+    desc: 审核入口分发点：扇出报告侧与原始记录侧数据提取两支，纯透传不产生数据
+    """
 import logging
 from typing import List, Optional
 
@@ -6,7 +9,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.state import SourceDataExtractInput, SourceDataExtractOutput
+from graphs.state import StagePassOutput, StageSourceSplitInput
 from utils.file.file import File
 
 logger = logging.getLogger(__name__)
@@ -20,11 +23,11 @@ def _file_name(file: File) -> str:
     return url.rsplit("/", 1)[-1]
 
 
-def source_data_extract_node(
-    state: SourceDataExtractInput,
+def stage_source_split_node(
+    state: StageSourceSplitInput,
     config: RunnableConfig,
     runtime: Runtime[Context],
-) -> SourceDataExtractOutput:
+) -> StagePassOutput:
     """
     title: 源数据提取
     desc: 工作流进入抽取阶段的分发点，将报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列启动；报告编号抽取位于报告数据提取下游，本节点不做编号冲突判断
@@ -45,4 +48,4 @@ def source_data_extract_node(
         "、".join(origin_names) if origin_names else "无",
     )
 
-    return SourceDataExtractOutput(sourceDataExtractDone="done")
+    return StagePassOutput(stage="stage_source_split")
