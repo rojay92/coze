@@ -9,13 +9,13 @@ import os
 import json
 from typing import Any, Dict, List, Optional
 
-import requests
 from coze_coding_dev_sdk import KnowledgeClient, Config
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingRuleFetchInput, CodingRuleFetchOutput
+from graphs.nodes._workflow_runner import run_coze_workflow
 
 logger = logging.getLogger(__name__)
 
@@ -43,49 +43,14 @@ def _fetch_rule_from_workflow(ly_name: str) -> str:
         logger.warning("未提供领域名称(lyName)，无法调用编码规则检索工作流")
         return ""
 
-    token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
-    if not token:
-        logger.warning("未配置 COZE_WORKLOAD_API_TOKEN，无法调用编码规则 Workflow")
+    data: Optional[Any] = run_coze_workflow(
+        CODING_RULE_WORKFLOW_ID,
+        {"lyName": ly_name},
+        cache_scope="coding_rule",
+    )
+    if data is None:
+        logger.warning(f"编码规则 Workflow 调用失败或返回空(领域={ly_name})")
         return ""
-
-    base_url: str = os.environ.get("COZE_API_BASE_URL", "https://api.coze.cn")
-    headers: Dict[str, str] = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-    extra_headers: str = os.environ.get("COZE_EXTRA_HEADERS", "")
-    for pair in extra_headers.split(";"):
-        pair = pair.strip()
-        if "=" in pair:
-            key, value = pair.split("=", 1)
-            headers[key.strip()] = value.strip()
-
-    try:
-        response = requests.post(
-            f"{base_url}/v1/workflow/run",
-            headers=headers,
-            json={
-                "workflow_id": CODING_RULE_WORKFLOW_ID,
-                "parameters": {"lyName": ly_name},
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"编码规则 Workflow 调用异常: {e}")
-        return ""
-
-    if payload.get("code") != 0:
-        logger.warning(f"编码规则 Workflow 返回错误: {payload.get('msg')}")
-        return ""
-
-    data: Any = payload.get("data", {}) or {}
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except Exception:
-            data = {"output": data}
     if isinstance(data, str):
         data = {"output": data}
     if not isinstance(data, dict):

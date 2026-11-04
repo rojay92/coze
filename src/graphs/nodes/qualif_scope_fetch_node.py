@@ -7,11 +7,11 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
-import requests
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import QualifScopeFetchInput, QualifScopeFetchOutput
+from graphs.nodes._workflow_runner import run_coze_workflow
 
 logger = logging.getLogger(__name__)
 
@@ -94,40 +94,20 @@ def _norm_key(key: Any) -> str:
 
 
 def _workflow_run(workflow_id: str, parameters: Dict[str, Any], timeout: int) -> Optional[Any]:
-    """调用扣子工作流并返回解析后的 output；失败返回 None"""
-    token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
-    if not token:
-        logger.warning(f"未配置 COZE_WORKLOAD_API_TOKEN，无法调用工作流 {workflow_id}")
-        return None
+    """调用扣子工作流并返回解析后的 output；失败返回 None
 
-    base_url: str = os.environ.get("COZE_API_BASE_URL", "https://api.coze.cn").rstrip("/")
-    headers: Dict[str, str] = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-    extra_headers: str = os.environ.get("COZE_EXTRA_HEADERS", "")
-    for pair in extra_headers.split(";"):
-        pair = pair.strip()
-        if "=" in pair:
-            key, value = pair.split("=", 1)
-            headers[key.strip()] = value.strip()
-
-    payload: Dict[str, Any] = {"workflow_id": workflow_id, "parameters": parameters}
-    try:
-        response = requests.post(f"{base_url}/v1/workflow/run", headers=headers, json=payload, timeout=timeout)
-        response.raise_for_status()
-        body: Any = response.json()
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"工作流调用异常(workflow_id={workflow_id}, params={parameters}): {e}")
+    失败重试、超时与成功结果缓存统一由 _workflow_runner 负责（同一报告重审可复用）。
+    """
+    data: Optional[Any] = run_coze_workflow(
+        workflow_id,
+        parameters,
+        timeout=timeout,
+        cache_scope="qualif_scope",
+    )
+    if data is None:
+        logger.warning(f"工作流调用失败(workflow_id={workflow_id}, params={parameters})")
         return None
-
-    if not isinstance(body, dict):
-        logger.warning(f"工作流返回非字典结构(workflow_id={workflow_id})")
-        return None
-    if body.get("code") != 0:
-        logger.warning(f"工作流返回错误(workflow_id={workflow_id}): {body.get('msg')}")
-        return None
-    return _parse_output(body.get("data"))
+    return _parse_output(data)
 
 
 def _parse_output(data: Any) -> Any:

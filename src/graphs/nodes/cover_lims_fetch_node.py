@@ -9,14 +9,10 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CoverLimsFetchInput, CoverLimsFetchOutput
-from graphs.nodes._lims_system_helper import fetch_cover
+from graphs.nodes._lims_system_helper import LIMS_MAX_ATTEMPTS, fetch_cover
 
 logger = logging.getLogger(__name__)
 
-# 失败重试次数（不含首次）
-_RETRY_TIMES: int = 1
-# 重试间隔（秒）
-_RETRY_INTERVAL: float = 1.0
 # LIMS 报告编号去噪前缀（去空白后匹配）
 _CODE_PREFIX_PATTERN: str = r"^(?:报告编号|报告书编号|编号|报告号|no\.?|no:|number)[:：]?"
 
@@ -54,7 +50,7 @@ def cover_lims_fetch_node(
 ) -> CoverLimsFetchOutput:
     """
     title: 报告封面获取(LIMS)
-    desc: 节点入参 reportCode（提取到的报告编号）由 reportNo 在节点内映射生成（全角转半角、去噪前缀、去空白；reportCode 为空时回退 reportNo），并以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据并字段化；编号缺失、无数据、接口异常三类情况分别标记状态，失败重试 1 次且不中断主流程。
+    desc: 节点入参 reportCode（提取到的报告编号）由 reportNo 在节点内映射生成（全角转半角、去噪前缀、去空白；reportCode 为空时回退 reportNo），并以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据并字段化；编号缺失、无数据、接口异常三类情况分别标记状态；失败重试与成功结果缓存由 LIMS 统一出口（_workflow_runner）负责，节点内不重复重试，异常不中断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
@@ -65,13 +61,8 @@ def cover_lims_fetch_node(
     report_no: str = str(state.reportNo or "").strip()
 
     logger.info(f"LIMS 封面获取开始, reportNo={report_no}, reportCode={mapped_code}")
+    # 重试/超时/缓存统一在 LIMS 出口（_workflow_runner）完成，节点内不再重复重试
     result: Dict[str, Any] = fetch_cover(mapped_code)
-    attempt: int = 0
-    while result.get("status") == "error" and attempt < _RETRY_TIMES:
-        attempt += 1
-        logger.warning(f"LIMS 封面获取失败，第 {attempt} 次重试, reportCode={mapped_code}")
-        time.sleep(_RETRY_INTERVAL)
-        result = fetch_cover(mapped_code)
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")
@@ -95,7 +86,8 @@ def cover_lims_fetch_node(
         "httpCode": 0,
         "elapsedMs": elapsed_ms,
         "fieldCount": len(fields),
-        "retry": attempt,
+        # 重试由 LIMS 统一出口执行，此处上报其重试预算（总尝试次数 - 首次）
+        "retry": max(0, LIMS_MAX_ATTEMPTS - 1),
     }
 
     if status == "ok":

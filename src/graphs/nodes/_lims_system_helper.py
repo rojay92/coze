@@ -4,7 +4,13 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-import requests
+from graphs.nodes._workflow_runner import (
+    WORKFLOW_CACHE_TTL_SECONDS,
+    WORKFLOW_MAX_ATTEMPTS,
+    WORKFLOW_TIMEOUT_SECONDS,
+    clear_workflow_cache,
+    run_coze_workflow,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,63 +46,39 @@ LIMS_FIELD_ENTRUST: str = "entrustInfo"
 # 报告印章出参字段候选（生产版工作流出参名未固定，按优先级兼容）
 LIMS_FIELD_REPORT_SEAL_LIST: List[str] = ["seal", "reportSeal", "stamp", "data"]
 
+# ---- 调用策略：重试/超时/缓存统一交给 _workflow_runner，可用环境变量覆盖 ----
+LIMS_TIMEOUT_SECONDS: int = max(5, int(os.environ.get("LIMS_TIMEOUT_SECONDS", str(WORKFLOW_TIMEOUT_SECONDS))))
+LIMS_MAX_ATTEMPTS: int = max(1, int(os.environ.get("LIMS_MAX_ATTEMPTS", str(WORKFLOW_MAX_ATTEMPTS))))
+LIMS_CACHE_TTL_SECONDS: int = max(0, int(os.environ.get("LIMS_CACHE_TTL_SECONDS", str(WORKFLOW_CACHE_TTL_SECONDS))))
+
+
+def clear_lims_cache() -> None:
+    """清空工作流结果缓存（需要强制刷新或切换环境时调用）"""
+    clear_workflow_cache()
+
 
 def _call_lims_workflow(type_: str, input_data: str, workflow_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """调用 LIMS 工作流并解析返回的 data 字段
 
     workflow_id 为空时默认使用测试环境工作流 dzm_lims_http_request_test，
     传入时按指定工作流（如生产版 dzm_lims_http_request_prod）调用。
+    失败重试、超时、成功结果缓存统一由 _workflow_runner.run_coze_workflow 负责，
+    本函数只做「type/input 参数封装 + 返回结构校验」。
     """
-    token: str = os.environ.get("COZE_WORKLOAD_API_TOKEN", "")
-    if not token:
-        logger.warning("未配置 COZE_WORKLOAD_API_TOKEN，无法调用 LIMS 工作流")
+    data: Optional[Any] = run_coze_workflow(
+        workflow_id or _LIMS_WORKFLOW_ID,
+        {"type": type_, "input": input_data},
+        timeout=LIMS_TIMEOUT_SECONDS,
+        attempts=LIMS_MAX_ATTEMPTS,
+        cache_ttl=LIMS_CACHE_TTL_SECONDS,
+        cache_scope="lims",
+    )
+    if data is None:
         return None
-
-    base_url: str = os.environ.get("COZE_API_BASE_URL", "https://api.coze.cn")
-    headers: Dict[str, str] = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-
-    extra_headers: str = os.environ.get("COZE_EXTRA_HEADERS", "")
-    for pair in extra_headers.split(";"):
-        pair = pair.strip()
-        if "=" in pair:
-            key, value = pair.split("=", 1)
-            headers[key.strip()] = value.strip()
-
-    try:
-        response = requests.post(
-            f"{base_url}/v1/workflow/run",
-            headers=headers,
-            json={
-                "workflow_id": workflow_id or _LIMS_WORKFLOW_ID,
-                "parameters": {
-                    "type": type_,
-                    "input": input_data,
-                },
-            },
-            timeout=60,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"LIMS 工作流调用异常(type={type_}): {e}")
-        return None
-
-    if payload.get("code") != 0:
-        logger.warning(f"LIMS 工作流返回错误(type={type_}): {payload.get('msg')}")
-        return None
-
-    data = payload.get("data", {}) or {}
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except Exception:
-            return None
-    if not isinstance(data, dict):
-        return None
-    return data
+    if isinstance(data, dict):
+        return data
+    logger.warning(f"LIMS 返回结构非字典(type={type_})，按无数据处理")
+    return None
 
 
 def _parse_dict_field(data: Optional[Dict[str, Any]], key: str) -> Dict[str, Any]:

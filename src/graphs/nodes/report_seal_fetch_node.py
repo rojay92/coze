@@ -9,14 +9,10 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ReportSealFetchInput, ReportSealFetchOutput
-from graphs.nodes._lims_system_helper import fetch_report_seal
+from graphs.nodes._lims_system_helper import LIMS_MAX_ATTEMPTS, fetch_report_seal
 
 logger = logging.getLogger(__name__)
 
-# 失败重试次数（不含首次）
-_RETRY_TIMES: int = 1
-# 重试间隔（秒）
-_RETRY_INTERVAL: float = 1.0
 # 报告编号去噪前缀（去空白后匹配）
 _CODE_PREFIX_PATTERN: str = r"^(?:报告编号|报告书编号|编号|报告号|no\.?|no:|number)[:：]?"
 
@@ -62,7 +58,7 @@ def report_seal_fetch_node(
 ) -> ReportSealFetchOutput:
     """
     title: 报告印章获取(LIMS)
-    desc: 按报告编号调用测试环境 LIMS 工作流 dzm_lims_http_request_test（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章文本列表 limsSealData（形如 ["CNAS检验","湘SJC材乙2019-002","CMA"]），同时输出取数状态 limsSealStatus（ok/empty/error + message），供资质审核区分「接口失败」与「无印章」；编号缺失/无数据/接口异常时返回空列表，失败重试 1 次且不阻断主流程。
+    desc: 按报告编号调用测试环境 LIMS 工作流 dzm_lims_http_request_test（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章文本列表 limsSealData（形如 ["CNAS检验","湘SJC材乙2019-002","CMA"]），同时输出取数状态 limsSealStatus（ok/empty/error + message），供资质审核区分「接口失败」与「无印章」；编号缺失/无数据/接口异常时返回空列表，失败重试与成功结果缓存由 LIMS 统一出口（_workflow_runner）负责，节点内不重复重试且不阻断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
@@ -73,12 +69,6 @@ def report_seal_fetch_node(
     logger.info(f"LIMS 报告印章获取开始, reportNo={report_no}")
 
     result: Dict[str, Any] = fetch_report_seal(report_no)
-    attempt: int = 0
-    while result.get("status") == "error" and report_no and attempt < _RETRY_TIMES:
-        attempt += 1
-        logger.warning(f"LIMS 报告印章获取失败，第 {attempt} 次重试, reportNo={report_no}")
-        time.sleep(_RETRY_INTERVAL)
-        result = fetch_report_seal(report_no)
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")
@@ -97,7 +87,7 @@ def report_seal_fetch_node(
     elif status == "empty":
         logger.warning(f"LIMS 报告印章无数据: {message}")
     else:
-        logger.error(f"LIMS 报告印章获取失败: {message}, 第 {attempt} 次重试后仍失败")
+        logger.error(f"LIMS 报告印章获取失败: {message}, 统一出口重试预算 {max(0, LIMS_MAX_ATTEMPTS - 1)} 次已用尽")
 
     return ReportSealFetchOutput(
         limsSealData=lims_seal_data,
