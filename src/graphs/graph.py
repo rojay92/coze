@@ -181,13 +181,13 @@ builder.add_edge("report_extract_group", "entrust_fetch")
 builder.add_edge("record_extract_group", "entrust_fetch")
 
 # 串行取数（业务约束）：封面获取必须在委托单获取之后执行，禁止改为并行
-builder.add_edge("entrust_fetch", "cover_lims_fetch")
-
-# 两路取数完成 → 四类审核分组（透传节点）→ 子维度审核分支
-builder.add_edge("cover_lims_fetch", "basic_group")
-builder.add_edge("cover_lims_fetch", "multi_group")
-builder.add_edge("cover_lims_fetch", "compliance_group")
-builder.add_edge("cover_lims_fetch", "qualification_group")
+# 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），
+# 使其与正文审核链路重叠，不再阻塞四类审核分组的启动
+# 四类审核分组（透传节点）→ 子维度审核分支，由委托单获取完成后触发
+builder.add_edge("entrust_fetch", "basic_group")
+builder.add_edge("entrust_fetch", "multi_group")
+builder.add_edge("entrust_fetch", "compliance_group")
+builder.add_edge("entrust_fetch", "qualification_group")
 
 # 基础信息审核分组：basic_group 分发到原始记录侧 / 报告侧两个子分组
 builder.add_edge("basic_group", "origin_basic_group")
@@ -196,7 +196,12 @@ builder.add_edge("basic_group", "rpt_basic_group")
 builder.add_edge("origin_basic_group", "origin_format_audit")
 builder.add_edge("origin_format_audit", "origin_basic_collector")
 # 报告侧：报告基础信息审核 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
-builder.add_edge("rpt_basic_group", "rpt_cover_audit")
+# 封面取数后置（V2）：报告基础信息审核之后、报告封面内容审核之前
+# 挂在「文档切片」之后，使其与耗时的「分片扫描」落在同一超级步内并行执行（LangGraph 按超级步同步，
+# 若挂在 rpt_basic_group 之后，会与耗时极短的 doc_slice 同批，下游 chunk_scan 仍需等它结束，收益被屏障吃掉）
+# 该位置仍晚于委托单获取，串行语义不变
+builder.add_edge("doc_slice", "cover_lims_fetch")
+builder.add_edge("cover_lims_fetch", "rpt_cover_audit")
 builder.add_edge("rpt_basic_group", "doc_slice")
 builder.add_edge("doc_slice", "chunk_scan")
 builder.add_edge("chunk_scan", "issue_reduce")
