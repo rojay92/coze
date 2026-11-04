@@ -1,7 +1,7 @@
 {
   "config": {
     "model": "doubao-seed-2-0-pro-260215",
-    "temperature": 0.1,
+    "temperature": 0,
     "top_p": 0.1,
     "max_completion_tokens": 3000,
     "thinking": "disabled"

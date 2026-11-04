@@ -365,8 +365,8 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 
 | 档位 | 节点（配置文件） | 理由 |
 |------|----------------|------|
-| pro | structured_extract / cover_extract / format_audit / origin_format_audit / context_audit / cover_audit / chunk_scan / report_parse / slot_vision | 核心抽取、格式与上下文审核、分片精审、多模态解析，精度敏感 |
-| lite | aux_structured_extract / instrument_audit / rpt_instrument_audit / standard_audit / rpt_standard_audit / coding_audit | 比对型、规则型结论生成，输入已结构化 |
+| pro | structured_extract / cover_extract / origin_format_audit / cover_audit / chunk_scan / report_parse / slot_vision | 核心抽取、原始记录格式审核、封面审核（依赖 LIMS，降档无实测依据）、分片精审、多模态解析，精度敏感 |
+| lite | aux_structured_extract / format_audit / context_audit / instrument_audit / rpt_instrument_audit / standard_audit / rpt_standard_audit / coding_audit | 比对型、规则型结论生成，输入已结构化；`format_audit`/`context_audit` 经受控回归验证与 pro 结论一致 |
 | mini | number_extract / record_origin_no_extract / equipment_extract / chunk_prescreen | 编号/仪器清单抽取（正则优先，LLM 仅兜底）与分片预筛 |
 
 ### 二、分片粒度（`_doc_slice_helper.py`）
@@ -388,6 +388,21 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 
 ### 四、调用通道收敛
 全部 LLM 调用统一走 `call_review_llm()`（含 `loop_graph` 子图）；`_input_extract_helper` 的 OCR 与页图核对两处直连 `LLMClient` 的调用也已接入 `resolve_model_id()`，避免绕过档位配置。每次调用输出 `大模型调用：档位=X，模型=Y` 日志，便于核对账单。
+
+## 二轮优化：档位回归调优 + 提示词片段复用
+
+### 一、档位回归调优（受控实验，而非拍脑袋降档）
+- 方法：固定 `temperature=0`，用两个方向样本各跑 pro / lite 一轮再比对——`干净报告_40页.docx`（验误报）、`普查报告_重复检测样本.txt`（验召回）。
+- 结论：
+  - `format_audit`、`context_audit` 降 `lite` 后与 pro 结论一致（重复检测样本同样报出「检测过程记录重复」1 条，field 一致；干净报告两边均为「通过」0 条）→ 保留降档。
+  - `cover_audit` 维持 `pro`：沙箱无 LIMS 封面数据，降档后正确性无法验证，不做无依据降档。
+- 教训：`temperature=0.1` 时同一份 pro 配置复跑结论会漂移（干净报告偶发误报「章节标题重复」），**单跑对比不可作为调档依据**；审核类配置已统一 `temperature=0`。
+
+### 二、提示词公共片段复用（运行时零差异）
+- 公共片段放 `config/prompts/*.md`，配置 `sp` 用 `{% include "prompts/xxx.md" %}` 引用；`nodes/_llm_helper.py::render_prompt()` 对含 `{%` 的模板启用 `FileSystemLoader`（根目录 `${COZE_WORKSPACE_PATH}/config`，可用 `PROMPT_FRAGMENT_ROOT` 覆盖），不含 `{%` 时与原 `Template(...).render(...)` 完全等价。
+- 已抽取的逐字重复块：`output_json_format_header.md`（instrument/standard 四份配置共用）、`standard_status_table.md`（首行标签用 `current_status_labels` 参数化）、`standard_forbidden_actions.md`（两份标准配置共用）。
+- 校验：`src/tests/test_prompt_configs.py` 覆盖「配置结构 + 渲染无残留标记 + 渲染快照」；提示词需变更时执行 `UPDATE_PROMPT_SNAPSHOTS=1 pytest src/tests/test_prompt_configs.py` 刷新快照并在评审中确认 diff。
+- 边界说明：实测各配置提示词逐字重合度仅 1%~3%（主体是领域专有内容），因此只抽取真正逐字相同的块，不为了"复用"改写措辞；改造前后渲染结果已逐字节比对一致。
 
 ## 表格页编号连续性：证据化二次裁决（本轮变更）
 

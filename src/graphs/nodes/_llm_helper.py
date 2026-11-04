@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional, Tuple
-from jinja2 import Template
+from jinja2 import Environment, FileSystemLoader, Template
 from langchain_core.runnables import RunnableConfig
 from langchain_core.messages import SystemMessage, HumanMessage
 from coze_coding_dev_sdk import LLMClient
@@ -76,6 +76,37 @@ def resolve_model_id(_cfg: Dict[str, Any], cfg_model: Any = "") -> str:
 
     fallback: str = cfg_model.strip() if isinstance(cfg_model, str) and cfg_model.strip() else ""
     return fallback or DEFAULT_TIER_MODELS["pro"]
+
+
+# 提示词公共片段根目录（默认 config/，片段以 {% include "prompts/xxx.md" %} 引用）
+PROMPT_FRAGMENT_ROOT_ENV = "PROMPT_FRAGMENT_ROOT"
+
+
+def _prompt_fragment_root() -> str:
+    """公共片段搜索根目录：默认 ${COZE_WORKSPACE_PATH}/config"""
+    override: str = os.getenv(PROMPT_FRAGMENT_ROOT_ENV, "").strip()
+    if override:
+        return override
+    return os.path.join(os.getenv("COZE_WORKSPACE_PATH", "."), "config")
+
+
+def render_prompt(text: Any, params: Optional[Dict[str, Any]] = None) -> str:
+    """渲染提示词模板（sp/up）
+
+    不含 ``{% ... %}`` 时与 ``Template(text).render(params)`` 完全等价；
+    含 ``{% include %}`` 时切换到带 FileSystemLoader 的环境，以复用 ``config/prompts`` 下的公共片段。
+    渲染结果参与缓存键计算，因此片段化改造不会改变实际送入模型的内容。
+    """
+    raw: str = str(text or "")
+    payload: Dict[str, Any] = params if isinstance(params, dict) else {}
+    if "{%" not in raw:
+        return Template(raw).render(payload)
+    env: Environment = Environment(
+        loader=FileSystemLoader(_prompt_fragment_root()),
+        autoescape=False,
+        keep_trailing_newline=False,
+    )
+    return env.from_string(raw).render(payload)
 
 
 class LLMInvokeError(RuntimeError):
@@ -369,9 +400,9 @@ def call_review_llm(
     sp = _cfg.get("sp", "")
     up = _cfg.get("up", "")
 
-    up_rendered = Template(up).render(up_params)
+    up_rendered = render_prompt(up, up_params)
     # sp 同样支持 Jinja2 模板变量（如 coding_audit 的 {{rule}}），统一渲染，避免变量未注入
-    sp_rendered = Template(sp).render(up_params)
+    sp_rendered = render_prompt(sp, up_params)
     messages = [
         SystemMessage(content=sp_rendered),
         HumanMessage(content=up_rendered),
