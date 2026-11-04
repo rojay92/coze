@@ -1063,10 +1063,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
     record_r = _dim_result(sub_details_all, DIM_RECORD)
 
-    # 数据一致性审核（委托单一致性 / 原始记录一致性）：结论文本与问题清单由两个子维度真实审核结果派生
-    data_issues: List[str] = _extract_issues(entrust_r) + _extract_issues(record_r)
-    if number_conflict_notice:
-        data_issues = [number_conflict_notice] + data_issues
+    # 数据一致性审核（委托单一致性 / 原始记录一致性）：结论文本由两个子维度真实审核结果派生
     data_text_parts: List[str] = []
     for data_label, data_result in (("委托单一致性审核", entrust_r), ("原始记录一致性审核", record_r)):
         if not data_result:
@@ -1134,7 +1131,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         NoAudit=str(state.NoAudit or ""),
         # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
         rptDataAudit=rpt_data_audit,
-        DataAudit=data_issues,
         rptStdAudit=str(state.rptStdAudit or ""),
         StdAudit=str(state.StdAudit or ""),
         rptDateAudit=str(state.rptDateAudit or ""),

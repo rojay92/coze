@@ -206,7 +206,6 @@ def test_graph_output_fields_have_producer() -> None:
         "rptNoAudit",
         "NoAudit",
         "rptDataAudit",
-        "DataAudit",
         "rptStdAudit",
         "StdAudit",
         "rptDateAudit",
@@ -313,7 +312,6 @@ def test_summary_conflict_notice_not_blocking() -> None:
     )
     assert "R2024-001、R2024-002" in out.rptResult
     assert "已按首个编号继续审核，请人工确认" in out.rptResult
-    assert any("已按首个编号继续审核" in item for item in out.DataAudit)
 
 
 def test_report_extract_group_fills_authoritative_numbers() -> None:
