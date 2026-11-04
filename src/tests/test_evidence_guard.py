@@ -10,6 +10,11 @@ import json
 from typing import Any, Dict, List
 
 from graphs.nodes._evidence_guard_helper import (
+    detect_extraction_noise,
+    extract_rewrite_target,
+    has_empty_diff,
+    is_rewrite_traceable,
+    norm_strict,
     is_na_row,
     is_na_token,
     build_clusters,
@@ -107,8 +112,15 @@ def test_rule2_direction_mismatch_rejects_contradiction():
 
 
 def test_rule3_capability_limit_reclassifies_to_manual():
-    """aNo2：手写/图片/文本层不可读 → 改归类为「人工复核」+ 待确认"""
-    patched, action = guard_item(_items()[1], {})
+    """能力边界（图片/文本层不可读）→ 改归类为「人工复核」+ 待确认"""
+    item = {
+        "aNo": 9,
+        "field": "印章",
+        "type": "格式异常",
+        "match": "不通过",
+        "summary": "第8页印章图片模糊，文字无法识别，无法判定印章是否清晰",
+    }
+    patched, action = guard_item(item, {})
     assert action["action"] == "downgrade"
     assert action["rule"] == "R3_能力边界改归类"
     assert patched["match"] == "待确认"
@@ -116,33 +128,41 @@ def test_rule3_capability_limit_reclassifies_to_manual():
     assert "人工复核" in patched["summary"]
 
 
-def test_real_defect_is_not_touched():
-    """aNo3：真实语句不通缺陷不得被剔除，第 1 处有改写建议，整条保留为「不通过」"""
+def test_rule11_signature_slot_missing_rejected():
+    """aNo2：签字表整行在文本层会被拆散、签章为手写/图片 → 「字段缺失」不成立，直接撤销
+
+    线上反馈：该项连续多轮被报出但实际并非缺陷，转人工后仍需人工逐条排除，
+    因此不再保留「待确认」，直接剔除。
+    """
+    patched, action = guard_item(_signer_item(), {}, _BLANK_REPORT)
+    assert patched == {}
+    assert action["action"] == "reject"
+    assert action["rule"] == "R11_签章栏位文本层不可判"
+
+
+def test_extraction_noise_case_is_rejected():
+    """aNo3：原文经核对为「墙面裂纹，粉刷层 / 起壳，柱与墙连接 / 处开裂(竖向3 条，水平4 条)」
+    的正确表述，PDF 换行把「粉刷层」的「层」粘进括号 → 整条按抽取失真剔除（R9）"""
     original = _items()[2]
-    kept, action = guard_item(original, {})
-    assert kept["match"] == "不通过", "真实缺陷不得被降级或剔除"
-    assert kept["field"] == "缺陷描述"
-    assert kept["type"] == "语句不通"
-    # 第 2、3 处无改写建议，必须留痕提示人工确认
-    assert action["rule"] == "R7_语义类依据缺失"
-    assert "复核提示：第 2、3 处" in kept["summary"]
+    patched, action = guard_item(original, {})
+    assert patched is None, "抽取串行导致的误判必须整条剔除"
+    assert action["rule"] == "R9_抽取串行失真"
+    assert "抽取" in action["reason"]
 
 
 def test_guard_payload_stats_on_real_sample():
-    """四条样本整体复核：2 条驳回、1 条降级、1 条保留"""
+    """四条样本整体复核：全部驳回
+    （aNo1 空 diff / aNo2 签章栏位不可判 / aNo3 抽取失真 / aNo4 方向相悖）"""
     payload = {"non_compliant_items": _items(), "status": "不通过"}
     result, actions, stats = guard_payload(payload, {})
 
     assert stats["total"] == 4
-    assert stats["rejected"] == 2
-    assert stats["downgraded"] == 1
-    assert stats["kept"] == 1
+    assert stats["rejected"] == 4
+    assert stats["downgraded"] == 0
+    assert stats["kept"] == 0
 
-    kept_items = result["non_compliant_items"]
-    assert len(kept_items) == 2
-    # aNo 重新连续编号
-    assert [item["aNo"] for item in kept_items] == [1, 2]
-    assert {item["field"] for item in kept_items} == {"检测鉴定人", "缺陷描述"}
+    assert result["non_compliant_items"] == []
+    assert result["status"] == "通过", "0 条时不得维持不通过"
 
 
 # ---------------- 全文聚类 ----------------
@@ -238,7 +258,8 @@ def test_guard_audit_json_roundtrip_keeps_json_valid():
     patched, actions, stats = guard_audit_json(raw, "文档内容格式审核", {})
     payload = json.loads(patched)
     assert isinstance(payload["non_compliant_items"], list)
-    assert stats["rejected"] == 2
+    assert stats["rejected"] == 4
+    assert payload["status"] == "通过", "条目全部剔除后不得再维持「不通过」"
     assert all(action.get("source") == "文档内容格式审核" for action in actions)
 
 
@@ -250,13 +271,11 @@ def test_top_level_array_payload_is_guarded():
     patched, actions, stats = guard_audit_json(raw, "文档内容格式审核", {})
     payload = json.loads(patched)
     assert isinstance(payload, list), "输出必须保持数组形态，避免破坏下游解析"
-    assert stats["rejected"] == 2
-    assert stats["downgraded"] == 1
-    assert len(actions) == 4, "含 3 条处置动作 + aNo3 的 R7 依据不足留痕"
-    # aNo1 / aNo4 被剔除，aNo2 改归类，aNo3 保留为真实缺陷
-    assert [item["field"] for item in payload] == ["检测鉴定人", "缺陷描述"]
-    assert payload[0]["type"] == "人工复核"
-    assert payload[1]["match"] == "不通过"
+    assert stats["rejected"] == 4
+    assert stats["downgraded"] == 0
+    assert len(actions) == 4, "4 条各有一次处置动作"
+    # aNo1 空 diff / aNo2 签章栏位 / aNo3 抽取失真 / aNo4 结论方向相反 → 全部剔除
+    assert payload == []
 
 
 def test_non_item_array_payload_untouched():
@@ -274,8 +293,8 @@ def test_semantic_partial_weak_kept_with_hint():
         "type": "语句不通",
         "match": "不通过",
         "summary": (
-            "共 3 处：1) 第144页138号缺陷描述中“竖向 3条，层 水平4条”语句不通，"
-            "应为三层的竖向、水平裂缝；2) 第210页缺陷描述“墙面裂纹(L=1780mm)”语句不通；"
+            "共 3 处：1) 第144页缺陷描述“柱与墙连接处开裂墙面裂纹”语句不通，"
+            "应为“柱与墙连接处开裂，墙面裂纹”；2) 第210页缺陷描述“墙面裂纹”语句不通；"
             "3) 第213页缺陷描述“吊顶渗水”表述不完整"
         ),
     }
@@ -318,9 +337,20 @@ def test_semantic_with_missing_element_not_weak():
 
 _NA_REPORT = (
     "【第1页】\n报告编号：BA001JD04260110\n"
-    "【第3页】\n检测鉴定人   /   /   /\n检测人  张三  工程师  ZJ-001  张三\n"
+    "【第3页】\n委托单位   /   /   /\n检测人  张三  工程师  ZJ-001  张三\n"
 )
-_BLANK_REPORT = "【第1页】\n报告编号：BA001JD04260110\n【第3页】\n检测鉴定人\n"
+_BLANK_REPORT = "【第1页】\n报告编号：BA001JD04260110\n【第3页】\n委托单位\n"
+
+
+def _blank_item():
+    """普通字段（非签章栏位）的缺失条目，用于验证占位符熔断与能力边界降级"""
+    return {
+        "aNo": 2,
+        "field": "委托单位",
+        "type": "字段缺失",
+        "match": "待确认",
+        "summary": "第3页委托单位、委托单位地址字段值为空，PDF 文本层无法判定，需人工复核",
+    }
 
 
 def _signer_item():
@@ -337,8 +367,8 @@ def _signer_item():
 
 
 def test_na_placeholder_rejects_missing_field():
-    """/ 表示该栏不适用，签名为空属正常约定 → 必须撤销「字段缺失」，而不是转人工"""
-    patched, action = guard_item(_signer_item(), {}, _NA_REPORT)
+    """/ 表示该栏不适用，取值留空属正常约定 → 必须撤销「字段缺失」，而不是转人工"""
+    patched, action = guard_item(_blank_item(), {}, _NA_REPORT)
     assert patched == {}, "占位符行不应保留任何结论"
     assert action["action"] == "reject"
     assert action["rule"] == "R8_不适用占位符熔断"
@@ -346,7 +376,7 @@ def test_na_placeholder_rejects_missing_field():
 
 def test_real_blank_still_goes_to_manual_review():
     """真空白（无占位符）不得被 R8 放行，仍应转人工复核"""
-    patched, action = guard_item(_signer_item(), {}, _BLANK_REPORT)
+    patched, action = guard_item(_blank_item(), {}, _BLANK_REPORT)
     assert patched != {}
     assert patched["type"] == "人工复核"
     assert action["rule"] == "R3_能力边界改归类"
@@ -354,7 +384,7 @@ def test_real_blank_still_goes_to_manual_review():
 
 def test_no_report_text_keeps_previous_behaviour():
     """无原文时无法核验占位符，行为必须与改造前一致（转人工），不得误撤"""
-    patched, action = guard_item(_signer_item(), {})
+    patched, action = guard_item(_blank_item(), {})
     assert patched["match"] == "待确认"
     assert action["rule"] == "R3_能力边界改归类"
 
@@ -382,7 +412,7 @@ def test_cached_report_text_ref_is_resolved():
     """
     from graphs.nodes._doc_text_cache import TEXT_REF_PREFIX, read_doc_text, store_doc_text
 
-    pages = "【第1页】\n正文填充" + "x" * 200 + "\n【第3页】\n检测鉴定人   /   /   /\n" + "".join(
+    pages = "【第1页】\n正文填充" + "x" * 200 + "\n【第3页】\n委托单位   /   /   /\n" + "".join(
         f"【第{i}页】\n正文填充内容{'x' * 200}\n" for i in range(4, 30)
     )
     ref = store_doc_text("report", pages)
@@ -393,7 +423,7 @@ def test_cached_report_text_ref_is_resolved():
     assert resolved == pages, "解引用后必须是全文"
 
     # 用引用字符串直接当正文 → 查不到 /，条目不剔除（复现线上失效）
-    item = _signer_item()
+    item = _blank_item()
     patched_raw, _ = guard_item(dict(item), {}, ref)
     assert patched_raw != {}, "未解引用时命中不了占位符"
 
@@ -401,3 +431,138 @@ def test_cached_report_text_ref_is_resolved():
     patched, action = guard_item(dict(item), {}, resolved)
     assert patched == {}
     assert action["rule"] == "R8_不适用占位符熔断"
+
+
+# ---------------- B：抽取串行失真识别 ----------------
+
+def test_serial_noise_detected():
+    """换行串行导致的字符错位，必须识别为抽取失真而非原文语病"""
+    assert detect_extraction_noise("竖向 3条，层 水平4条").startswith("数量与量词串行错位")
+    assert detect_extraction_noise("墙面裂纹(L=1780mm，d层=0.12mm)").startswith("参数字母与汉字量词粘连")
+
+
+def test_normal_wording_not_flagged_as_noise():
+    """正常表述里出现「层」「条」不得误判"""
+    for text in [
+        "防水层 3 条厚度 200mm",
+        "混凝土层厚度不足，应为 200mm",
+        "竖向3条、水平4条",
+    ]:
+        assert detect_extraction_noise(text) == "", text
+
+
+def test_serial_noise_item_rejected():
+    """真实原文为「粉刷层/竖向3条/水平4条」，抽取把「层」粘进括号 → 整条撤销"""
+    item = {
+        "aNo": 3,
+        "field": "缺陷描述",
+        "type": "语句不通",
+        "match": "不通过",
+        "summary": (
+            "共 3 处：1) 第144页138号缺陷描述中“竖向 3条，层 水平4条”语句不通，"
+            "应为三层的竖向、水平裂缝；2) 第210页缺陷描述“墙面裂纹(竖向条)"
+            "(L=1780mm，d层=0.12mm)”语句不通；3) 第213页缺陷描述“吊顶渗水”表述不完整"
+        ),
+    }
+    patched, action = guard_item(item, {})
+    assert patched is None, "三处均属抽取失真或无依据，整条撤销"
+    assert action["rule"] == "R9_抽取串行失真"
+
+
+def test_serial_noise_partial_keeps_real_issue():
+    """部分子项为抽取失真、部分为真缺陷时，保留真缺陷并标注"""
+    item = {
+        "aNo": 7,
+        "field": "缺陷描述",
+        "type": "语句不通",
+        "match": "不通过",
+        "summary": (
+            "共 2 处：1) 第30页“d层=0.12mm”语句不通；"
+            "2) 第40页“裂缝宽度超限”语句不通，应为“裂缝宽度超出限值 0.3mm”"
+        ),
+    }
+    patched, action = guard_item(item, {})
+    assert patched is not None
+    assert patched["match"] == "不通过"
+    assert "复核提示" in patched["summary"]
+
+
+# ---------------- A：改写建议可追溯 ----------------
+
+def test_rewrite_target_extracted():
+    assert extract_rewrite_target("竖向3条语句不通，应为三层的竖向、水平裂缝") == "三层的竖向、水平裂缝"
+    assert extract_rewrite_target("本句没有改写建议") == ""
+
+
+def test_rewrite_with_absent_number_not_traceable():
+    """建议里出现原文没有的量化信息（三层）→ 凭空推断，不可追溯"""
+    report = "【第144页】\n墙面裂纹，粉刷层起壳，处开裂(竖向3 条，水平4 条)(L=900mm，d=4.0mm)"
+    assert is_rewrite_traceable("三层的竖向、水平裂缝", report) is False
+
+
+def test_rewrite_with_present_number_traceable():
+    """建议里的量化信息在原文中可找到（3条 → 三条，汉字数字归一）→ 可追溯"""
+    report = "【第144页】\n处开裂(竖向3 条，水平4 条)"
+    assert is_rewrite_traceable("竖向三条、水平四条", report) is True
+
+
+def test_untraceable_rewrite_sub_item_not_counted_as_evidence():
+    item = {
+        "aNo": 8,
+        "field": "缺陷描述",
+        "type": "语句不通",
+        "match": "不通过",
+        "summary": "共 2 处：1) 第144页“竖向3条”语句不通，应为“三层竖向裂缝”；2) 第213页“吊顶渗水”表述不完整",
+    }
+    report = "【第144页】\n处开裂(竖向3 条，水平4 条)\n【第213页】\n吊顶渗水"
+    patched, action = guard_item(item, {}, report)
+    assert patched is None, "两处均无有效依据，整条撤销"
+    assert action["rule"] in {"R9_抽取串行失真", "R7_语义类依据缺失"}
+
+
+# ---------------- R1 回归：标点差异不属于空 diff ----------------
+
+def test_punctuation_only_diff_is_not_empty_diff():
+    """仅标点不同（少一个逗号）是真实差异，R1 不得误熔断"""
+    assert has_empty_diff("将“柱与墙连接处开裂墙面裂纹”误写为“柱与墙连接处开裂，墙面裂纹”") is False
+
+
+def test_identical_pair_is_empty_diff():
+    assert has_empty_diff("第203页页眉将“报告编号”误写为“报告编号”") is True
+
+
+def test_norm_strict_keeps_punctuation():
+    assert norm_strict("墙面裂纹，粉刷层") == "墙面裂纹,粉刷层"
+    assert norm_strict("ＡＢ　Ｃ") == "abc"
+
+
+# ---------------- 源头抑制：线上反馈的三条错误结论不得再产出 ----------------
+
+def test_source_suppresses_three_reported_false_positives():
+    """线上反馈（连续多轮复现）：
+    aNo1 页眉「报告编号」误写为「报告编号」（两侧同文）→ 空 diff，源头剔除；
+    aNo2 签字表检测鉴定人字段为空 → 签章栏位文本层不可判，源头剔除；
+    aNo3 缺陷描述 3 处「语句不通」（2 处抽取串行失真 + 1 处无依据）→ 整条剔除。
+    """
+    from graphs.nodes.format_audit_node import _drop_unverifiable_language_items, _resolve_layout_missing
+
+    a_no1, a_no2, a_no3 = _items()[0], _items()[1], _items()[2]
+
+    assert _drop_unverifiable_language_items([a_no1], report_text="") == []
+    assert _drop_unverifiable_language_items([a_no3], report_text="") == []
+    assert _resolve_layout_missing([a_no2], {}, None, "") == []
+
+
+def test_source_keeps_traceable_language_issue():
+    """改写建议可在原文追溯时不得抑制，避免过滤误伤真实语病"""
+    from graphs.nodes.format_audit_node import _drop_unverifiable_language_items
+
+    item = {
+        "field": "缺陷描述",
+        "type": "语句不通",
+        "match": "不通过",
+        "summary": "第30页“竖向3条裂缝”语句不通，应为“竖向3条、水平4条裂缝”",
+    }
+    report = "【第30页】\n竖向3 条，水平4 条"
+    kept = _drop_unverifiable_language_items([item], report_text=report)
+    assert len(kept) == 1

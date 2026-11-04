@@ -31,6 +31,68 @@ RULE_CLUSTER_PASS = "R5_全文聚类唯一簇"
 RULE_CLUSTER_OUTLIER = "R6_全文聚类离群页"
 RULE_SEMANTIC_WEAK = "R7_语义类依据缺失"
 RULE_NA_PLACEHOLDER = "R8_不适用占位符熔断"
+RULE_EXTRACTION_NOISE = "R9_抽取串行失真"
+RULE_REWRITE_UNTRACEABLE = "R10_改写建议原文无依据"
+RULE_SIGNATURE_SLOT = "R11_签章栏位文本层不可判"
+
+# 签章类栏位关键词：内容为手写或图片，文本层为空不代表漏填/未签，
+# 据此产出的「字段缺失」条目一律不成立（连「待确认」都不保留）。
+_SIGN_SLOT_WORDS: Tuple[str, ...] = ("签字", "签名", "签署", "手签", "盖章", "签章")
+# 签署角色栏位（签字表整行取值为空时，多列表格在文本层会被拆散，机器无法据此判缺失）
+_SIGN_ROLE_WORDS: Tuple[str, ...] = (
+    "检测鉴定人",
+    "鉴定人",
+    "审核人",
+    "批准人",
+    "签发人",
+    "编制人",
+    "复核人",
+    "校对人",
+    "项目负责人",
+)
+# 「值为空」语义（判缺失的必要条件）
+_EMPTY_VALUE_WORDS: Tuple[str, ...] = ("为空", "空白", "未填写", "未填", "空缺", "缺项", "未签字", "未盖章")
+
+
+def hit_signature_slot(text: str) -> str:
+    """是否指向签字/签章/签署角色栏位，命中返回命中的词
+
+    文本层无法判定手写签名与印章，也无法稳定还原签字表的整行单元格，
+    因此该类栏位为空不能作为「字段缺失」的依据。
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    for word in _SIGN_SLOT_WORDS:
+        if word in text:
+            return word
+    has_empty = any(word in text for word in _EMPTY_VALUE_WORDS)
+    if not has_empty:
+        return ""
+    for word in _SIGN_ROLE_WORDS:
+        if word in text:
+            return word
+    return ""
+
+# 抽取串行失真：PDF/表格换行导致字符错位，属抽取问题而非原文语病。
+# 典型：原文「粉刷层 / 起壳」「(竖向3 条，/ 水平4 条)」被重排成「竖向 3条，层 水平4条」；
+# 原文「d=4.0mm」被切成「d层=0.12mm」。这类形态几乎不可能出现在正常中文表述中。
+_NOISE_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"[A-Za-zＡ-Ｚａ-ｚ]\s*层\s*[=＝]"), "参数字母与汉字量词粘连（如 d层=）"),
+    (re.compile(r"\d+\s*条\s*[，,、]\s*层"), "数量与量词串行错位（如 3条，层）"),
+    (re.compile(r"[，,、；;]\s*层\s*(?=[\u4e00-\u9fa5\d(（])"), "标点后跟孤立量词"),
+    (re.compile(r"\d+\.?\d*\s*[mM]\s+[mM](?![A-Za-z])"), "单位被空格切断（如 900m m）"),
+    (re.compile(r"[=＝]\s*\d+\.?\d*\s*层\s*[=＝]"), "参数值被量词切断"),
+)
+
+# 「应该改成什么」的目标片段
+_REWRITE_TARGET_RE = re.compile(
+    r"(?:应为|应改为|建议改为|可改为|应写成|更正为|修改为)\s*[“\"「『]?(?P<target>[^”\"」』；;。]{2,40})"
+)
+_CN_NUM_MAP: Tuple[Tuple[str, str], ...] = (
+    ("零", "0"), ("一", "1"), ("二", "2"), ("两", "2"), ("三", "3"), ("四", "4"),
+    ("五", "5"), ("六", "6"), ("七", "7"), ("八", "8"), ("九", "9"), ("十", "10"),
+)
+_NUM_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)(层|条|处|个|根|道|块|mm|cm|m|MPa|%)?")
 
 # 不适用占位符：签字表/信息表中 "/" "-" "无" "N/A" 等表示该栏不适用，
 # 后续签名留空属正常业务约定，不能判为「字段缺失」。
@@ -227,16 +289,38 @@ def _head_token(text: str) -> str:
     return cleaned.strip(" 　:：、")[:40]
 
 
+def norm_strict(value: Any) -> str:
+    """严格归一化：仅统一全角/半角与空白，**保留标点**
+
+    用于「空 diff」判定。标点本身就是差异时（如少一个逗号导致语句不通），
+    差异真实存在，不能判为假阳性。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    out_chars: List[str] = []
+    for char in text:
+        code = ord(char)
+        if code == 0x3000:
+            code = 0x20
+        elif 0xFF01 <= code <= 0xFF5E:
+            code -= 0xFEE0
+        out_chars.append(chr(code))
+    normalized = "".join(out_chars)
+    return re.sub(r"\s+", "", normalized).lower()
+
+
 def has_empty_diff(summary: str) -> bool:
     """空 diff 熔断：错误值与正确值归一化后完全相同，说明差异不存在
 
     只做「两侧字符串完全相同」这一高置信判定，避免误伤真正的缺陷结论。
+    归一化保留标点：仅标点不同（少逗号、缺括号）属于真实差异，不得熔断。
     """
     wrong, right = evidence_pair(summary)
     if not wrong or not right:
         return False
-    left = norm_text(wrong)
-    right_norm = norm_text(right)
+    left = norm_strict(wrong)
+    right_norm = norm_strict(right)
     if not left or not right_norm:
         return False
     return left == right_norm
@@ -334,6 +418,59 @@ def has_rewrite_hint(text: str) -> bool:
 def has_missing_hint(text: str) -> bool:
     """子项是否说清了「缺什么要素」"""
     return any(hint in text for hint in MISSING_ELEMENT_HINTS)
+
+
+def detect_extraction_noise(text: str) -> str:
+    """识别「抽取串行失真」特征，命中返回模式说明，未命中返回空串
+
+    这类文本是 PDF/表格换行导致的重排错位，不是作者写错，不能判「语句不通」。
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    for pattern, label in _NOISE_PATTERNS:
+        if pattern.search(text):
+            return label
+    return ""
+
+
+def _normalize_cn_numeric(text: str) -> str:
+    """中文数字转阿拉伯、去空白，便于跨文本比对（三层 == 3层）"""
+    normalized = str(text or "").replace(" ", "").replace("　", "")
+    for cn, num in _CN_NUM_MAP:
+        normalized = normalized.replace(cn, num)
+    return normalized
+
+
+def _numeric_tokens(text: str) -> List[str]:
+    """抽取「数字+量词/单位」token，用于判断量化信息是否可追溯"""
+    normalized = _normalize_cn_numeric(text)
+    return [match.group(0) for match in _NUM_UNIT_RE.finditer(normalized)]
+
+
+def extract_rewrite_target(text: str) -> str:
+    """从「应为 X」中抽出改写目标 X；无改写建议时返回空串"""
+    if not isinstance(text, str) or not text:
+        return ""
+    match = _REWRITE_TARGET_RE.search(text)
+    if not match:
+        return ""
+    return match.group("target").strip(" 　，,、：:")
+
+
+def is_rewrite_traceable(target: str, report_text: str) -> bool:
+    """改写建议中的量化信息必须能在原文中找到，否则视为模型自行推断
+
+    例：原文「竖向3 条，水平4 条」「粉刷层」，建议「应为三层的竖向、水平裂缝」，
+    「三层」在原文中不存在 → 该建议不可追溯，依据不成立。
+    无原文或建议中无量化信息时不判定（返回 True），避免误伤。
+    """
+    tokens = _numeric_tokens(target)
+    if not tokens:
+        return True
+    if not isinstance(report_text, str) or not report_text.strip():
+        return True
+    source = _normalize_cn_numeric(report_text)
+    return all(token in source for token in tokens)
 
 
 def audit_sub_issues(summary: str) -> Tuple[List[str], List[int]]:
@@ -638,6 +775,21 @@ def guard_item(
                     {"row_value": row_value},
                 )
 
+    # ---- R11：签字/签章栏位「字段缺失」依据不成立 ----
+    # 签字表整行单元格在文本层会被拆散/漏抽，签名与印章本身又是手写或图片，
+    # 「机器没读到」不等于「报告没填」，此类条目不得作为缺陷，也不保留待确认噪音。
+    if "缺失" in item_type or any(word in summary for word in ("为空", "空白", "未填写", "空缺")):
+        slot_hit = hit_signature_slot(f"{item.get('field', '') or ''}{summary}")
+        if slot_hit:
+            return {}, _slim_action(
+                item,
+                "reject",
+                RULE_SIGNATURE_SLOT,
+                f"条目指向「{slot_hit}」栏位，签字/签章为手写或图片、签字表整行在文本层易被拆散，"
+                "文本层为空不足以判定字段缺失，该结论不成立",
+                {"keyword": slot_hit},
+            )
+
     # ---- R3：能力边界（手写/图片/文本层不可读）不得计入缺陷类 ----
     # 置于最前：即使结论已是「待确认」，也要把类型从缺陷类改为「人工复核」，
     # 避免「机器读不到」被统计成「文档有问题」。
@@ -720,35 +872,82 @@ def guard_item(
                 "错别字结论未给出可核对的错字/正字配对，依据不足",
             )
 
-    # ---- R7：语义类结论必须逐处给出「改写建议」或「缺失要素」 ----
+    # ---- R9/R10/R7：语义类结论逐处核验证据强度 ----
     if item_type in SEMANTIC_TYPES:
-        subs, weak = audit_sub_issues(summary)
-        if subs and weak:
-            if len(weak) == len(subs):
-                patched = dict(item)
-                patched["match"] = "待确认"
-                patched["summary"] = (
-                    f"{summary}（共 {len(subs)} 处均未给出改写建议或缺失要素说明，依据不足，转人工确认）"
-                )
-                return patched, _slim_action(
-                    patched,
-                    "downgrade",
-                    RULE_SEMANTIC_WEAK,
-                    f"{len(subs)} 处语义类问题均未给出可核对的改写建议或缺失要素，依据不足",
-                    {"subIssues": len(subs), "weakSubs": weak},
-                )
-            weak_text = "、".join(str(index) for index in weak)
+        subs = split_sub_issues(summary) or [summary]
+        total = len(subs)
+        noise_subs: List[int] = []
+        untraceable_subs: List[int] = []
+        weak_subs: List[int] = []
+        for index, sub in enumerate(subs, 1):
+            noise = detect_extraction_noise(sub)
+            if noise:
+                noise_subs.append(index)
+                continue
+            target = extract_rewrite_target(sub)
+            if target and not is_rewrite_traceable(target, report_text):
+                untraceable_subs.append(index)
+                continue
+            if not has_rewrite_hint(sub) and not has_missing_hint(sub):
+                weak_subs.append(index)
+
+        invalid = sorted(set(noise_subs) | set(untraceable_subs))
+        labels: List[str] = []
+        if noise_subs:
+            labels.append(f"第 {'、'.join(map(str, noise_subs))} 处疑似抽取串行失真")
+        if untraceable_subs:
+            labels.append(f"第 {'、'.join(map(str, untraceable_subs))} 处改写建议在原文中无依据")
+        if weak_subs:
+            labels.append(f"第 {'、'.join(map(str, weak_subs))} 处未给出改写建议或缺失要素")
+        detail = {
+            "subIssues": total,
+            "noiseSubs": noise_subs,
+            "untraceableSubs": untraceable_subs,
+            "weakSubs": weak_subs,
+        }
+
+        # 全部子项都不成立，且其中存在「抽取失真 / 改写无依据」的硬证据 → 整条撤销
+        if invalid and len(invalid) + len(weak_subs) == total:
+            return None, _slim_action(
+                item,
+                "reject",
+                RULE_EXTRACTION_NOISE,
+                f"共 {total} 处均不成立：{'；'.join(labels)}，建议核对页图后再判定",
+                detail,
+            )
+
+        # 仅因「没说依据」而不成立 → 沿用转人工，不直接撤销
+        if not invalid and len(weak_subs) == total:
             patched = dict(item)
+            patched["match"] = "待确认"
             patched["summary"] = (
-                f"{summary}（复核提示：第 {weak_text} 处未给出改写建议或缺失要素说明，"
-                "依据不足，建议人工确认）"
+                f"{summary}（共 {total} 处均未给出改写建议或缺失要素说明，依据不足，转人工确认）"
             )
             return patched, _slim_action(
                 patched,
-                "keep",
+                "downgrade",
                 RULE_SEMANTIC_WEAK,
-                f"第 {weak_text} 处语义类问题无改写建议/缺失要素，已标注待人工确认",
-                {"subIssues": len(subs), "weakSubs": weak},
+                f"{total} 处语义类问题均未给出可核对的改写建议或缺失要素，依据不足",
+                detail,
+            )
+
+        # 部分子项不成立 → 保留结论，但标注哪几处依据不足
+        if labels:
+            rule = (
+                RULE_EXTRACTION_NOISE
+                if noise_subs
+                else RULE_REWRITE_UNTRACEABLE
+                if untraceable_subs
+                else RULE_SEMANTIC_WEAK
+            )
+            patched = dict(item)
+            patched["summary"] = f"{summary}（复核提示：{'；'.join(labels)}，建议人工确认）"
+            return patched, _slim_action(
+                patched,
+                "keep",
+                rule,
+                "；".join(labels),
+                detail,
             )
 
     return item, {}
@@ -762,6 +961,31 @@ def _iter_items(payload: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]
         if isinstance(raw, list):
             located.append((key, [item for item in raw if isinstance(item, dict)]))
     return located
+
+
+def _recompute_status(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """条目被剔除/降级后重算外壳状态，避免出现「不通过但 0 条」的矛盾结论
+
+    仅处理含 non_compliant_items 的结果对象；「无法判定/未完成」等流程性状态保持原样。
+    """
+    items = payload.get("non_compliant_items")
+    if not isinstance(items, list):
+        return payload
+    current = str(payload.get("status", "") or "").strip()
+    if current in ("无法判定", "未完成", "审核未完成", "跳过"):
+        return payload
+    fail_items = [item for item in items if isinstance(item, dict) and normalize_match(item.get("match", "")) == "不通过"]
+    if fail_items:
+        status = "不通过"
+    elif items:
+        status = "待确认"
+    else:
+        status = "通过"
+    result = dict(payload)
+    result["status"] = status
+    if "total_count" in result:
+        result["total_count"] = len(items)
+    return result
 
 
 def guard_payload(
@@ -812,6 +1036,8 @@ def guard_payload(
             if "aNo" in item:
                 item["aNo"] = index + 1
         result[key] = kept
+    if actions:
+        result = _recompute_status(result)
     return result, actions, stats
 
 

@@ -7,6 +7,8 @@
 4. 未核实空槽页被抽取自检标记 → 空括号条目降「待确认」；
 5. 无任何残缺信号时，真漏填仍判「不通过」（防止降级扩大化）。
 """
+import os
+
 import pytest
 
 from utils.file.file import File
@@ -68,6 +70,8 @@ def test_page_verifier_exception_does_not_break_flow():
 
 def test_render_pdf_page_png_renders_real_page():
     """真实 PDF 渲染：返回合法 PNG；越界页序与非法文件返回空字节"""
+    if not os.path.exists(PDF_PATH):
+        pytest.skip(f"缺少测试用 PDF：{PDF_PATH}（不影响审核逻辑）")
     file_obj = File(url=PDF_PATH, file_type="document")
     png = render_pdf_page_png(file_obj, 1)
     assert png.startswith(PNG_MAGIC)
@@ -94,15 +98,13 @@ def test_quality_marks_unverified_slot_page():
     assert "待核实空槽" in quality["summary"]
 
 
-def test_unverified_slot_item_downgraded_to_pending():
-    """空括号条目：该页未核实 → 降待确认，摘要写明抽取残缺"""
+def test_unverified_slot_item_suppressed_on_unverified_page():
+    """空括号条目所在页被标记「待核实空槽」→ 整页抽取不可靠，抑制该条（不留待确认噪音）"""
     slots = find_empty_slots(BASE_LINE)
     quality = page_quality_report(BASE_LINE, [], slots, 0, slots)
     payload = _to_contex_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=quality)
-    items = payload["non_compliant_items"]
-    assert len(items) == 1
-    assert items[0]["match"] == "待确认"
-    assert "抽取残缺" in items[0]["summary"]
+    assert payload["non_compliant_items"] == []
+    assert payload["status"] == "待确认"
 
 
 def test_true_missing_still_fails_without_residual_signal():

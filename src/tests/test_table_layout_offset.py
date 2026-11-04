@@ -115,7 +115,8 @@ def test_drop_self_dismissed_item() -> None:
     assert out[0]["aNo"] == 2
 
 
-def test_drop_keeps_pending_item() -> None:
+def test_drop_removes_pending_self_dismissed_item() -> None:
+    """自述「无需处置」的条目即使标待确认也属噪音，一并丢弃"""
     items = [
         {
             "aNo": 1,
@@ -126,7 +127,7 @@ def test_drop_keeps_pending_item() -> None:
         }
     ]
     out = _drop_self_dismissed_items(items)
-    assert len(out) == 1
+    assert out == []
 
 
 def test_downgrade_number_item_on_table_page() -> None:

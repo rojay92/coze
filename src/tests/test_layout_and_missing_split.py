@@ -48,7 +48,8 @@ def test_lookup_field_value_matches_wording_variants() -> None:
     assert lookup_field_value(fields, "不存在的字段") == ""
 
 
-def test_resolve_layout_missing_downgrades_when_table_has_value() -> None:
+def test_resolve_layout_missing_suppresses_when_table_has_value() -> None:
+    """表格结构化通道已取到值时，属抽取/版式缺陷，报告本身不缺项 → 抑制该条（不留待确认噪音）"""
     items = [
         {
             "field": "工程概况",
@@ -58,8 +59,7 @@ def test_resolve_layout_missing_downgrades_when_table_has_value() -> None:
         }
     ]
     resolved = _resolve_layout_missing(items, {"线路长度": ["5.2公里"]})
-    assert resolved[0]["match"] == "待确认"
-    assert "表格结构化抽取到「线路长度」有值“5.2公里”" in resolved[0]["summary"]
+    assert resolved == []
 
 
 def test_resolve_layout_missing_keeps_real_missing() -> None:
@@ -78,7 +78,8 @@ def test_resolve_layout_missing_keeps_real_missing() -> None:
     assert resolved_empty[0]["match"] == "不通过"
 
 
-def test_payload_status_becomes_pending_when_only_layout_issue() -> None:
+def test_payload_status_passes_when_only_layout_issue_suppressed() -> None:
+    """唯一的字段缺失条目被证明是抽取缺陷 → 0 条时必须判「通过」，不得出现 0 条却不通过"""
     result = {
         "non_compliant_items": [
             {
@@ -92,5 +93,5 @@ def test_payload_status_becomes_pending_when_only_layout_issue() -> None:
     }
     payload = _to_contex_payload(result, [], False, {"线路长度": ["5.2公里"]})
     body = json.loads(json.dumps(payload, ensure_ascii=False))
-    assert body["status"] == "待确认"
-    assert body["non_compliant_items"][0]["match"] == "待确认"
+    assert body["status"] == "通过"
+    assert body["non_compliant_items"] == []

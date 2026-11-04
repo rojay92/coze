@@ -18,6 +18,17 @@ from graphs.nodes._number_claim_guard import (
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
+from graphs.nodes._evidence_guard_helper import (
+    SEMANTIC_TYPES as _SEMANTIC_TYPES,
+    detect_extraction_noise as _detect_extraction_noise,
+    extract_rewrite_target as _extract_rewrite_target,
+    has_empty_diff as _has_empty_diff,
+    has_missing_hint as _has_missing_hint,
+    has_rewrite_hint as _has_rewrite_hint,
+    hit_signature_slot as _hit_signature_slot,
+    is_rewrite_traceable as _is_rewrite_traceable,
+    split_sub_issues as _split_sub_issues,
+)
 from graphs.nodes._layout_extract_helper import match_field
 from graphs.nodes._field_assembler import field_state, match_target_field
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
@@ -553,12 +564,16 @@ _SIGNATURE_SLOT_KEYWORDS: Tuple[str, ...] = ("签字", "签名", "签署", "手�
 
 
 def _is_signature_slot(item: Dict[str, Any]) -> bool:
-    """条目是否指向签字/签名/盖章栏位（文本层无法判定是否已签）"""
+    """条目是否指向签字/签名/盖章栏位（文本层无法判定是否已签）
+
+    「检测鉴定人 / 审核人 / 签发人」等签署角色栏位在取值为空时同样属于该类：
+    签字表整行单元格在文本层会被拆散，机器读不到不等于报告漏填。
+    """
     type_name = str(item.get("type", "") or "").strip()
     if type_name not in _LAYOUT_CHECK_TYPES:
         return False
     text = f"{item.get('field', '') or ''}{item.get('summary', '') or ''}"
-    return any(keyword in text for keyword in _SIGNATURE_SLOT_KEYWORDS)
+    return bool(_hit_signature_slot(text))
 # 从空槽原文里提取「候选标签」：去掉标点与承接词，只留字段名主干
 _SLOT_LABEL_STRIP_RE = re.compile(r"[\s，。；：、（）()【】\[\]“”\"'=]+")
 _SLOT_LABEL_TAIL_WORDS: Tuple[str, ...] = ("约为", "约", "为", "是", "包括", "含", "详见", "如下", "共计", "合计", "全长", "总长")
@@ -1187,19 +1202,11 @@ def _resolve_layout_missing(
             )
             continue
         if _is_signature_slot(item):
+            # 签字/签章为手写或图片，签字表整行在文本层会被拆散：机器读不到 ≠ 报告没填。
+            # 该类条目连「待确认」都不保留，避免长期占据人工复核清单。
             logger.info(
-                "格式审核：条目「%s」指向签字/签名/盖章栏位，文本层无法判定是否已签，降级待确认",
+                "格式审核：条目「%s」指向签字/签章/签署栏位，文本层无法判定是否已填/已签，直接剔除",
                 field_name,
-            )
-            resolved.append(
-                {
-                    **item,
-                    "match": "待确认",
-                    "summary": (
-                        f"{summary}；签字/签名/盖章通常为手写或图片，"
-                        "PDF 文本层无法判定是否已签，需人工复核"
-                    ),
-                }
             )
             continue
         residual = _extraction_residual_reason(item, suspect)
@@ -1244,6 +1251,90 @@ def _status_with_pending(raw_status: Any, items: List[Dict[str, Any]]) -> str:
     if _normalize_match(raw_status) == "不通过":
         return "通过"
     return _normalize_status(raw_status, 0)
+
+
+def _sub_issue_supported(sub: str, report_text: str) -> bool:
+    """单个语言类子项是否具备可核对的依据
+
+    三类依据不成立：
+    1. 引用文本呈「抽取串行失真」特征（PDF 换行/表格重排导致，不是作者写错）；
+    2. 给了「应为 X」但 X 的量化信息在原文中找不到（模型自行推断）；
+    3. 既没给「应该改成什么」，也没说「缺什么要素」。
+    """
+    if not isinstance(sub, str) or not sub.strip():
+        return False
+    if _detect_extraction_noise(sub):
+        return False
+    target = _extract_rewrite_target(sub)
+    if target and not _is_rewrite_traceable(target, report_text):
+        return False
+    return _has_rewrite_hint(sub) or _has_missing_hint(sub)
+
+
+def _rebuild_sub_issue_summary(valid_subs: List[str]) -> str:
+    """按剩余有效子项重建摘要（保留「共 N 处：1) …」的既有写法）"""
+    if len(valid_subs) == 1:
+        return valid_subs[0]
+    listed = "；".join(f"{index}) {sub}" for index, sub in enumerate(valid_subs, 1))
+    return f"共 {len(valid_subs)} 处：{listed}"
+
+
+def _drop_unverifiable_language_items(
+    items: List[Dict[str, Any]],
+    report_text: str = "",
+) -> List[Dict[str, Any]]:
+    """语言类结论（错别字 / 语句不通）在产出前逐处核验依据，剔除不可核实的部分
+
+    - 错别字：两侧文本归一后完全相同 → 差异不存在，整条剔除；
+    - 语句不通：逐处核验，剔除「抽取串行失真 / 改写建议原文无依据 / 未给依据」的子项，
+      全部子项都不成立时整条剔除，避免同类假阳性反复出现在结论里。
+    """
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        field_name = str(item.get("field", "") or "").strip()
+        summary = str(item.get("summary", "") or "").strip()
+        type_name = str(item.get("type", "") or "").strip()
+        if type_name == "错别字" and _has_empty_diff(summary):
+            logger.info(
+                "格式审核：错别字条目「%s」两侧文本归一后完全相同，差异不存在，剔除",
+                field_name,
+            )
+            continue
+        if type_name in _SEMANTIC_TYPES:
+            sub_issues = _split_sub_issues(summary)
+            if sub_issues:
+                valid_subs = [sub for sub in sub_issues if _sub_issue_supported(sub, report_text)]
+                if not valid_subs:
+                    logger.info(
+                        "格式审核：语句类条目「%s」%d 处依据均不成立（抽取串行失真/改写无原文依据/未给依据），整条剔除",
+                        field_name,
+                        len(sub_issues),
+                    )
+                    continue
+                if len(valid_subs) != len(sub_issues):
+                    logger.info(
+                        "格式审核：语句类条目「%s」剔除 %d 处无依据子项，保留 %d 处",
+                        field_name,
+                        len(sub_issues) - len(valid_subs),
+                        len(valid_subs),
+                    )
+                    pruned = dict(item)
+                    pruned["summary"] = _rebuild_sub_issue_summary(valid_subs)
+                    pruned.pop("details", None)
+                    pruned.pop("count", None)
+                    kept.append(pruned)
+                    continue
+            elif not _sub_issue_supported(summary, report_text):
+                logger.info(
+                    "格式审核：语句类条目「%s」未给出可核对的改写建议或缺失要素，剔除",
+                    field_name,
+                )
+                continue
+        kept.append(item)
+    return kept
 
 
 def _qty_items(text: str, offset: int = 0) -> List[Dict[str, str]]:
@@ -2024,6 +2115,8 @@ def _to_contex_payload(
     unique_items = _drop_self_dismissed_items(unique_items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
     unique_items = _drop_page_rule_items(unique_items, extraction_quality)
+    # 语言类结论产出前逐处核验依据（空 diff 错别字 / 抽取失真与无依据的语句不通）
+    unique_items = _drop_unverifiable_language_items(unique_items, report_text)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -2134,6 +2227,8 @@ def _build_chunked_payload(
     items = _drop_self_dismissed_items(items)
     # 表格页上的「重复页/正文完全一致」属页码规则越界判定，丢弃
     items = _drop_page_rule_items(items, extraction_quality)
+    # 语言类结论产出前逐处核验依据（空 diff 错别字 / 抽取失真与无依据的语句不通）
+    items = _drop_unverifiable_language_items(items, report_text)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)

@@ -537,6 +537,9 @@ def _merge_contex_audit(rpt_contex_payload: Dict[str, Any], rpt_context_audit_ra
             merged_status = "待确认"
         else:
             merged_status = "通过"
+    # 条目被复核闸门全部剔除后，不得再维持「不通过/待确认」（否则出现 0 条却判不通过的矛盾结论）
+    if not merged_items and merged_status in ("不通过", "不合规", "待确认"):
+        merged_status = "通过"
 
     result: Dict[str, Any] = {"status": merged_status, "total_count": total_count}
     if merged_items:

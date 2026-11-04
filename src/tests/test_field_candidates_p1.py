@@ -152,12 +152,10 @@ def test_resolve_layout_missing_downgrades_mapped_missing():
     result = build_candidates(SAMPLE_TEXT, SAMPLE_TABLE_FIELDS, SAMPLE_TABLES)
     items = [{"type": "字段缺失", "field": "工程名称", "summary": "工程名称处为空", "match": "不通过"}]
 
-    # 报告此处为空，但候选表已解析到值 → 属抽取/映射缺陷，不能判「报告缺项」
+    # 报告此处为空，但候选表已解析到值 → 属抽取/映射缺陷，报告不缺项 → 抑制该条
     resolved = _resolve_layout_missing(items, {}, {}, "工程名称：\n", result)
 
-    assert len(resolved) == 1
-    assert resolved[0]["match"] == "待确认"
-    assert "抽取" in resolved[0]["summary"]
+    assert resolved == []
 
 
 def test_resolve_layout_missing_keeps_absent_as_fail():
