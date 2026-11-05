@@ -1,7 +1,7 @@
 """报告基础数据抽取节点：一次性抽取报告基础信息 + 检测依据标准，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表（封面字段由独立的报告封面抽取节点负责）。"""
 import logging
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -69,6 +69,9 @@ def _to_str_list(v: Any) -> List[str]:
         out.append(v.strip())
     return out
 
+
+# 标准名称特征词：裸字符串（非编号）只有在含这些词时才可能是标准名称，否则判为脏值
+_STD_NAME_HINTS: tuple = ("标准", "规范", "规程", "方法", "导则", "指南", "技术要求")
 
 # 标准类型收敛选项（与原始记录侧 judgStandards 的 type 取值保持一致）
 _STD_TYPES: tuple = (
@@ -186,8 +189,18 @@ def _push_std(
 
 
 def _to_std_objects(raw: Any) -> List[dict]:
-    """标准列表归一为对象数组 [{code, name, type, year}]，兼容字符串/对象两种输入"""
-    items: List[Any] = raw if isinstance(raw, list) else ([raw] if raw else [])
+    """标准列表归一为对象数组 [{code, name, type, year}]，兼容字符串/对象两种输入
+
+    类型安全：只接受 list / dict / str 三种输入；裸字符串必须「含标准编号」或
+    「含标准名称特征词（标准/规范/规程/方法/导则/指南）」，否则判为类型异常丢弃，
+    避免其它字段的脏值（如委托单号）被静默当成标准名称。
+    """
+    if raw is None or raw == "" or raw == [] or raw == {}:
+        return []
+    if not isinstance(raw, (list, dict, str)):
+        logger.warning("标准字段类型异常（%s），已忽略：%r", type(raw).__name__, str(raw)[:80])
+        return []
+    items: List[Any] = raw if isinstance(raw, list) else [raw]
     out: List[dict] = []
     seen: set = set()
     for item in items:
@@ -202,7 +215,7 @@ def _to_std_objects(raw: Any) -> List[dict]:
             name = _first_str(item.get("name"), item.get("stdName"), item.get("standardName"), item.get("标准名称"), item.get("名称"))
             std_type = _first_str(item.get("type"), item.get("标准类型"), item.get("category"))
             year = _first_str(item.get("year"), item.get("年代号"))
-        else:
+        elif isinstance(item, str):
             text: str = _first_str(item)
             matches: List[Any] = list(_STD_CODE_RE.finditer(text))
             if len(matches) > 1:
@@ -220,6 +233,12 @@ def _to_std_objects(raw: Any) -> List[dict]:
                 name = _clean_std_name(text.replace(matches[0].group(0), ""))
             else:
                 name = _clean_std_name(text)
+                if not any(hint in name for hint in _STD_NAME_HINTS):
+                    logger.warning("标准字段出现非标准值（无编号且无标准名称特征），已忽略：%r", text[:80])
+                    continue
+        else:
+            logger.warning("标准条目类型异常（%s），已忽略：%r", type(item).__name__, str(item)[:80])
+            continue
         if not code and not name:
             continue
         key: str = code or name
@@ -394,12 +413,15 @@ def structured_extract_node(
     # 即使模型把标签配错，纠正后的值仍是原文真实存在的值，不会错位到别的字段
     evidence_raw: Any = result.get("evidence")
     evidence_map: Dict[str, Any] = evidence_raw if isinstance(evidence_raw, dict) else {}
+    evidence_issues: List[Dict[str, Any]] = []
     if evidence_map and (candidates.get("fields") or {}):
-        result, evidence_conflicts = apply_evidence(result, candidates, evidence_map)
+        result, evidence_conflicts = apply_evidence(result, candidates, evidence_map, evidence_issues)
         if evidence_conflicts:
             logger.warning("候选编号回填冲突（已按原文候选值纠正，冲突字段留痕）：%s", evidence_conflicts)
         else:
             logger.info("候选编号回填完成：引用 %d 个候选，无冲突", len(evidence_map))
+        if evidence_issues:
+            logger.warning("候选编号回填被拒绝/忽略（未改写字段，留痕待确认）：%s", evidence_issues)
 
     detection_standards = _normalize_standards(result)
     judg_standards = _normalize_judg_standards(result)
@@ -509,7 +531,7 @@ def structured_extract_node(
         reportData=structured_data,
         dbStoreResult=db_store_result,
         reportDataMeta=report_data_meta,
-        structuredExtractStatus=_build_extract_status(report_text, candidates, structured_data, llm_error),
+        structuredExtractStatus=_build_extract_status(report_text, candidates, structured_data, llm_error, evidence_issues),
     )
 
 
@@ -518,6 +540,7 @@ def _build_extract_status(
     candidates: dict,
     structured_data: dict,
     llm_error: str,
+    evidence_issues: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """汇总结构化抽取状态，供下游区分「报告没填」与「抽取失败」，避免误判不合规。"""
     coverage: dict = candidates.get("coverage", {}) if isinstance(candidates, dict) else {}
@@ -546,4 +569,7 @@ def _build_extract_status(
         "message": message,
         "filledFields": filled_count,
         "candidateCoverage": coverage.get("filled", 0),
+        # 回填被拒绝/忽略的引用留痕（编号不存在/编号属于其它字段/数组字段被标量覆盖），
+        # 有内容说明模型引用与候选表不一致，相关字段需人工确认
+        "evidenceIssues": list(evidence_issues or []),
     }

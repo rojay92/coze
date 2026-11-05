@@ -55,7 +55,7 @@ class GlobalState(BaseModel):
     reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文，按出现顺序）")
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
     numberExtractStatus: dict = Field(default={}, description="编号抽取状态（number_extract 产出）：{status: ok|empty|failed, message, source(candidates/llm/mixed), numberCount}，供下游区分「报告没填」与「抽取失败」")
-    structuredExtractStatus: dict = Field(default={}, description="报告结构化抽取状态（structured_extract 产出）：{status: ok|empty|failed, message, filledFields, candidateCoverage}，供下游区分「报告没填」与「抽取失败」")
+    structuredExtractStatus: dict = Field(default={}, description="报告结构化抽取状态（structured_extract 产出）：{status: ok|empty|failed, message, filledFields, candidateCoverage, evidenceIssues}，evidenceIssues 为候选编号回填被拒绝/忽略的留痕（编号不存在/编号属于其它字段/数组字段被标量覆盖），供下游区分「报告没填」与「抽取失败」并识别需人工确认的字段")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportDataMeta: dict = Field(default={}, description="结构化字段回验结果（字段路径 → 值是否能在原文逐字命中、所在页码），用于识别抽取错配/幻觉，供审核降级待确认")
@@ -292,7 +292,7 @@ class StructuredExtractOutput(BaseModel):
     reportData: dict = Field(..., description="从报告中抽取的审核所需结构化数据（基础信息+检测依据标准，不含封面）")
     dbStoreResult: dict = Field(default={}, description="报告结构化数据存入数据库 report_records 表的结果（含数据库记录ID）")
     reportDataMeta: dict = Field(default={}, description="字段级回验结果：每个抽取值是否能在原文逐字命中、命中所在页码，用于识别错配/幻觉")
-    structuredExtractStatus: dict = Field(default={}, description="结构化抽取状态：{status: ok|empty|failed, message, filledFields, candidateCoverage}，供下游区分「报告没填」与「抽取失败」（字段名与并行分支输出保持唯一，避免并行写冲突）")
+    structuredExtractStatus: dict = Field(default={}, description="结构化抽取状态：{status: ok|empty|failed, message, filledFields, candidateCoverage, evidenceIssues}，供下游区分「报告没填」与「抽取失败」，evidenceIssues 为候选编号回填被拒绝/忽略的留痕（字段名与并行分支输出保持唯一，避免并行写冲突）")
 
 
 class CoverExtractInput(BaseModel):

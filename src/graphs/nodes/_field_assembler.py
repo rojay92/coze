@@ -76,6 +76,9 @@ ARRAY_FIELDS: Tuple[str, ...] = (
     "sampleNo",
 )
 
+# 最终结构必须是「对象数组」的字段：禁止被标量候选覆盖或标量回补（否则 list 会被写成 str）
+STRUCTURED_ARRAY_FIELDS: frozenset = frozenset({"testUsers", "equipment", "judgStandards", "detectionStandards"})
+
 # 日期类字段：模型输出的归一写法（YYYY-MM-DD）优于原文写法，冲突时不回填
 _DATE_FIELDS = frozenset({"testDate", "formDate", "receiveDate", "issueDate", "entrustDate"})
 _DATE_PATTERNS = (
@@ -611,17 +614,59 @@ def coverage(result: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _assign_ids(result: Dict[str, Any]) -> None:
-    """给每条候选分配稳定编号（E1…），模型只引用编号，回填时由编号定位原值"""
+    """给每条候选分配全局唯一编号（E1…），模型只引用编号，回填时由编号定位原值
+
+    编号必须「幂等全量重排」：augment_missing 会在首轮装配之后再次调用本函数，
+    若只给「还没有编号」的条目补号，字段会被重新排号而数组保留旧号，
+    就会出现「同一编号指向两个不同字段」（如 entrustNo=E9 与 detectionStandards=E9 撞号），
+    回填时把 A 字段的值写进 B 字段。
+    """
+    fields: Dict[str, List[Dict[str, Any]]] = result.get("fields") or {}
+    arrays: Dict[str, List[Dict[str, Any]]] = result.get("arrays") or {}
+
+    # 1) 先清空所有旧编号，保证重排后编号与条目一一对应
+    for bucket in list(fields.values()) + list(arrays.values()):
+        for item in bucket or []:
+            if isinstance(item, dict):
+                item.pop("id", None)
+
     counter: int = 1
-    for field in FIELD_LABELS:
-        for item in (result.get("fields") or {}).get(field, []):
+    # 2) 字段：按 FIELD_LABELS 顺序排号（保证同一份文本编号稳定），未登记的字段桶追加在后
+    ordered_fields: List[str] = [field for field in FIELD_LABELS if field in fields]
+    ordered_fields += [field for field in fields if field not in FIELD_LABELS]
+    for field in ordered_fields:
+        for item in fields.get(field, []) or []:
+            if not isinstance(item, dict):
+                continue
             item["id"] = f"E{counter}"
             counter += 1
-    for items in (result.get("arrays") or {}).values():
-        for item in items or []:
-            if not item.get("id"):
-                item["id"] = f"E{counter}"
-                counter += 1
+
+    # 3) 预装配数组：按固定顺序排号，编号接在字段之后，确保与字段不重叠
+    ordered_arrays: List[str] = [name for name in ("equipment", "testUsers", "judgStandards", "detectionStandards") if name in arrays]
+    ordered_arrays += [name for name in arrays if name not in ordered_arrays]
+    for name in ordered_arrays:
+        for item in arrays.get(name) or []:
+            if not isinstance(item, dict):
+                continue
+            item["id"] = f"E{counter}"
+            counter += 1
+
+    # 4) 自检：编号必须全局唯一，出现重复立即暴露（重复的编号会让回填串字段）
+    seen: Dict[str, str] = {}
+    for field in ordered_fields:
+        for item in fields.get(field, []) or []:
+            if isinstance(item, dict):
+                seen[str(item.get("id"))] = field
+    duplicates: List[str] = []
+    for name in ordered_arrays:
+        for item in arrays.get(name) or []:
+            if not isinstance(item, dict):
+                continue
+            identifier: str = str(item.get("id") or "")
+            if identifier in seen:
+                duplicates.append(f"{identifier}({seen[identifier]}/{name})")
+    if duplicates:
+        logger.error("候选编号重复（回填可能串字段）：%s", duplicates)
 
 
 def render_prompt(result: Dict[str, Any], max_lines: int = 150) -> str:
@@ -754,33 +799,86 @@ def match_target_field(label: str) -> str:
     return _match_field(label)
 
 
+def _record_issue(
+    issues: Optional[List[Dict[str, Any]]],
+    field: str,
+    reference: str,
+    reason: str,
+    detail: str,
+) -> None:
+    """记录被拒绝/忽略的回填请求（留痕供状态与日志使用，不改写字段值）"""
+    if issues is None:
+        return
+    issues.append({"field": field, "reference": reference, "reason": reason, "detail": detail})
+
+
 def apply_evidence(
     data: Dict[str, Any],
     result: Optional[Dict[str, Any]],
     evidence: Optional[Dict[str, Any]],
+    issues: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """按模型给出的候选编号回填/纠正字段值
 
     模型只被允许「引用候选编号」，值最终取自候选表（原文确定性解析结果），
     因此即使模型把标签配错，纠正后的值仍然是原文里真实存在的那个值。
+
+    类型安全约束（编号必须同时满足「存在 + 属于本字段 + 类型匹配」才回填）：
+    1) 候选编号不存在 → 忽略并留痕（unknown_reference）；
+    2) 候选编号属于别的字段 → 拒绝并留痕（field_mismatch），避免把 A 字段的值写进 B 字段；
+    3) 目标字段是对象数组（detectionStandards/judgStandards/equipment/testUsers）
+       或编号指向数组候选 → 不做标量覆盖并留痕（array_field_scalar），避免 list 被写成 str。
     返回 (纠正后的数据, 冲突字段清单)。
     """
     fields: Dict[str, List[Dict[str, Any]]] = (result or {}).get("fields") or {}
-    index: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    arrays: Dict[str, List[Dict[str, Any]]] = (result or {}).get("arrays") or {}
+
+    # 编号索引同时覆盖「字段候选」与「预装配数组候选」，并记录编号归属
+    index: Dict[str, Tuple[str, Dict[str, Any], bool]] = {}
     for field, items in fields.items():
         for item in items or []:
             identifier = str(item.get("id") or "")
             if identifier:
-                index[identifier] = (field, item)
+                index.setdefault(identifier, (field, item, False))
+    for field, items in arrays.items():
+        for item in items or []:
+            identifier = str(item.get("id") or "")
+            if identifier:
+                index.setdefault(identifier, (field, item, True))
+
     corrected: Dict[str, Any] = dict(data or {})
     conflicts: List[str] = []
     for field, reference in (evidence or {}).items():
         if not isinstance(reference, str) or not isinstance(field, str):
             continue
-        hit: Optional[Tuple[str, Dict[str, Any]]] = index.get(reference.strip())
+        hit: Optional[Tuple[str, Dict[str, Any], bool]] = index.get(reference.strip())
         if hit is None:
+            _record_issue(issues, field, reference, "unknown_reference", "候选编号不存在")
+            logger.warning("候选编号回填忽略：%s 引用的 %s 不存在", field, reference)
             continue
-        _, item = hit
+        owner_field, item, is_array_item = hit
+        if owner_field != field:
+            # 编号属于另一个字段（含历史撞号场景）：拒绝回填，绝不跨字段写值
+            _record_issue(
+                issues,
+                field,
+                reference,
+                "field_mismatch",
+                f"候选编号 {reference} 属于字段 {owner_field}",
+            )
+            logger.warning("候选编号回填拒绝：%s 引用的 %s 属于字段 %s", field, reference, owner_field)
+            continue
+        if is_array_item or field in STRUCTURED_ARRAY_FIELDS:
+            # 数组字段的值由对象化步骤产出，标量候选不允许覆盖
+            _record_issue(
+                issues,
+                field,
+                reference,
+                "array_field_scalar",
+                "数组字段不接受标量回填",
+            )
+            logger.warning("候选编号回填忽略：%s 是对象数组字段，不按标量回填（%s）", field, reference)
+            continue
         candidate: str = _clean_value(item.get("value"))
         if not candidate:
             continue
@@ -830,6 +928,9 @@ def fill_from_candidates(
     if not isinstance(data, dict) or not fields:
         return data, filled
     for field in FIELD_LABELS:
+        if field in STRUCTURED_ARRAY_FIELDS:
+            # 对象数组字段由对象化步骤产出，禁止用标量回补（避免 list 被写成 str）
+            continue
         current: Any = data.get(field)
         if current not in (None, "", [], {}):
             continue
