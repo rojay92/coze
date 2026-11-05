@@ -1,5 +1,8 @@
-"""报告数据提取节点：对报告文件做健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底），存入知识库并产出报告关联键"""
+"""报告数据提取节点：把「一份报告拆成多份文件上传」的多个文件按上传顺序拼接成完整报告，
+再做健壮文本提取（文字层/多模态OCR/扫描PDF拆页OCR兜底）、页标记全局平移、分页连续性校验，
+存入知识库并产出报告关联键"""
 import logging
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -7,23 +10,20 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ExtractInputsInput, ExtractInputsOutput
 from graphs.nodes._doc_text_cache import store_doc_text
+from graphs.nodes._report_parts_helper import merge_report_parts
 from graphs.nodes._input_extract_helper import (
-    extract_file_text,
     store_knowledge_doc,
     build_report_id,
-    collect_alt_texts,
     ask_slot_inner_by_image,
-    is_pdf_file,
-    detect_table_layout_pages,
     SLOT_VISION_MAX_PAGES,
 )
-from graphs.nodes._layout_extract_helper import extract_table_fields, normalize_layout_text
 from graphs.nodes._field_assembler import augment_missing, build_candidates
 from graphs.nodes._extract_quality_helper import (
     find_empty_slots,
     verify_and_fill_empty_slots,
     page_quality_report,
 )
+from utils.file.file import File
 
 logger = logging.getLogger(__name__)
 
@@ -35,45 +35,54 @@ def extract_inputs_node(
 ) -> ExtractInputsOutput:
     """
     title: 报告数据提取
-    desc: 对检测报告文件做健壮文本提取（文字层/多模态OCR/扫描版PDF逐页OCR兜底），产出报告全文 reportText 与知识库文档ID，并生成报告侧关联键 reportId；同时做空槽二次核实与页级抽取质量自检，避免抽取残缺被下游当成内容漏填；原始记录文件由并行的「原始记录数据提取」节点处理
+    desc: 报告文件数组按上传顺序拼接成一份完整报告（各份印刷页码连续，逐份提取后把【第N页】平移为全局页），并做分页连续性校验；随后做健壮文本提取（文字层/多模态OCR/扫描版PDF逐页OCR兜底）、空槽二次核实与页级抽取质量自检，产出报告全文 reportText、知识库文档ID与报告侧关联键 reportId；分页不连续时由下游分册闸门终止工作流
     integrations: 大语言模型
     """
     ctx = runtime.context
     _ = config
 
-    report_text = ""
-    table_fields: dict = {}
-    report_candidates: dict = {}
-    extraction_quality: dict = {}
-    if state.reportfiles is not None:
-        report_text = extract_file_text(ctx, state.reportfiles)
-        # 版式还原：标签/值与括号内容被换行拆开时先拼回，避免下游把抽取丢失当成内容未填
-        report_text = normalize_layout_text(report_text)
-        # 空槽二次核实：括号内为空时先用第二通道（DOCX 全结构 / PDF 文本层）交叉核对并回填，
+    merged: Dict[str, Any] = merge_report_parts(ctx, list(state.reportfiles or []))
+    report_text: str = str(merged.get("text") or "")
+    parts_status: Dict[str, Any] = merged.get("status") if isinstance(merged.get("status"), dict) else {}
+    alt_texts: List[str] = [str(item) for item in (merged.get("altTexts") or []) if isinstance(item, str)]
+    tables: List[Dict[str, Any]] = [item for item in (merged.get("tables") or []) if isinstance(item, dict)]
+    table_fields: Dict[str, List[str]] = (
+        merged.get("tableFields") if isinstance(merged.get("tableFields"), dict) else {}
+    )
+    table_layout_pages: List[int] = [int(page) for page in (merged.get("tableLayoutPages") or []) if page]
+    page_router: Dict[int, Tuple[File, int]] = (
+        merged.get("pageRouter") if isinstance(merged.get("pageRouter"), dict) else {}
+    )
+    parts: List[Dict[str, Any]] = [item for item in (merged.get("parts") or []) if isinstance(item, dict)]
+
+    report_candidates: Dict[str, Any] = {}
+    extraction_quality: Dict[str, Any] = {}
+    if report_text.strip():
+        # 空槽二次核实：先按合并后全文（全局页）定位空槽，再用第二通道交叉核对回填；
         # 核对不到的再用「页图定向核对」兜底（仅 PDF、页数在阈值内、仅针对存在空槽的页）
         slots = find_empty_slots(report_text)
-        alt_texts = collect_alt_texts(state.reportfiles, report_text) if slots else []
         page_verifier = None
-        if slots and is_pdf_file(state.reportfiles):
-            report_file = state.reportfiles
+        if slots and page_router:
             verified_pages: set = set()
 
             def _verify_slot_by_page(page_no: int, anchor: str, hint: str) -> str:
-                # 只对「存在空槽的页」做页图核对，且总量受 SLOT_VISION_MAX_PAGES 限制，避免多页报告成本失控
+                # 全局页号受 SLOT_VISION_MAX_PAGES 总量限制，避免多份文件叠加后成本失控
                 if page_no not in verified_pages:
                     if len(verified_pages) >= SLOT_VISION_MAX_PAGES:
                         return ""
                     verified_pages.add(page_no)
-                return ask_slot_inner_by_image(ctx, report_file, page_no, anchor, hint)
+                target: Optional[Tuple[File, int]] = page_router.get(int(page_no))
+                if not target:
+                    return ""
+                file_obj, local_page = target
+                # 页图核对必须用「该份文件的局部页号」，否则会取错页
+                return ask_slot_inner_by_image(ctx, file_obj, local_page, anchor, hint)
 
             page_verifier = _verify_slot_by_page
         repair = verify_and_fill_empty_slots(report_text, alt_texts, slots, page_verifier=page_verifier)
         repaired_text = repair.get("text")
         if isinstance(repaired_text, str) and repaired_text:
             report_text = repaired_text
-        # 表格结构化：抽取「标签→值」，供格式审核做真假缺失交叉校验
-        tables: list = []
-        table_fields = extract_table_fields(state.reportfiles, report_text, tables)
         # 字段候选装配：把 KV 行 / 表格单元格 / 标准编号整理成「目标字段→候选值（带页码）」，
         # 让结构化抽取从「整篇找字段」变为「在候选表里选值 + 归一」，从机制上消除错配与改写
         # 候选表是增强项：装配失败不能连带丢掉已成功提取的 reportText，降级为空表继续
@@ -85,12 +94,6 @@ def extract_inputs_node(
             report_candidates = {}
         # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
         # 多列表格页单独标记：这类页文本层按视觉行拼接，文字「错位」多为抽取伪影，审核侧据此降级待确认
-        table_layout_pages: list = []
-        if is_pdf_file(state.reportfiles):
-            try:
-                table_layout_pages = detect_table_layout_pages(state.reportfiles)
-            except Exception as e:  # noqa: BLE001 - 多列表格页探测失败仅影响降级提示
-                logger.warning("多列表格页探测失败（不影响抽取）：%s", e)
         unresolved_slots = repair.get("unresolved")
         try:
             extraction_quality = page_quality_report(
@@ -105,19 +108,23 @@ def extract_inputs_node(
             logger.warning("页级抽取质量自检失败（不影响抽取）：%s", e)
             extraction_quality = {}
 
-    report_library = []
+    report_library: list = []
     if report_text and report_text.strip():
         # 知识库是辅助能力：入库失败不应让整个报告侧入口失败（reportText 才是主产物）
+        # 多份文件合并后只入库一份，保证知识库兜底文本与报告全文一致
         try:
             report_library = store_knowledge_doc(ctx, report_text, "报告")
         except Exception as e:  # noqa: BLE001 - 知识库异常降级
             logger.error("报告文本入库失败（降级为空知识库，reportText 仍可用）：%s", e)
             report_library = []
 
-    report_id = build_report_id(report_text)
+    part_names: List[str] = [str(item.get("name") or "") for item in parts]
+    report_id = build_report_id(report_text, part_names)
     coverage: dict = (report_candidates or {}).get("coverage") or {}
     logger.info(
-        "报告数据提取完成：报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个，候选覆盖 %s/%s（缺 %s），抽取质量[%s]",
+        "报告数据提取完成：分册 %d 份（连续性=%s），报告文本 %d 字符，知识库文档 %d 个，reportId=%s，表格结构化字段 %d 个，候选覆盖 %s/%s（缺 %s），抽取质量[%s]",
+        int(parts_status.get("partCount") or 0),
+        "通过" if parts_status.get("continuityOk", True) else "不通过",
         len(report_text),
         len(report_library),
         report_id,
@@ -135,4 +142,5 @@ def extract_inputs_node(
         reportTableFields=table_fields,
         reportCandidates=report_candidates,
         extractionQuality=extraction_quality,
+        reportPartsStatus=parts_status,
     )

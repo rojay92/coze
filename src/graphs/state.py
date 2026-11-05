@@ -1,7 +1,25 @@
 """审核报告工作流 - 状态与数据结构定义"""
-from typing import Any, Literal, Optional, List, Dict
-from pydantic import BaseModel, Field
+from typing import Any, Literal, Optional, List, Dict, Annotated
+from pydantic import BaseModel, Field, BeforeValidator
 from utils.file.file import File
+
+
+def _coerce_report_file_list(value: Any) -> Any:
+    """报告文件入参归一化：把「单文件对象 / 单文件字典」统一包成数组
+
+    画布开始节点已改为文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成完整报告），
+    历史调用方（资源库/接口）仍可能只传一个文件对象，这里在校验前统一归一，
+    避免 "Input should be a valid list" 之类的类型错误。
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if item is not None]
+    return [value]
+
+
+# 报告文件数组类型：兼容单文件入参，统一归一为 List[File]
+ReportFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
 
 
 class TepAuditItem(BaseModel):
@@ -31,10 +49,13 @@ class GlobalState(BaseModel):
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
-    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（工作流输入参数）")
+    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出，供分册闸门判定是否终止")
+    reportPartsValid: bool = Field(default=True, description="报告分册分页是否连续（由分册闸门节点产出；False 表示分页不连续，已终止工作流并返回 inputError）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
+
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
     equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo），由仪器清单抽取节点产出")
@@ -130,7 +151,7 @@ class GlobalState(BaseModel):
 
 class GraphInput(BaseModel):
     """工作流输入"""
-    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（必填，缺失由入参校验节点拦截并终止）")
+    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（必填；一份报告可拆成多份文件上传，按上传顺序拼接；缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（必填，缺失由入参校验节点拦截并终止）")
@@ -168,7 +189,7 @@ class GraphOutput(BaseModel):
 
 class InputValidateInput(BaseModel):
     """入参校验节点输入"""
-    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（用于入参校验）")
+    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：非空且每份文件 url 均有效）")
     lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验）")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（用于入参校验）")
 
@@ -193,7 +214,7 @@ class StagePassOutput(BaseModel):
 
 class StageSourceSplitInput(BaseModel):
     """源数据提取节点输入（报告/原始记录抽取前的分发点）"""
-    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（源数据提取后由报告数据提取节点处理）")
+    reportfiles: ReportFileList = Field(default=[], description="检测报告文件数组（源数据提取后由报告数据提取节点合并处理）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（源数据提取后由原始记录数据提取节点处理）")
 
 
@@ -203,7 +224,7 @@ class ExtractInputsInput(BaseModel):
     lyName: str = Field(default="", description="领域名称")
     hasCover: str = Field(default="", description="是否有封面页（是/否）")
     testName: str = Field(default="", description="检测项目名称")
-    reportfiles: Optional[File] = Field(default=None, description="检测报告文件（入参校验已保证非空）")
+    reportfiles: ReportFileList = Field(default=[], description="检测报告文件数组（入参校验已保证非空；多份文件按上传顺序拼接成一份完整报告）")
 
 
 class ExtractInputsOutput(BaseModel):
@@ -214,6 +235,18 @@ class ExtractInputsOutput(BaseModel):
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），供格式审核判定内容空缺是否为版式/抽取导致")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源，含人员/仪器/标准预装配数组与覆盖率），供结构化抽取与审核三态判定使用")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽数、已回填数），供格式审核对低质量页结论降级复核")
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts），供分册闸门判定分页是否连续")
+
+
+class PageGateInput(BaseModel):
+    """分册分页闸门节点输入"""
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（由报告数据提取节点产出：continuityOk/message/parts）")
+
+
+class PageGateOutput(BaseModel):
+    """分册分页闸门节点输出"""
+    reportPartsValid: bool = Field(default=True, description="分册分页是否连续（True 继续审核；False 终止工作流）")
+    inputError: str = Field(default="", description="分页不连续原因（非空表示已终止工作流）")
 
 
 class OriginInputExtractInput(BaseModel):
@@ -737,7 +770,7 @@ class ReportExtractGroupInput(BaseModel):
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
-    reportfiles: Optional[File] = Field(default=None, description="待审核的检测报告文件（工作流输入参数）")
+    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（工作流输入参数）")
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")

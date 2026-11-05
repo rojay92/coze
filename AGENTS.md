@@ -54,6 +54,8 @@
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果，直接输出各结束节点变量（**不再输出 `finalReport`**）；若入参 `reportNoConflict=True`，在最前面直接返回「报告编号不唯一」阻断结论（`rptResult`/`rptNoAudit`/`InvalidRpt`），不再聚合 11 个维度；文档内容格式审核合并原始记录侧 `contexAudit` 与报告侧 `rptContexAudit` 的问题清单（状态取最差）；`tepAudit`（环境条件温湿度审核）由 `record_crosscheck` 输出、此处**原样透传**，并通过 `_merge_env_dim` 并入「原始记录一致性审核」子维度的问题数与待确认项（不再派生语言类结论）；**报告上下文一致性审核结果（`rptContextAudit`）合并到 `rptContexAudit` 输出中**（`summary_audit` 内 `_merge_contex_audit` 实现，不添加内部标识字段）；两侧结果均以 JSON 字符串透传输出 | - | - |
 | report_webview | `nodes/report_webview_node.py` | task | 由汇总输出的各维度字段（rptResult/各 Audit/DateAudit/tepAudit/InvalidXxx）**重建渲染数据模型**（`_build_view_model`，替代原 finalReport），渲染为网页应用列表，上传对象存储并返回访问 URL；**`tepAudit` 归属「原始记录一致性审核」维度（状态+问题来源）**，并以独立「环境条件（温度/湿度）」表格渲染（文件/标准要求/实际值/区间/结论/原因/依据出处），条目不解析 JSON 而是经 `to_dicts()` 归一（`List[TepAuditItem]`） | - | - |
 
+| page_gate | `nodes/page_gate_node.py` | task | **分册分页校验闸门**：多份报告文件拼接后校验各份印刷页码是否首尾相接、份内抽取页数是否与印刷页码区间一致；不连续说明漏传一份或某份缺页 → 直接终止并返回 inputError；单份文件或印刷页码识别不到时放行 | 通过→entrust_fetch；不连续→END | - |
+
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
 **注意**：11 个审核节点（覆盖 10 个子维度）（rpt_cover_audit（报告封面） / origin_format_audit（原始记录内容格式，含错别字与语言逻辑审核） / rpt_format_audit（报告内容格式，含错别字与语言逻辑审核） / rpt_context_audit（报告上下文一致性） / entrust_consistency / record_crosscheck / date_logic_audit / instrument_audit / standard_audit / coding_audit / qualification_audit）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；**13 个透传节点**（4 个分发 `stage_*_split`、3 个单线占位 `stage_*_link`、2 个超级步对齐 `stage_*_sync`、4 个真汇聚 `join_*`）不做任何数据加工，命名与保留理由见「节点命名约定与透传节点说明」。
@@ -77,7 +79,7 @@
   - 原始记录侧：origin_input_extract(**原始记录数据提取**，产出 originTexts/originLibrary)
     → **并行三兄弟（同层，基础数据在最左）**：aux_structured_extract(原始记录基础数据抽取) ∥ equipment_extract(仪器清单：正则优先+LLM兜底) ∥ record_origin_no_extract(原始记录编号)
     → record_extract_group(透传汇聚，单条 list 边收拢)
-→ report_extract_group 与 record_extract_group **同层并列**，分别连边到 entrust_fetch(委托单获取, LIMS type=10 结构化) →
+→ report_extract_group 与 record_extract_group **同层并列**，分别连边到 page_gate(**分册分页校验闸门**：分册印刷页码连续 → entrust_fetch；不连续 → END 返回 inputError)，再由 page_gate 连边到 entrust_fetch(委托单获取, LIMS type=10 结构化) →
 
 LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作为全局前置阻塞）
 
@@ -347,6 +349,18 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - `src/tests/test_extract_quality_and_slot.py`（11 项）覆盖：空槽结构化定位（有内容/空括号、页码记录）、第二通道同锚点同引导词回填、无证据不猜内容、引导词不一致不回填、配平感知版式还原（括号完整才拼、空括号保留）、可疑页标记、可疑页上的空槽条目降待确认（正常页仍不通过）、docx 全结构通道覆盖 `w:ins`/超链接/文本框/表格、第二通道与主通道一致时丢弃。
 - 端到端：`test_run` 传入 `assets/mock/report_slot_case.docx`（括号内容以 `w:ins` 修订插入方式存在，常规通道抽不到）→ 日志「空槽二次核实：回填 1 处，未核实 0 处」，`rptContexAudit` 为 `{"status":"通过","total_count":0}`，不再出现「空括号/空项 不通过」。
 - 复跑基线：`PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q` → 153 项全通过。
+
+### 多文件报告分册（本轮变更）
+- **背景**：一份报告会被拆成多份文件上传（`reportfiles` 为文件数组），各份**按上传顺序即文档顺序**，且**印刷页码跨份连续**（第 1 份到第 30 页，第 2 份从第 31 页开始）。
+- **入参契约**：`GraphInput.reportfiles` / `GlobalState.reportfiles` 改为 `ReportFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]`（`state.py`），**单文件对象入参自动归一为数组**，历史调用方无需改造；画布开始节点展示为「文件数组」上传组件。
+- **合并与页平移**：`_report_parts_helper.merge_report_parts()` 逐份调用 `extract_file_text()`（复用文字层/多模态OCR/扫描PDF逐页OCR兜底），把每份的**局部页标记**`【第k页】`平移为**全局页标记**`【第(offset+k)页】`，再以换行拼接成单一 `reportText`。
+  - `offset` 取值：**始终按物理页序累加**（第 n 份偏移 = 前 n−1 份页数之和）。报告首部常有无页码的封面/声明/目录等前置页（如 `assets/房屋排查普查报告.pdf` 前置 4 页），印刷页码会与物理页序错开固定值，**不能**用「印刷页码 − 1」当偏移（否则第 2 份会与第 1 份页重叠）；全局页 = 物理页序，`format_audit` 才能用「物理页 − 印刷页」众数推出正文起点。
+  - 印刷页码解析 `_label_of()` 只扫页首/页尾 200 字符，且分数式（`31/60`）与简单页码（`第31页`）要求独占一行，避免把正文「详见第3页」、日期 `2024/06/01` 误判为页码。
+  - `pageRouter`（全局页 → (文件, 局部页)）供空槽页图定向核对使用；页图核对与多列表格页探测均按「该份文件 + 局部页」路由后回填全局页。
+- **分页连续性校验（严格终止）**：份间 `printedStart == 上一份 printedEnd + 1`；份内 `抽取页数 == printedEnd − printedStart + 1`。任一不符 → `reportPartsStatus.continuityOk=False`，由 `page_gate` 终止并返回 `inputError`（`报告分册分页不连续：…，已终止工作流，请补齐缺失文件或缺失页后重试`）。**不校验**「第 1 份 printedStart 必须为 1」（前置页无页码属正常）。
+- **无法判定不阻断**：印刷页码识别不到时只记 `reportPartsStatus.verify="unverified"` 与 warning，按页数累加继续（无法判定 ≠ 判定不连续）。
+- **其他口径**：知识库只入一份合并文档；`build_report_id(report_text, part_names)` 多份时把「份数 + 各份文件名 + 文本首段」一起入哈希（单份行为与历史一致）；审核结论页码**不带**「第几份文件」；`report_records` **不存**分册元信息。
+- **测试**：`src/tests/test_report_parts.py`（10 项）覆盖页标记平移、页脚页码解析、连续/缺页判定、前置页无页码、单文件不受影响、入参数组校验与闸门拦截。复跑基线：`PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q` → 414 项全通过。
 
 ### 多列表格页「错位类」结论降级（本轮变更）
 - **现象**：`assets/房屋排查普查报告.pdf`（257 页缺陷清单表）第 210 页被判「序号 199 的缺陷描述排版错位，“层”字错位到括号内容之后」，另有大量表头被判「典型照片度 文字错位」；实际印刷版面正常。

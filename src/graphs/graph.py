@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件 → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 汇合于委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认）
+流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 两侧汇聚 → 分册分页校验闸门（多份文件分页不连续即终止） → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -8,10 +8,12 @@ from graphs.state import (
     GraphInput,
     GraphOutput,
     InputValidateOutput,
+    PageGateOutput,
 )
 from graphs.nodes.input_validate_node import input_validate_node
 from graphs.nodes.stage_source_split_node import stage_source_split_node
 from graphs.nodes.input_extract_node import extract_inputs_node
+from graphs.nodes.page_gate_node import page_gate_node
 from graphs.nodes.number_extract_node import number_extract_node
 from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.cover_extract_node import cover_extract_node
@@ -77,6 +79,16 @@ def route_after_input_validate(state: InputValidateOutput) -> str:
     return "校验失败"
 
 
+def route_after_page_gate(state: PageGateOutput) -> str:
+    """
+    title: 分册分页校验分流
+    desc: 报告由多份文件拼接而成时，各份印刷页码连续（无漏传/缺页）则继续审核；不连续则直接结束工作流，由结束节点返回 inputError 说明缺失位置。
+    """
+    if state.reportPartsValid:
+        return "继续审核"
+    return "终止"
+
+
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
@@ -98,6 +110,7 @@ builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": 
 builder.add_node("record_origin_no_extract", record_origin_no_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_origin_no_extract_llm_cfg.json"})  # 原始记录→原始记录编号
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧三分支汇聚（编号权威回填 + 封面回填）
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧三并列分支汇聚（透传）
+builder.add_node("page_gate", page_gate_node)  # 分册分页校验闸门（多份报告文件拼接后校验印刷页码连续）
 
 # ---- 阶段四：委托单获取（LIMS type=5，按报告编号结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
@@ -182,9 +195,18 @@ builder.add_edge(["aux_structured_extract", "equipment_extract", "record_origin_
 # 报告侧两条并行分支（基础数据抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
 # 汇聚必须等待编号抽取完成：编号权威值在汇聚节点回填，缺此入边会取到空编号
 builder.add_edge(["number_extract", "structured_extract", "cover_extract"], "report_extract_group")
-# 两侧抽取汇聚后分别连边到委托单获取（不同父节点可各自独立连边到同一目标）
-builder.add_edge("report_extract_group", "entrust_fetch")
-builder.add_edge("record_extract_group", "entrust_fetch")
+# 两侧抽取汇聚后先过分册分页闸门（多份报告文件拼接时分页不连续 = 漏传/缺页，需终止），
+# 闸门通过后再进入委托单获取（不同父节点可各自独立连边到同一目标）
+builder.add_edge("report_extract_group", "page_gate")
+builder.add_edge("record_extract_group", "page_gate")
+builder.add_conditional_edges(
+    source="page_gate",
+    path=route_after_page_gate,
+    path_map={
+        "继续审核": "entrust_fetch",
+        "终止": END,
+    },
+)
 
 # 串行取数（业务约束）：封面获取必须在委托单获取之后执行，禁止改为并行
 # 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），

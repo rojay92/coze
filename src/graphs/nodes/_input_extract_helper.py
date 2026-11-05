@@ -201,7 +201,7 @@ def collect_alt_texts(file_obj: Optional[File], base_text: str) -> List[str]:
     return usable
 
 
-def build_report_id(report_text: str) -> str:
+def build_report_id(report_text: str, part_names: Optional[List[str]] = None) -> str:
     """按报告文本生成确定性关联键 reportId（跨进程稳定，同内容同 ID）
 
     仅作报告/原始记录两侧的关联键使用；正式业务主键仍以「报告编号 reportNo」为准。
@@ -209,13 +209,22 @@ def build_report_id(report_text: str) -> str:
     空文本（OCR/文本层均失败）时必须生成随机 ID 兜底：
     若对空串取 MD5 会得到固定值 RPd41d8cd98f00b204，
     将导致所有解析失败的报告在 report_records 中互相覆盖。
+
+    多份文件拼接时把「份数 + 各份文件名 + 文本首段」一起入哈希：同一份报告的分册
+    拆分方式变化（1 份 vs 2 份）不会被误判为同一份报告；单文件场景仍是纯文本哈希，
+    保持与历史数据一致。
     """
-    raw = (report_text or "").strip()[:200]
-    if not raw:
+    full_text: str = (report_text or "").strip()
+    if not full_text:
         random_suffix = uuid.uuid4().hex[:16]
         logger.warning(f"报告文本为空，reportId 使用随机兜底: RP{random_suffix}")
         return f"RP{random_suffix}"
-    digest = hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+    head: str = full_text[:200]
+    names: List[str] = [str(name or "").strip() for name in (part_names or []) if str(name or "").strip()]
+    seed: str = head
+    if len(names) > 1:
+        seed = f"{len(names)}|" + "|".join(names) + "|" + head
+    digest = hashlib.md5(seed.encode("utf-8")).hexdigest()[:16]
     return f"RP{digest}"
 
 

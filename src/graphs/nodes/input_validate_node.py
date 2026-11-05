@@ -1,25 +1,36 @@
 """入参校验节点：校验必填项，缺失时直接返回错误信息终止工作流"""
+from typing import List
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import InputValidateInput, InputValidateOutput
+from graphs.nodes._report_parts_helper import MAX_REPORT_PARTS
+from utils.file.file import File
 
 
 def input_validate_node(state: InputValidateInput, config: RunnableConfig, runtime: Runtime[Context]) -> InputValidateOutput:
     """
     title: 入参校验
-    desc: 校验必填参数 reportfiles（文件url非空）、lyName（去空格非空）、hasCover（去空格非空）；任一缺失即返回 inputError 并终止后续流程
+    desc: 校验必填参数 reportfiles（报告文件数组非空、每份文件 url 非空、份数不超过上限）、lyName（去空格非空）、hasCover（去空格非空）；任一缺失即返回 inputError 并终止后续流程（分页连续性由下游分册闸门校验）
     """
-    missing = []
+    _ = config
+    _ = runtime
+    missing: List[str] = []
 
-    report_file = state.reportfiles
-    report_url = ""
-    if report_file is not None:
-        raw_url = report_file.url
-        if isinstance(raw_url, str):
-            report_url = raw_url.strip()
-    if not report_url:
+    report_files: List[File] = list(state.reportfiles or [])
+    if not report_files:
         missing.append("reportfiles")
+    elif len(report_files) > MAX_REPORT_PARTS:
+        missing.append(f"reportfiles（最多 {MAX_REPORT_PARTS} 份，当前 {len(report_files)} 份）")
+    else:
+        invalid_indexes: List[str] = []
+        for index, report_file in enumerate(report_files, start=1):
+            raw_url = getattr(report_file, "url", None)
+            if not isinstance(raw_url, str) or not raw_url.strip():
+                invalid_indexes.append(str(index))
+        if invalid_indexes:
+            missing.append("reportfiles（第" + "、".join(invalid_indexes) + "份文件url为空）")
 
     raw_ly = state.lyName
     ly_name = ""
