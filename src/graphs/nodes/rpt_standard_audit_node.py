@@ -188,7 +188,14 @@ def _std_list(value: Any) -> List[str]:
         if isinstance(item, str) and item.strip():
             result.append(item.strip())
         elif isinstance(item, dict):
-            code = item.get("standard_code") or item.get("标准编号") or item.get("编号")
+            code = (
+                item.get("code")
+                or item.get("codeNo")
+                or item.get("stdCode")
+                or item.get("standard_code")
+                or item.get("标准编号")
+                or item.get("编号")
+            )
             if isinstance(code, str) and code.strip():
                 result.append(code.strip())
     return result

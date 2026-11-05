@@ -509,7 +509,7 @@ class StandardAuditOutput(BaseModel):
 
 class RptStandardAuditInput(BaseModel):
     """标准规范审核（报告侧）节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据（detectionStandards 等检测依据标准）")
+    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
     reportText: str = Field(default="", description="报告全文文本（标准编号正则兜底）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串），有 standard_review 时报告侧只做一致性比对")
     limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards 列表，含现行/废止/替代标准），用于版本号核对")
@@ -648,7 +648,7 @@ class SummaryAuditInput(BaseModel):
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
-    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据标准，用于输出 rptJudgAudit 的兜底来源）")
+    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据、judgStandards 判定依据，均为对象数组；判定依据优先取结构化、缺失时回落 reportText 标签行）")
     reportText: str = Field(default="", description="报告全文文本（用于按「检测依据」章节原文抽取标准清单）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
@@ -715,7 +715,7 @@ class ReportWebviewInput(BaseModel):
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
     rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，由标准规范审核（报告）节点输出）：有原始记录时为 status+orgJudg+rptJudg+matched(一致/不一致)+summary；无原始记录时为 status+matched(适配｜有效/不适配｜有效/适配｜已作废)+orgJudg=无原始记录文件+rptJudg+summary")
     tepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组")
-    reportData: dict = Field(default={}, description="报告结构化数据（用于渲染「检测依据」区块的 detectionStandards 兜底）")
+    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 对象数组，用于渲染「检测依据」区块的兜底）")
     reportText: str = Field(default="", description="报告全文文本（用于渲染「检测依据」区块的正文抽取）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")

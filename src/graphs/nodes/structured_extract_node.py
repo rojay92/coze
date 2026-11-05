@@ -1,5 +1,6 @@
 """报告基础数据抽取节点：一次性抽取报告基础信息 + 检测依据标准，汇总编号抽取结果，生成报告业务ID，并将报告结构化数据写入 report_records 表（封面字段由独立的报告封面抽取节点负责）。"""
 import logging
+import re
 from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
@@ -26,7 +27,7 @@ from graphs.nodes._verify_helper import verify_fields
 logger = logging.getLogger(__name__)
 
 # 大模型「标准」专用字段，需从基础信息中剔除
-_SPECIAL_KEYS = ("detectionStandards", "evidence")
+_SPECIAL_KEYS = ("detectionStandards", "judgStandards", "evidence")
 
 # 提示词输出字段（英文） → 审核比对使用字段（英文驼峰）
 # 仅保留「真正需要改名」的项；恒等字段（engName/testUnit/... 等）由步骤①原样保留，无需重复映射。
@@ -69,9 +70,181 @@ def _to_str_list(v: Any) -> List[str]:
     return out
 
 
-def _normalize_standards(result: dict) -> List[str]:
-    """检测依据标准：detectionStandards"""
-    return _to_str_list(result.get("detectionStandards"))
+# 标准类型收敛选项（与原始记录侧 judgStandards 的 type 取值保持一致）
+_STD_TYPES: tuple = (
+    "国家标准",
+    "行业标准",
+    "团体标准",
+    "地方标准",
+    "国际标准",
+)
+
+# 标准编号正则：GB / GB/T / JGJ / JTG / DB / ISO ... 含年代号
+_STD_CODE_RE = re.compile(
+    r"((?:GB|GBZ|JGJ|JTG|JTS|CECS|JC|CJJ|SL|TB|YB|HG|SN|DB|HJ|AQ|ISO|ASTM|EN)"
+    r"\s*/?\s*[A-Z]*\s*\d+(?:\.\d+)*\s*[-—–－~]\s*\d{4})",
+    re.IGNORECASE,
+)
+
+
+def _norm_code(raw: Any) -> str:
+    """标准编号归一：去空白、统一连字符、大写、去书名号"""
+    text: str = _first_str(raw)
+    if not text:
+        return ""
+    text = text.replace("《", "").replace("》", "")
+    text = re.sub(r"\s+", "", text).replace("—", "-").replace("–", "-").replace("－", "-").replace("~", "-")
+    text = text.upper()
+    # 前缀与数字间补一个空格：GB/T50081-2019 → GB/T 50081-2019（与原始记录侧写法保持一致）
+    matched = re.match(r"^([A-Z]+(?:/[A-Z]+)?)(\d.*)$", text)
+    if matched:
+        text = f"{matched.group(1)} {matched.group(2)}"
+    return text
+
+
+def _std_year(code: str) -> str:
+    matched = re.search(r"-(\d{4})$", code or "")
+    return matched.group(1) if matched else ""
+
+
+# 标准前缀 → 类型（模型未给出 type 时按编号前缀兜底归类）
+_STD_PREFIX_TYPES: tuple = (
+    ("DB", "地方标准"),
+    ("T/", "团体标准"),
+    ("CECS", "团体标准"),
+    ("ISO", "国际标准"),
+    ("ASTM", "国际标准"),
+    ("EN", "国际标准"),
+    ("GB", "国家标准"),
+    ("JGJ", "行业标准"),
+    ("JTG", "行业标准"),
+    ("JTS", "行业标准"),
+    ("CJJ", "行业标准"),
+    ("JC", "行业标准"),
+    ("SL", "行业标准"),
+    ("TB", "行业标准"),
+    ("YB", "行业标准"),
+    ("HG", "行业标准"),
+    ("SN", "行业标准"),
+    ("HJ", "行业标准"),
+    ("AQ", "行业标准"),
+)
+
+
+def _norm_std_type(raw: Any, code: str = "") -> str:
+    text: str = _first_str(raw)
+    for option in _STD_TYPES:
+        if text and (option in text or text in option):
+            return option
+    upper: str = (code or "").upper()
+    for prefix, option in _STD_PREFIX_TYPES:
+        if upper.startswith(prefix):
+            return option
+    return "其他"
+
+
+def _clean_std_name(raw: Any) -> str:
+    """标准名称清理：去书名号/括号/顿号等边缘符号，残留标准编号则丢弃"""
+    text: str = _first_str(raw)
+    if not text:
+        return ""
+    text = text.strip()
+    text = re.sub(r"[《》()（）\[\]【】、,，;；:：\s]+", " ", text).strip()
+    if not text or _STD_CODE_RE.search(text):
+        return ""
+    return text
+
+
+def _push_std(
+    out: List[dict],
+    seen: set,
+    code: str,
+    name: str,
+    std_type: str,
+    year: str,
+) -> None:
+    """写入标准条目：按编号去重，重复时用更完整的名称覆盖"""
+    if not code and not name:
+        return
+    key: str = code or name
+    for existing in out:
+        if (existing.get("code") or existing.get("name")) == key:
+            if not existing.get("name") and name:
+                existing["name"] = name
+            return
+    if key in seen:
+        return
+    seen.add(key)
+    out.append(
+        {
+            "code": code,
+            "name": name,
+            "type": _norm_std_type(std_type, code),
+            "year": year or _std_year(code),
+        }
+    )
+
+
+def _to_std_objects(raw: Any) -> List[dict]:
+    """标准列表归一为对象数组 [{code, name, type, year}]，兼容字符串/对象两种输入"""
+    items: List[Any] = raw if isinstance(raw, list) else ([raw] if raw else [])
+    out: List[dict] = []
+    seen: set = set()
+    for item in items:
+        code: str = ""
+        name: str = ""
+        std_type: str = ""
+        year: str = ""
+        if isinstance(item, dict):
+            code = _norm_code(
+                _first_str(item.get("code"), item.get("codeNo"), item.get("stdCode"), item.get("编号"), item.get("标准编号"))
+            )
+            name = _first_str(item.get("name"), item.get("stdName"), item.get("standardName"), item.get("标准名称"), item.get("名称"))
+            std_type = _first_str(item.get("type"), item.get("标准类型"), item.get("category"))
+            year = _first_str(item.get("year"), item.get("年代号"))
+        else:
+            text: str = _first_str(item)
+            matches: List[Any] = list(_STD_CODE_RE.finditer(text))
+            if len(matches) > 1:
+                # 一条串里含多个标准：拆分后逐个成条，名称取编号前后的片段
+                for idx, matched in enumerate(matches):
+                    code = _norm_code(matched.group(0))
+                    start: int = matches[idx - 1].end() if idx > 0 else 0
+                    end: int = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+                    before: str = _clean_std_name(text[start:matched.start()])
+                    after: str = _clean_std_name(text[matched.end():end])
+                    _push_std(out, seen, code, before or after, "", "")
+                continue
+            if matches:
+                code = _norm_code(matches[0].group(0))
+                name = _clean_std_name(text.replace(matches[0].group(0), ""))
+            else:
+                name = _clean_std_name(text)
+        if not code and not name:
+            continue
+        key: str = code or name
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "code": code,
+                "name": name,
+                "type": _norm_std_type(std_type, code),
+                "year": year or _std_year(code),
+            }
+        )
+    return out
+
+
+def _normalize_standards(result: dict) -> List[dict]:
+    """检测依据标准：detectionStandards（对象数组，结构对齐判定依据 judgStandards）"""
+    return _to_std_objects(result.get("detectionStandards"))
+
+
+def _normalize_judg_standards(result: dict) -> List[dict]:
+    """判定依据标准：judgStandards（对象数组，与原始记录侧 originRecordData.judgStandards 一致）"""
+    return _to_std_objects(result.get("judgStandards"))
 
 
 def _normalize_users(test_users: Any) -> List[dict]:
@@ -229,6 +402,7 @@ def structured_extract_node(
             logger.info("候选编号回填完成：引用 %d 个候选，无冲突", len(evidence_map))
 
     detection_standards = _normalize_standards(result)
+    judg_standards = _normalize_judg_standards(result)
 
     structured_data: dict = {}
 
@@ -258,6 +432,7 @@ def structured_extract_node(
     structured_data["testUsers"] = _normalize_users(result.get("testUsers"))
     structured_data["equipment"] = _normalize_equipment(result)
     structured_data["detectionStandards"] = detection_standards
+    structured_data["judgStandards"] = judg_standards
     structured_data["remarks"] = _safe_str(result.get("remarks")).strip()
 
     # 4) 编号（暂定值）：本节点与编号抽取节点并行，此时统一变量可能尚未写入 GlobalState，

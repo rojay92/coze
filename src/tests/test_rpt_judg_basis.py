@@ -37,7 +37,7 @@ def test_judg_basis_prefers_structured_fields() -> None:
 
 def test_judg_basis_falls_back_to_label_line() -> None:
     text = "检测依据：GB 50204-2015\n判定依据：GB/T 50107-2010\n检测项目：抗压强度"
-    assert judg_basis({}, text) == "GB/T50107-2010"
+    assert judg_basis({}, text) == "GB/T 50107-2010"
 
 
 def test_judg_basis_ignores_detection_basis() -> None:

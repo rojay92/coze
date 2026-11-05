@@ -56,6 +56,15 @@ def normalize_code(code: str) -> str:
     return text.replace("—", "-").replace("–", "-").replace("－", "-").replace("_", "-")
 
 
+def display_code(code: str) -> str:
+    """展示用标准编号：在「前缀」与「数字」之间补一个空格（GB/T50107-2010 → GB/T 50107-2010）"""
+    text: str = str(code or "").strip()
+    matched = re.match(r"^([A-Za-z]+(?:/[A-Za-z]+)?)\s*(\d.*)$", text)
+    if matched:
+        return f"{matched.group(1).upper()} {re.sub(r'\s+', '', matched.group(2))}"
+    return text
+
+
 def extract_std_codes(text: str) -> List[str]:
     """抽取文本中的标准编号（去重保序）"""
     codes: List[str] = []
@@ -131,7 +140,7 @@ def detection_basis(report_data: Any, report_text: str = "") -> str:
     if not items and isinstance(report_data, dict):
         raw: Any = report_data.get("detectionStandards")
         if isinstance(raw, list):
-            items = [str(entry or "").strip() for entry in raw if str(entry or "").strip()]
+            items = _structured_basis(raw)
         elif isinstance(raw, str) and raw.strip():
             items = [raw.strip()]
     return _join_unique(items)
@@ -159,9 +168,9 @@ def _structured_basis(raw: Any) -> List[str]:
                     name = value.strip()
                     break
             if name and code:
-                items.append(f"{name}({code})")
+                items.append(f"{name}({display_code(code)})")
             elif code or name:
-                items.append(code or name)
+                items.append(display_code(code) if code else name)
         elif isinstance(entry, str) and entry.strip():
             items.append(entry.strip())
     return items
@@ -183,8 +192,9 @@ def judg_basis_from_text(text: str) -> List[str]:
             codes: List[str] = extract_std_codes(segment)
             if codes:
                 for code in codes:
-                    if code not in items:
-                        items.append(code)
+                    shown: str = display_code(code)
+                    if shown not in items:
+                        items.append(shown)
             elif 1 < len(segment) <= 80 and segment not in items:
                 items.append(segment)
             if len(items) >= MAX_BASIS_ITEMS:

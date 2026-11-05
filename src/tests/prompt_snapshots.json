@@ -37,6 +37,6 @@
   "slot_vision_cfg.json:up": "1117ec5ddc50cd57f836596c7826fe9dc3a66ac3b23a686701cd2f55425c777b",
   "standard_audit_llm_cfg.json:sp": "863d019341d332282eccd764db64a18e08d77200d33e9fc7f4083c06b630c219",
   "standard_audit_llm_cfg.json:up": "9c63fc6b4532ade09b6d562c4c3082356b0ff84c5dee3ec130c4c60a6dc5230c",
-  "structured_extract_llm_cfg.json:sp": "721713a886aa7585b204e13efd7f59de008bd31966cf0ef1a57d8e36c06ebdc2",
+  "structured_extract_llm_cfg.json:sp": "28e97627903e8be9075168496cb2095b1cff41d4cdf26bf49918de6dff99e7a7",
   "structured_extract_llm_cfg.json:up": "609201b855e751d52fa00828c8db0fd58e27e81872c8cafdfc93bd79bf9b59ba"
 }

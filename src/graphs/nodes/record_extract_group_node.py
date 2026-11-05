@@ -18,7 +18,13 @@ def _map_standard_codes(raw_list: Any) -> List[str]:
     codes: List[str] = []
     seen: set = set()
     for item in raw_list:
-        text = str(item).strip()
+        # 兼容对象形态 [{code,name,type,year}] 与字符串形态
+        if isinstance(item, dict):
+            text = str(
+                item.get("code") or item.get("codeNo") or item.get("stdCode") or item.get("编号") or item.get("name") or ""
+            ).strip()
+        else:
+            text = str(item).strip()
         if not text:
             continue
         m = re.search(r"^([A-Z]{2,4}(?:/[A-Z])?\s*[\d.]+(?:-\d{4})?)", text)

@@ -50,12 +50,26 @@ FIELD_LABELS: Dict[str, List[str]] = {
     "taskNo": ["任务编号", "任务单号"],
     "sampleNo": ["样品编号", "样品号"],
     "remarks": ["备注", "附注", "说明"],
+    "judgStandards": ["判定依据", "评定依据", "验评依据", "验收依据", "判定标准", "评定标准", "合格标准", "评价标准"],
     "detectionStandards": ["检测依据", "试验依据", "方法标准", "执行标准", "检验依据", "依据标准"],
 }
+
+# 判定依据专属标签：命中这些标签的编号只进 judgStandards，避免与检测依据串栏
+JUDG_LABELS: Tuple[str, ...] = (
+    "判定依据",
+    "评定依据",
+    "验评依据",
+    "验收依据",
+    "判定标准",
+    "评定标准",
+    "合格标准",
+    "评价标准",
+)
 
 ARRAY_FIELDS: Tuple[str, ...] = (
     "testUsers",
     "equipment",
+    "judgStandards",
     "detectionStandards",
     "entrustNo",
     "taskNo",
@@ -299,6 +313,12 @@ def _match_field(label: str) -> str:
     # 句子不是标签：「检测结果表明…」「检测结果如下…」属正文描述
     if any(token in candidate for token in ("表明", "说明", "如下", "见表", "详见")):
         return ""
+    # 判定依据优先：标签含判定/评定/验收/合格等词且不含检测类词时，直接归入 judgStandards，
+    # 避免「判定依据标准」被 detectionStandards 的「依据标准」别名截胡
+    if any(token in candidate for token in JUDG_LABELS) and not any(
+        token in candidate for token in ("检测依据", "试验依据", "检验依据", "方法标准", "执行标准")
+    ):
+        return "judgStandards"
     best_field: str = ""
     best_len: int = 0
     for field, aliases in FIELD_LABELS.items():
@@ -444,12 +464,33 @@ def _build_test_users(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return records
 
 
+def _label_windows(body: str, labels: Tuple[str, ...], width: int = 200) -> List[Tuple[int, int]]:
+    """返回标签锚定的字符窗口（标签位置起，向后 width 个字符），用于区分检测依据与判定依据"""
+    windows: List[Tuple[int, int]] = []
+    text: str = body or ""
+    for label in labels:
+        for matched in re.finditer(re.escape(label), text):
+            windows.append((matched.start(), min(len(text), matched.start() + width)))
+    return windows
+
+
+def _in_windows(position: int, windows: List[Tuple[int, int]]) -> bool:
+    for start, end in windows:
+        if start <= position < end:
+            return True
+    return False
+
+
 def _build_standards(text: str) -> List[Dict[str, Any]]:
-    """从正文按标准编号正则取候选（含页码），名称交给模型在片段内补全"""
+    """从正文按标准编号正则取「检测依据」候选（含页码），名称交给模型在片段内补全；
+    落在判定依据标签窗口内的编号不计入，避免与 judgStandards 串栏"""
     records: List[Dict[str, Any]] = []
     seen: set = set()
     for page_no, body in _page_blocks(text):
+        windows: List[Tuple[int, int]] = _label_windows(body or "", JUDG_LABELS)
         for matched in STANDARD_CODE_RE.finditer(body or ""):
+            if _in_windows(matched.start(), windows):
+                continue
             code: str = re.sub(r"\s+", "", matched.group(0))
             code = code.replace("—", "-").replace("~", "-")
             if code in seen:
@@ -458,6 +499,25 @@ def _build_standards(text: str) -> List[Dict[str, Any]]:
             records.append({"code": code, "page": page_no})
             if len(records) >= MAX_ARRAY_ITEMS:
                 return records
+    return records
+
+
+def _build_judg_standards(text: str) -> List[Dict[str, Any]]:
+    """从正文「判定依据/评定依据/验收依据…」标签窗口内取标准编号候选（含页码）"""
+    records: List[Dict[str, Any]] = []
+    seen: set = set()
+    for page_no, body in _page_blocks(text):
+        text_body: str = body or ""
+        for start, end in _label_windows(text_body, JUDG_LABELS):
+            for matched in STANDARD_CODE_RE.finditer(text_body[start:end]):
+                code: str = re.sub(r"\s+", "", matched.group(0))
+                code = code.replace("—", "-").replace("~", "-")
+                if code in seen:
+                    continue
+                seen.add(code)
+                records.append({"code": code, "page": page_no})
+                if len(records) >= MAX_ARRAY_ITEMS:
+                    return records
     return records
 
 
@@ -520,6 +580,7 @@ def build_candidates(
     arrays: Dict[str, List[Dict[str, Any]]] = {
         "equipment": _build_equipment(tables),
         "testUsers": _build_test_users(tables),
+        "judgStandards": _build_judg_standards(text),
         "detectionStandards": _build_standards(text),
     }
     _resolve_cross_field_duplicates(fields)
@@ -583,7 +644,7 @@ def render_prompt(result: Dict[str, Any], max_lines: int = 150) -> str:
                 break
         if len(lines) >= max_lines:
             break
-    for name in ("equipment", "testUsers", "detectionStandards"):
+    for name in ("equipment", "testUsers", "judgStandards", "detectionStandards"):
         items: List[Dict[str, Any]] = arrays.get(name) or []
         if not items:
             continue
