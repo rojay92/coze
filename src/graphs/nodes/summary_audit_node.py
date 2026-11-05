@@ -8,8 +8,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import SummaryAuditInput, SummaryAuditOutput, TepAuditItem
-from graphs.nodes._doc_text_cache import read_doc_text
 from tools.env_condition_extract import env_audit_parts
+from tools.std_basis import judg_branch
 
 logger = logging.getLogger(__name__)
 
@@ -91,66 +91,6 @@ def _dim_text(result: Dict[str, Any]) -> str:
         if sug:
             parts.append("建议：" + "；".join(sug))
     return " ".join(parts)
-
-
-# 「检测依据」章节定位：标题行（如「三、检测依据」），排除目录行（含省略号/页码点线）
-_BASIS_HEADING_MAX_LEN = 14
-_BASIS_STOP_RE = re.compile(r"^[（(]?[一二三四五六七八九十\d]+[)）.、]?(检测设备|检测内容|检测结果|检测结论|结论|工程概况|检测目的|检测对象)")
-_BASIS_STD_RE = re.compile(r"《[^》]{2,60}》\s*[（(]?\s*[A-Z]{2,}(?:/[A-Z]+)?\s*[\d.]+(?:\s*[-—－~～:：]\s*[\d.]+)*\s*[)）]?")
-
-
-def _basis_from_text(report_text: str) -> List[str]:
-    """从报告正文「检测依据」章节按原文抽取标准条目（含标准编号），不做推断与补全。"""
-    if not report_text:
-        return []
-    items: List[str] = []
-    in_section = False
-    for raw_line in report_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        compact = line.replace(" ", "")
-        if not in_section:
-            if (
-                "检测依据" in compact
-                and len(compact) <= _BASIS_HEADING_MAX_LEN
-                and "…" not in line
-                and "..." not in line
-            ):
-                in_section = True
-            continue
-        if _BASIS_STOP_RE.match(compact):
-            break
-        match = _BASIS_STD_RE.search(line)
-        if not match:
-            continue
-        text = re.sub(r"\s+", " ", match.group(0).strip()).replace(" 》", "》").replace("（ ", "（").rstrip("；;。，,")
-        if text and text not in items:
-            items.append(text)
-        if len(items) >= 20:
-            break
-    return items
-
-
-def _detection_basis(report_data: Dict[str, Any], report_text: str = "") -> str:
-    """报告检测依据：优先按正文「检测依据」章节原文抽取（保留标准编号），
-
-    章节缺失时回落报告结构化抽取的 detectionStandards；去空白、去重、保序后以「；」连接。
-    仅做陈列（不审核、不推断、不补全）：报告未给出检测依据时返回空串。
-    """
-    items: List[str] = _basis_from_text(report_text)
-    if not items:
-        raw: Any = report_data.get("detectionStandards") if isinstance(report_data, dict) else None
-        if isinstance(raw, list):
-            for entry in raw:
-                text = str(entry or "").strip()
-                if text and text not in items:
-                    items.append(text)
-        elif isinstance(raw, str):
-            text = raw.strip()
-            if text:
-                items.append(text)
-    return "；".join(items)
 
 
 def _parse_coding_audit(raw: Any) -> Dict[str, Any]:
@@ -957,6 +897,37 @@ def _pending_list(result: Dict[str, Any], issues: List[str]) -> List[str]:
     return pending
 
 
+def _parse_judg_audit(raw: Any) -> Dict[str, Any]:
+    """解析判定依据审核结果（JSON 字符串），解析失败返回空字典"""
+    if isinstance(raw, dict):
+        return raw
+    text: str = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        logger.warning("rptJudgAudit 解析失败，按空结果处理: %s", text[:200])
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _judg_dim_parts(payload: Dict[str, Any]) -> Tuple[List[str], List[str], str]:
+    """判定依据审核派生：问题清单 / 待确认项 / 子维度状态"""
+    if not payload:
+        return [], [], []
+    status: str = str(payload.get("status", "") or "").strip()
+    matched: str = str(payload.get("matched", "") or "").strip()
+    summary: str = str(payload.get("summary", "") or "").strip()
+    if status == "不通过":
+        return [f"判定依据：{summary or matched or '不通过'}"], [], "不通过"
+    if status == "无法判定":
+        return [], [f"判定依据：{summary or '无法判定，需人工确认'}"], "待确认"
+    if status == "通过":
+        return [], [], "通过"
+    return [], [], ""
+
+
 def _merge_env_dim(
     result: Dict[str, Any],
     env_issues: List[str],
@@ -994,7 +965,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度的问题数与待确认项
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度；判定依据审核结果 rptJudgAudit 由标准规范审核（报告）节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1066,6 +1037,14 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     record_dim = _merge_env_dim(
         _parse_crosscheck_audit(state.originRecordAudit), env_issues, env_pending, env_status
     )
+    # 判定依据审核（标准规范审核（报告）节点输出）：有原始记录计入「原始记录一致性审核」，无原始记录计入「标准适配及废止审核」
+    judg_payload: Dict[str, Any] = _parse_judg_audit(state.rptJudgAudit)
+    judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
+    judg_branch_name: str = judg_branch(judg_payload)
+    if judg_branch_name == "origin":
+        record_dim = _merge_env_dim(record_dim, judg_issues, judg_pending, judg_status)
+    elif judg_branch_name == "no_origin":
+        std_dim = _merge_env_dim(std_dim, judg_issues, judg_pending, judg_status)
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
@@ -1213,7 +1192,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         contexAudit=str(state.contexAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
-        rptJudgAudit=_detection_basis(state.reportData, read_doc_text(state.reportText)),
+        rptJudgAudit=state.rptJudgAudit,
         tepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

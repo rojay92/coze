@@ -121,7 +121,7 @@ class GlobalState(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，由标准规范审核（报告）节点输出）：有原始记录时为 status+orgJudg+rptJudg+matched(一致/不一致)+summary；无原始记录时为 status+matched(适配｜有效/不适配｜有效/适配｜已作废)+orgJudg=无原始记录文件+rptJudg+summary")
     tepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由原始记录一致性审核节点输出）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -152,7 +152,7 @@ class GraphOutput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，由标准规范审核（报告）节点输出）：有原始记录时为 status+orgJudg+rptJudg+matched(一致/不一致)+summary；无原始记录时为 status+matched(适配｜有效/不适配｜有效/适配｜已作废)+orgJudg=无原始记录文件+rptJudg+summary")
     tepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由原始记录一致性审核节点输出）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -516,11 +516,15 @@ class RptStandardAuditInput(BaseModel):
     limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时结论为待确认")
     lyName: Optional[str] = Field(default=None, description="领域名称（判断标准适配性的样品类型依据）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（判断标准适配性的依据）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（judgStandards 判定依据标准）")
+    originTexts: List[str] = Field(default=[], description="原始记录全文文本列表（judgStandards 缺失时按「判定依据」标签正则兜底）")
+    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于判断是否存在原始记录文件）")
 
 
 class RptStandardAuditOutput(BaseModel):
     """标准规范审核（报告侧）节点输出"""
     rptStdAudit: str = Field(..., description="报告标准审核结果（JSON 字符串：一致性模式 status/matched/orgStd/rptStd/summary；全量模式 status/summary/details）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串）：有原始记录时为 status/orgJudg/rptJudg/matched(一致|不一致)/summary；无原始记录时为 status/matched(适配｜有效|不适配｜有效|适配｜已作废)/orgJudg=无原始记录文件/rptJudg/summary")
 
 
 class CodingRuleFetchInput(BaseModel):
@@ -657,6 +661,7 @@ class SummaryAuditInput(BaseModel):
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串：file_name + status + standard_review + overall_summary）")
     rptStdAudit: str = Field(default="", description="报告标准审核结果（JSON 字符串：一致性或全量结构）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，标准规范审核（报告）节点输出），汇总节点原样透传并计入问题数")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
     # 资质审核（1 个子维度）
@@ -683,7 +688,7 @@ class SummaryAuditOutput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串：一致性或全量结构）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
-    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，由标准规范审核（报告）节点输出）：有原始记录时为 status+orgJudg+rptJudg+matched(一致/不一致)+summary；无原始记录时为 status+matched(适配｜有效/不适配｜有效/适配｜已作废)+orgJudg=无原始记录文件+rptJudg+summary")
     tepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（由原始记录一致性审核节点输出，汇总节点透传）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -708,8 +713,10 @@ class ReportWebviewInput(BaseModel):
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="报告仪器设备审核结果（JSON 字符串）")
     DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串）")
-    rptJudgAudit: str = Field(default="", description="报告检测依据（报告原文抽取的检测标准清单，去重后以；连接；仅陈列、不审核不推断）")
+    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串，由标准规范审核（报告）节点输出）：有原始记录时为 status+orgJudg+rptJudg+matched(一致/不一致)+summary；无原始记录时为 status+matched(适配｜有效/不适配｜有效/适配｜已作废)+orgJudg=无原始记录文件+rptJudg+summary")
     tepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组")
+    reportData: dict = Field(default={}, description="报告结构化数据（用于渲染「检测依据」区块的 detectionStandards 兜底）")
+    reportText: str = Field(default="", description="报告全文文本（用于渲染「检测依据」区块的正文抽取）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")

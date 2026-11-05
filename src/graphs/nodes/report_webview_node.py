@@ -12,6 +12,7 @@ from coze_coding_dev_sdk.s3 import S3SyncStorage
 from storage.database.supabase_client import get_supabase_client
 from graphs.state import ReportWebviewInput, ReportWebviewOutput
 from tools.env_condition_extract import env_audit_parts, to_dicts
+from tools.std_basis import detection_basis as report_detection_basis, judg_branch
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,11 @@ _WARN_WORDS = ("待确认", "无法判定", "需确认", "待核实", "跳过")
 
 # 环境条件（温湿度）审核结果字段：结构为对象数组，需专用解析
 _ENV_FIELD = "tepAudit"
+
+# 判定依据审核结果字段：结构为对象，按有无原始记录归属不同子维度
+_JUDG_FIELD = "rptJudgAudit"
+_DIM_RECORD_NAME = "原始记录一致性审核"
+_DIM_STANDARD_NAME = "标准适配及废止审核"
 
 # 子维度定义：(维度名, 状态来源字段, 问题来源字段)
 _DIM_GROUPS: List[tuple] = [
@@ -314,10 +320,40 @@ def _field_pending(state: ReportWebviewInput, field: str) -> List[str]:
     return _pending_of(raw)
 
 
+def _judg_extra(payload: Dict[str, Any]) -> Dict[str, List[Any]]:
+    """把判定依据审核结果转成「目标子维度 -> (状态, 问题, 待确认)」映射"""
+    if not isinstance(payload, dict) or not payload:
+        return {}
+    status_text: str = str(payload.get("status", "") or "").strip()
+    matched: str = str(payload.get("matched", "") or "").strip()
+    summary: str = str(payload.get("summary", "") or "").strip()
+    status: str = ""
+    if status_text == "通过":
+        status = "通过"
+    elif status_text == "不通过":
+        status = "不通过"
+    elif status_text in ("无法判定", "待确认"):
+        status = "待确认"
+    if not status:
+        return {}
+    issues: List[str] = []
+    pending: List[str] = []
+    detail: str = summary or matched or "未通过"
+    if status == "不通过":
+        issues.append(f"判定依据：{detail}")
+    elif status == "待确认":
+        pending.append(f"判定依据：{detail}")
+    target: str = _DIM_RECORD_NAME if judg_branch(payload) == "origin" else _DIM_STANDARD_NAME
+    return {target: [status, issues, pending]}
+
+
 def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
     """由汇总输出字段重建网页渲染所需的数据模型（替代原 finalReport）"""
     categories: Dict[str, Any] = {}
     total_issues: List[str] = []
+    raw_judg: Any = _load_json(state.rptJudgAudit)
+    judg_payload: Dict[str, Any] = raw_judg if isinstance(raw_judg, dict) else {}
+    judg_extra: Dict[str, List[Any]] = _judg_extra(judg_payload)
 
     for cat_name, dims in _DIM_GROUPS:
         sub_dimensions: Dict[str, str] = {}
@@ -327,6 +363,9 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
             status_list: List[str] = []
             for field in status_fields:
                 status_list.append(_field_status(state, field))
+            extra: List[Any] = judg_extra.get(dim_name, [])
+            if extra:
+                status_list.append(str(extra[0]))
             dim_status = _worst_status(status_list)
             if not dim_status:
                 continue
@@ -336,6 +375,10 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
                 for issue in _field_issues(state, field):
                     if issue not in dim_issues:
                         dim_issues.append(issue)
+            if extra:
+                for issue in extra[1]:
+                    if issue not in dim_issues:
+                        dim_issues.append(issue)
             if dim_status == "不通过" and not dim_issues:
                 dim_issues.append(f"{dim_name}未通过")
 
@@ -343,6 +386,10 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
             if dim_status == "待确认":
                 for field in status_fields:
                     for note in _field_pending(state, field):
+                        if note not in cat_pending:
+                            cat_pending.append(f"{dim_name}：{note}" if dim_name else note)
+                if extra:
+                    for note in extra[2]:
                         if note not in cat_pending:
                             cat_pending.append(f"{dim_name}：{note}" if dim_name else note)
 
@@ -386,8 +433,9 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
         "categories": categories,
         "total_issues": len(total_issues),
         "issues": total_issues,
-        "detection_basis": str(state.rptJudgAudit or "").strip(),
+        "detection_basis": report_detection_basis(state.reportData, state.reportText),
         "env_condition": to_dicts(getattr(state, _ENV_FIELD, [])),
+        "judg_audit": judg_payload,
     }
 
 
@@ -490,6 +538,46 @@ def _render_env_section(env_items: List[Dict[str, Any]]) -> str:
     """
 
 
+def _render_judg_section(payload: Dict[str, Any]) -> str:
+    """渲染判定依据审核明细（有原始记录：两侧比对；无原始记录：适配性/有效性）"""
+    if not isinstance(payload, dict) or not payload:
+        return (
+            '<section class="overall-issues">'
+            "<h2>判定依据审核</h2>"
+            '<div class="empty">未获取到判定依据审核结果，本次未进行判定依据判定</div>'
+            "</section>"
+        )
+
+    status: str = str(payload.get("status", "") or "").strip()
+    matched: str = str(payload.get("matched", "") or "").strip()
+    summary: str = str(payload.get("summary", "") or "").strip()
+    org_judg: str = str(payload.get("orgJudg", "") or "").strip() or "-"
+    rpt_judg: str = str(payload.get("rptJudg", "") or "").strip() or "-"
+    badge_class: str = "warn"
+    if status == "通过":
+        badge_class = "pass"
+    elif status == "不通过":
+        badge_class = "fail"
+    status_badge_html: str = f'<span class="badge {badge_class}">{_esc(status or "未判定")}</span>'
+    branch: str = judg_branch(payload)
+    org_label: str = "原始记录判定依据" if branch == "origin" else "原始记录"
+    rows: str = (
+        f"<tr><td>{_esc(org_label)}</td><td>{_esc(org_judg)}</td></tr>"
+        f"<tr><td>报告判定依据</td><td>{_esc(rpt_judg)}</td></tr>"
+        f"<tr><td>比对/适配结论</td><td>{_esc(matched or '-')}</td></tr>"
+        f"<tr><td>审核结论</td><td>{status_badge_html}</td></tr>"
+        f"<tr><td>说明</td><td>{_esc(summary or '-')}</td></tr>"
+    )
+    return (
+        '<section class="overall-issues">'
+        "<h2>判定依据审核</h2>"
+        '<table class="env-table"><tbody>'
+        f"{rows}"
+        "</tbody></table>"
+        "</section>"
+    )
+
+
 def _render_html(final_report: Dict[str, Any]) -> str:
     """将 final_report 渲染为完整 HTML 页面"""
     overall_status = str(_safe_get(final_report, "overall_status", "") or "").strip()
@@ -535,6 +623,11 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     raw_env = _safe_get(final_report, "env_condition", [])
     env_items: List[Dict[str, Any]] = [item for item in raw_env if isinstance(item, dict)] if isinstance(raw_env, list) else []
     env_html = _render_env_section(env_items)
+
+    # 判定依据审核（有原始记录做一致性比对，无原始记录做适配性/有效性判定）
+    raw_judg_payload = _safe_get(final_report, "judg_audit", {})
+    judg_payload: Dict[str, Any] = raw_judg_payload if isinstance(raw_judg_payload, dict) else {}
+    judg_html = _render_judg_section(judg_payload)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -691,6 +784,8 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     </header>
 
     {basis_html}
+
+    {judg_html}
 
     {env_html}
 

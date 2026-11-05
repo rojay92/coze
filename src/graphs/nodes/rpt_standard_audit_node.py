@@ -2,7 +2,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RptStandardAuditInput, RptStandardAuditOutput
 from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._llm_helper import call_review_llm
+from tools.std_basis import NO_ORIGIN_TEXT, basis_equal, extract_std_codes, judg_basis
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,17 @@ _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
 # 数据取不到 / 无法判定：统一输出「待确认」，不判不合规
 _STATUS_UNKNOWN: str = "待确认"
+
+# 判定依据审核（rptJudgAudit）三态结论，与需求约定的枚举一致
+_JUDG_PASS: str = "通过"
+_JUDG_FAIL: str = "不通过"
+_JUDG_UNKNOWN: str = "无法判定"
+
+_ADAPT_OK: str = "适配"
+_ADAPT_BAD: str = "不适配"
+_ADAPT_UNKNOWN: str = "无法判定"
+_VALID_OK: str = "有效"
+_VALID_EXPIRED: str = "已作废"
 
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
@@ -363,6 +375,132 @@ def _full_mode_payload(report_data: Dict[str, Any], rpt_std: List[str], reason: 
     }
 
 
+def _has_origin_record(
+    orginfiles: Any,
+    std_audit: Dict[str, Any],
+    org_data: Dict[str, Any],
+    origin_text: str,
+) -> bool:
+    """判断是否存在原始记录文件（多来源交叉判断，避免单一信号缺失误判）"""
+    if isinstance(orginfiles, list) and orginfiles:
+        return True
+    if isinstance(org_data, dict) and org_data:
+        return True
+    file_name: str = str(std_audit.get("file_name", "") or "").strip()
+    if file_name and file_name != NO_ORIGIN_TEXT:
+        return True
+    return bool(str(origin_text or "").strip())
+
+
+def _adapt_from_model(value: Any) -> str:
+    """把模型返回的判定依据适配性归一为 适配/不适配/无法判定"""
+    text: str = str(value or "").strip()
+    if text in (_ADAPT_OK, "符合", "适用", "有效适配"):
+        return _ADAPT_OK
+    if text in (_ADAPT_BAD, "不符合", "不适用", "不适配标准"):
+        return _ADAPT_BAD
+    return _ADAPT_UNKNOWN
+
+
+def _judg_from_model(result: Dict[str, Any]) -> str:
+    """模型兜底给出的报告判定依据（正则未命中时使用），统一为「；」连接"""
+    raw: Any = result.get("rptJudg") if isinstance(result, dict) else None
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, list):
+        items: List[str] = [
+            re.sub(r"\s+", " ", str(item or "").strip()) for item in raw if str(item or "").strip()
+        ]
+        return "；".join(dict.fromkeys(items))
+    return ""
+
+
+def _judg_unknown(rpt_judg: str, org_judg: str, summary: str, has_origin: bool) -> Dict[str, Any]:
+    """判定依据「无法判定」结构的兜底构造"""
+    return {
+        "status": _JUDG_UNKNOWN,
+        "matched": _JUDG_UNKNOWN,
+        "orgJudg": org_judg if has_origin else NO_ORIGIN_TEXT,
+        "rptJudg": rpt_judg,
+        "summary": summary,
+    }
+
+
+def _build_judg_audit(
+    rpt_judg: str,
+    org_judg: str,
+    has_origin: bool,
+    adapt: str = "",
+    version_notes: Optional[List[str]] = None,
+    ledger_reason: str = "",
+) -> Dict[str, Any]:
+    """构造 rptJudgAudit：有原始记录做一致性比对，无原始记录做适配性/有效性判定"""
+    notes: List[str] = list(version_notes or [])
+
+    if not has_origin:
+        if not rpt_judg:
+            return _judg_unknown(
+                rpt_judg, org_judg, "报告未标注判定依据（未解析到判定依据标准），无法判定", has_origin
+            )
+        if ledger_reason:
+            return _judg_unknown(
+                rpt_judg,
+                org_judg,
+                f"{ledger_reason}，无法判断判定依据的适配性与有效性，需人工确认",
+                has_origin,
+            )
+        adapt_text: str = _adapt_from_model(adapt)
+        if notes:
+            matched_expired: str = (
+                f"{adapt_text}｜{_VALID_EXPIRED}" if adapt_text != _ADAPT_UNKNOWN else _JUDG_UNKNOWN
+            )
+            return {
+                "status": _JUDG_FAIL,
+                "matched": matched_expired,
+                "orgJudg": NO_ORIGIN_TEXT,
+                "rptJudg": rpt_judg,
+                "summary": f"报告判定依据 {rpt_judg} 已作废或被替代：{'；'.join(notes)}",
+            }
+        if adapt_text == _ADAPT_UNKNOWN:
+            return _judg_unknown(
+                rpt_judg,
+                org_judg,
+                "报告判定依据的适配性无法判定（标准台账适用性信息不足或模型未给出结论），需人工确认",
+                has_origin,
+            )
+        matched_valid: str = f"{adapt_text}｜{_VALID_OK}"
+        if adapt_text == _ADAPT_OK:
+            return {
+                "status": _JUDG_PASS,
+                "matched": matched_valid,
+                "orgJudg": NO_ORIGIN_TEXT,
+                "rptJudg": rpt_judg,
+                "summary": f"报告判定依据 {rpt_judg} 现行有效且与检测项目适配",
+            }
+        return {
+            "status": _JUDG_FAIL,
+            "matched": matched_valid,
+            "orgJudg": NO_ORIGIN_TEXT,
+            "rptJudg": rpt_judg,
+            "summary": f"报告判定依据 {rpt_judg} 现行有效，但与检测项目/样品类型不适配",
+        }
+
+    if not rpt_judg or not org_judg:
+        missing: str = "报告" if not rpt_judg else "原始记录"
+        return _judg_unknown(
+            rpt_judg, org_judg, f"{missing}未抽取到判定依据，无法比对，需人工确认", has_origin
+        )
+
+    same, note = basis_equal(org_judg, rpt_judg)
+    return {
+        "status": _JUDG_PASS if same else _JUDG_FAIL,
+        "matched": _MATCHED_SAME if same else _MATCHED_DIFF,
+        "orgJudg": org_judg,
+        "rptJudg": rpt_judg,
+        "summary": note,
+    }
+
+
 def rpt_standard_audit_node(
     state: RptStandardAuditInput,
     config: RunnableConfig,
@@ -392,6 +530,19 @@ def rpt_standard_audit_node(
     lims_lines: List[str] = _lims_standard_lines(lims_std)
     version_notes: List[str] = _version_notes(rpt_std, lims_std)
 
+    # ---- 判定依据（rptJudgAudit）：与检测依据审核并行计算，结论互相独立 ----
+    org_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    origin_text: str = "\n".join([read_doc_text(item) for item in (state.originTexts or [])])
+    has_origin: bool = _has_origin_record(state.orginfiles, std_audit, org_data, origin_text)
+    rpt_judg: str = judg_basis(report_data, report_text)
+    org_judg: str = judg_basis(org_data, origin_text) if has_origin else ""
+    judg_version_notes: List[str] = (
+        [] if has_origin else _version_notes(extract_std_codes(rpt_judg), lims_std)
+    )
+    judg_payload: Dict[str, Any] = _build_judg_audit(
+        rpt_judg, org_judg, has_origin, "", judg_version_notes
+    )
+
     if not rpt_std and not org_std:
         # 两侧都无法获取标准编号：属于数据取不到，不进行审核，结论为待确认
         reason_no_std: str = "报告与原始记录均未解析出检测依据标准编号（未提供或解析失败），无法审核检测标准，需人工确认"
@@ -402,7 +553,10 @@ def rpt_standard_audit_node(
             "details": [],
         }
         logger.info("报告标准审核：两侧均未解析到标准编号，结论待确认（不进行审核）")
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+        judg_payload = _build_judg_audit(
+            rpt_judg, org_judg, has_origin, "", judg_version_notes, reason_no_std
+        )
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
 
     if not rpt_std and org_std:
         # 原始记录有标准、报告未标注：属于报告内容缺陷，仍判不合规
@@ -415,7 +569,7 @@ def rpt_standard_audit_node(
             "summary": reason_rpt_missing,
         }
         logger.info("报告标准审核：报告未标注标准编号，判定不合规")
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
 
     lims_state: str = ""
     lims_message: str = ""
@@ -432,7 +586,10 @@ def rpt_standard_audit_node(
             "details": [],
         }
         logger.info("报告标准审核：LIMS 标准台账未取到数据，结论待确认（不进行审核）")
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+        judg_payload = _build_judg_audit(
+            rpt_judg, org_judg, has_origin, "", judg_version_notes, reason_no_ledger
+        )
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
 
     ly_name = str(state.lyName or "").strip()
     test_name = str(state.testName or "").strip()
@@ -447,6 +604,9 @@ def rpt_standard_audit_node(
         "limsStdData": "\n".join(lims_lines) if lims_lines else "无",
         "fileValid": _file_valid(std_audit),
         "testInfo": test_info,
+        "hasOrigin": "是" if has_origin else "否",
+        "rptJudgData": rpt_judg or "无",
+        "orgJudgData": org_judg or "无",
     }
 
     try:
@@ -465,7 +625,15 @@ def rpt_standard_audit_node(
         else:
             payload = _full_mode_payload(report_data, rpt_std, f"报告标准审核调用大模型失败：{exc}")
         payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+        judg_payload = _build_judg_audit(
+            rpt_judg,
+            org_judg,
+            has_origin,
+            "",
+            judg_version_notes,
+            f"报告判定依据审核调用大模型失败：{exc}",
+        )
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
 
     if org_std:
         org_from_model = _std_list(result.get("orgStd")) or org_std
@@ -498,7 +666,11 @@ def rpt_standard_audit_node(
         }
         payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
         logger.info(f"报告标准审核（一致性模式）完成: status={payload.get('status')}, matched={matched}")
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+        rpt_judg = rpt_judg or _judg_from_model(result)
+        judg_payload = _build_judg_audit(
+            rpt_judg, org_judg, has_origin, result.get("judgMatched"), judg_version_notes
+        )
+        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
 
     details = _normalize_details(result.get("details"))
     status = _normalize_status(result.get("status"), allow_unknown=False)
@@ -515,4 +687,8 @@ def rpt_standard_audit_node(
     }
     payload = _apply_version_notes(payload, version_notes, rpt_std, report_data)
     logger.info(f"报告标准审核（全量模式）完成: status={payload.get('status')}, 明细数={len(payload.get('details', []))}")
-    return RptStandardAuditOutput(rptStdAudit=_dump(payload))
+    rpt_judg = rpt_judg or _judg_from_model(result)
+    judg_payload = _build_judg_audit(
+        rpt_judg, org_judg, has_origin, result.get("judgMatched"), judg_version_notes
+    )
+    return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
