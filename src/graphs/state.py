@@ -427,12 +427,11 @@ class DateLogicAuditInput(BaseModel):
     """报告日期逻辑审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据(成型日期/收样日期/检测日期/报告日期)")
     reportText: str = Field(default="", description="报告全文（用于兜底抽取成型日期、收样日期）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据(检测/记录日期，作为试验日期兜底)")
 
 
 class DateLogicAuditOutput(BaseModel):
     """报告日期逻辑审核节点输出"""
-    rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：audited_dates 实际存在的日期 + rules[id,name,expected,actual,status,summary] 已审核规则 + skipped_rules 因日期缺失跳过的规则 + status + suggestions + tsummary）")
+    rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：status + audited_dates 实际可解析的日期 + rules[id,name,expected,actual,status,summary] 已审核规则 + suggestions + tsummary）。只有两端日期都可解析的规则才纳入审核，缺失规则不输出；一条可比规则都没有时 status=通过")
 
 
 class InstrumentAuditInput(BaseModel):

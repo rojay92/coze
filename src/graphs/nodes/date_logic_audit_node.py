@@ -1,7 +1,8 @@
 """审核节点：报告日期逻辑审核（成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）
 
-审核规则按报告实际包含的日期动态适配：只有规则两端日期都真实存在的规则才纳入审核，
-报告中未出现的日期（如该报告没有成型日期）对应规则自动跳过，不再产生"无法判定"结论。
+取值口径：**只从报告的 reportData（结构化抽取）取数，字段为空时用报告正文兜底**，不引用原始记录等其它来源。
+审核规则按报告实际包含的日期动态适配：只有规则两端日期都能解析成功的规则才纳入审核，
+缺失/无法解析的规则直接跳过（不输出 skipped_rules）；一条可比规则都没有时判「通过」并说明原因。
 """
 import json
 import logging
@@ -13,7 +14,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import DateLogicAuditInput, DateLogicAuditOutput
-from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
+from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._audit_utils import first_str, parse_date
 
 logger = logging.getLogger(__name__)
@@ -71,10 +72,8 @@ def _pick_date(raw: str, text: str, date_key: str) -> str:
     return _search_from_text(text, date_key)
 
 
-def _judge(left: Optional[date], right: Optional[date]) -> Tuple[str, Optional[str]]:
-    """比较两个日期，返回 (状态, 说明)"""
-    if left is None or right is None:
-        return "无法判定", "日期缺失，无法判定先后逻辑"
+def _judge(left: date, right: date) -> Tuple[str, Optional[str]]:
+    """比较两个已解析的日期，返回 (状态, 说明)。两端必可解析，故不再有「无法判定」分支。"""
     if left > right:
         return "不通过", "日期先后逻辑不成立"
     return "通过", None
@@ -89,14 +88,8 @@ def _worst_status(statuses: List[str]) -> str:
     return worst
 
 
-def _build_tsummary(
-    rules: List[Dict[str, Any]],
-    skipped_ids: List[str],
-    overall: str,
-    present_labels: List[str],
-    absent_labels: List[str],
-) -> str:
-    """生成整体结论说明（跳过的规则只做说明，不作为问题项）"""
+def _build_tsummary(rules: List[Dict[str, Any]], overall: str, present_labels: List[str]) -> str:
+    """生成整体结论说明：只陈述已审规则；无可比规则时说明「本次不进行审核」"""
     audited_ids = "、".join(str(r.get("id", "")) for r in rules)
     if not rules:
         if present_labels:
@@ -106,41 +99,29 @@ def _build_tsummary(
             )
         return "报告中未提取到可审核的日期，本次不进行日期逻辑审核"
     if overall == "通过":
-        base = f"报告实际包含的日期所涉规则（{audited_ids}）先后逻辑均符合要求"
-    else:
-        failed = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "不通过"]
-        unknown = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "无法判定"]
-        parts: List[str] = []
-        if failed:
-            parts.append(f"{'、'.join(failed)} 日期逻辑不成立，需核实相关日期")
-        if unknown:
-            parts.append(f"{'、'.join(unknown)} 因日期缺失无法判定")
-        base = "；".join(parts) if parts else "日期逻辑审核已完成"
-    if skipped_ids:
-        note = f"{'、'.join(skipped_ids)} 未纳入审核"
-        if absent_labels:
-            note = f"{note}（报告未包含{'、'.join(absent_labels)}）"
-        base = f"{base}；{note}"
-    return base
+        return f"报告实际包含的日期所涉规则（{audited_ids}）先后逻辑均符合要求"
+    failed = [str(r.get("id", "")) for r in rules if _safe_str(r.get("status")) == "不通过"]
+    if failed:
+        return f"{'、'.join(failed)} 日期逻辑不成立，需核实相关日期"
+    return "日期逻辑审核已完成"
 
 
 def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> DateLogicAuditOutput:
     """
     title: 报告日期逻辑审核
-    desc: 先提取报告中实际存在的日期（报告/试验/收样/成型），再按存在的日期动态挑选先后逻辑规则进行审核，报告中缺失的日期对应规则自动跳过，不产生问题项
+    desc: 从 reportData 取报告/试验/收样/成型日期（字段为空时用报告正文兜底，不引用原始记录），只有规则两端日期都可解析时才审核；缺失的规则直接跳过且不输出 skipped_rules，一条可比规则都没有时判「通过」并说明本次不进行日期逻辑审核
     """
     ctx = runtime.context
     _ = config
     _ = ctx
 
     sd = state.reportData if isinstance(state.reportData, dict) else {}
-    osd = state.originRecordData if isinstance(state.originRecordData, dict) else {}
     text = _safe_str(read_doc_text(state.reportText))
 
     # 报告日期：结构化抽取的 reportDate（= 签发日期）
     report_date = _pick_date(first_str(sd.get("reportDate"), sd.get("issueDate")), text, "reportDate")
-    # 试验日期：优先报告结构化数据，兜底原始记录
-    test_date = _pick_date(first_str(sd.get("testDate")) or first_str(osd.get("testDate")), text, "testDate")
+    # 试验日期：只取报告结构化数据，字段为空时用报告正文兜底（不引用原始记录）
+    test_date = _pick_date(first_str(sd.get("testDate")), text, "testDate")
     # 成型日期 / 收样日期：优先结构化抽取（structured_extract 已扩展），兜底报告全文
     form_date = _pick_date(first_str(sd.get("formDate")), text, "formDate")
     receive_date = _pick_date(first_str(sd.get("receiveDate")), text, "receiveDate")
@@ -160,8 +141,6 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     audited_dates: Dict[str, str] = {_LABEL[key]: value for key, value in present.items()}
 
     rules: List[Dict[str, Any]] = []
-    skipped: List[Dict[str, str]] = []
-    absent_all: List[str] = []
     suggestions: List[str] = []
     statuses: List[str] = []
 
@@ -171,23 +150,8 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         left_parsed = parsed.get(left_key)
         right_parsed = parsed.get(right_key)
 
-        # 规则两端日期只要有一端在报告中不存在，该规则不适用，直接跳过（不算问题、不影响结论）
+        # 任一端缺失或解析失败：该规则不适用，直接跳过（不记入任何输出字段）
         if left_parsed is None or right_parsed is None:
-            absent_labels: List[str] = []
-            if left_parsed is None:
-                absent_labels.append(left_label)
-            if right_parsed is None and right_label not in absent_labels:
-                absent_labels.append(right_label)
-            skipped.append(
-                {
-                    "id": rule_id,
-                    "name": rule_name,
-                    "reason": f"报告未包含{'、'.join(absent_labels)}",
-                }
-            )
-            for label in absent_labels:
-                if label not in absent_all:
-                    absent_all.append(label)
             continue
 
         left_raw = date_value.get(left_key, "")
@@ -215,13 +179,8 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
             }
         )
 
-    # 无可审核规则时不产生问题项，但也不能判定为"通过"（应提示待确认，避免"未审核=合规"的误读）
-    if statuses:
-        overall = _worst_status(statuses)
-        if overall == "无法判定":
-            overall = "待确认"
-    else:
-        overall = "待确认"
+    # 无可比规则时不产生问题项，按业务口径判「通过」，并在 tsummary 中说明本次未执行日期逻辑审核
+    overall = _worst_status(statuses) if statuses else "通过"
     unique_suggestions: List[str] = []
     for item in suggestions:
         if item not in unique_suggestions:
@@ -230,22 +189,15 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         "status": overall,
         "audited_dates": audited_dates,
         "rules": rules,
-        "skipped_rules": skipped,
         "suggestions": "无" if not unique_suggestions else "；".join(unique_suggestions),
-        "tsummary": _build_tsummary(
-            rules,
-            [str(item.get("id", "")) for item in skipped],
-            overall,
-            list(audited_dates.keys()),
-            absent_all,
-        ),
+        "tsummary": _build_tsummary(rules, overall, list(audited_dates.keys())),
     }
 
     logger.info(
-        "报告日期逻辑审核完成：status=%s，审核规则=%s，跳过规则=%s",
+        "报告日期逻辑审核完成：status=%s，已审规则=%s，实际日期=%s",
         overall,
         [r.get("id") for r in rules],
-        [s.get("id") for s in skipped],
+        list(audited_dates.keys()),
     )
 
     return DateLogicAuditOutput(rptDateAudit=json.dumps(payload, ensure_ascii=False))
