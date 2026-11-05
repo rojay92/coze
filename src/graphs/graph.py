@@ -119,7 +119,11 @@ builder.add_node("stage_rpt_basic_link", stage_rpt_basic_link_node)
 # 多源数据审核分组
 builder.add_node("date_logic_audit", date_logic_audit_node)
 builder.add_node("entrust_consistency", entrust_consistency_node)
-builder.add_node("record_crosscheck", record_crosscheck_node)
+builder.add_node(
+    "record_crosscheck",
+    record_crosscheck_node,
+    metadata={"type": "agent", "llm_cfg": "config/record_crosscheck_env_llm_cfg.json"},
+)
 builder.add_node("stage_multi_split", stage_multi_split_node)
 # 合规性审核分组
 builder.add_node("coding_rule_fetch", coding_rule_fetch_node)

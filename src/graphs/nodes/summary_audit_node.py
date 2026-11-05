@@ -7,8 +7,9 @@ from typing import Dict, Any, List, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import SummaryAuditInput, SummaryAuditOutput
+from graphs.state import SummaryAuditInput, SummaryAuditOutput, TepAuditItem
 from graphs.nodes._doc_text_cache import read_doc_text
+from tools.env_condition_extract import env_audit_parts
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +24,6 @@ DIM_INSTRUMENT = "仪器适配与超期审核"
 DIM_STANDARD = "标准适配及废止审核"
 DIM_CODING = "编码合规审核"
 DIM_QUALIFICATION = "检测项目与参数资质范围审核"
-
-# 语言类问题类型（错别字与语言逻辑审核已并入文档内容格式审核，由其条目派生）
-LANG_TYPES = {"错别字", "语句不通", "逻辑矛盾"}
 
 
 def _extract_issues(result: Dict[str, Any]) -> list:
@@ -627,19 +625,6 @@ def _dim_failure_hint(*payloads: Any) -> str:
     return ""
 
 
-def _lang_issues(payload: Dict[str, Any]) -> List[str]:
-    """错别字与语言逻辑问题清单（由 type 属于语言类的非合规项派生）"""
-    return [
-        text
-        for text in (
-            _item_text(item)
-            for item in _contex_items(payload)
-            if str(item.get("type", "") or "").strip() in LANG_TYPES
-        )
-        if text
-    ]
-
-
 def _join_text(*texts: str) -> str:
     """拼接多段结论文本（过滤空值，中文分号分隔）"""
     valid = [t.strip() for t in texts if isinstance(t, str) and t.strip()]
@@ -972,10 +957,44 @@ def _pending_list(result: Dict[str, Any], issues: List[str]) -> List[str]:
     return pending
 
 
+def _merge_env_dim(
+    result: Dict[str, Any],
+    env_issues: List[str],
+    env_pending: List[str],
+    env_status: str,
+) -> Dict[str, Any]:
+    """把环境条件（温湿度）审核结果并入「原始记录一致性审核」子维度"""
+    merged: Dict[str, Any] = dict(result) if isinstance(result, dict) else {}
+    issues: List[str] = [str(item).strip() for item in _extract_issues(merged) if str(item).strip()]
+    for item in env_issues:
+        if item not in issues:
+            issues.append(item)
+    pending: List[str] = []
+    raw_pending = merged.get("pending")
+    if isinstance(raw_pending, list):
+        pending.extend([str(item).strip() for item in raw_pending if str(item).strip()])
+    for item in env_pending:
+        if item not in pending:
+            pending.append(item)
+    normalized_env_status: str = "待确认" if env_status == "需确认" else env_status
+    status = _worse_status(str(merged.get("status", "") or "").strip(), normalized_env_status)
+    if not status and issues:
+        status = "不通过"
+    merged.update(
+        {
+            "passed": status == "通过" and not issues and not pending,
+            "status": status,
+            "issues": issues,
+            "pending": pending,
+        }
+    )
+    return merged
+
+
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit），错别字与语言逻辑审核结论由其语言类条目派生
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度的问题数与待确认项
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1014,14 +1033,13 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else {}
     )
 
-    # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单与语言类问题清单
+    # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
     origin_contex_payload = _parse_contex_audit(state.contexAudit)
     rpt_contex_payload = _parse_contex_audit(state.rptContexAudit)
     origin_contex_issues = _contex_issues(origin_contex_payload)
     rpt_contex_issues = _contex_issues(rpt_contex_payload)
     contex_issues = origin_contex_issues + rpt_contex_issues
     contex_pending = _contex_pending(origin_contex_payload) + _contex_pending(rpt_contex_payload)
-    lang_issues = _lang_issues(origin_contex_payload) + _lang_issues(rpt_contex_payload)
     contex_status = _worse_status(
         str(origin_contex_payload.get("status", "") or "").strip(),
         str(rpt_contex_payload.get("status", "") or "").strip(),
@@ -1042,12 +1060,18 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 11 个子维度审核结果
     std_dim = _parse_std_audit(state.StdAudit, state.rptStdAudit)
     dev_dim = _parse_dev_audit(state.DevAudit, state.rptDevAudit)
+    # 原始记录一致性审核：三方结构化比对结果 + 环境条件（温湿度）审核结论合并为同一子维度
+    env_issues, env_pending, env_status = env_audit_parts(state.tepAudit)
+    env_items: List[TepAuditItem] = list(state.tepAudit or [])
+    record_dim = _merge_env_dim(
+        _parse_crosscheck_audit(state.originRecordAudit), env_issues, env_pending, env_status
+    )
     dim_specs = [
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_contex_audit(state.rptContextAudit)),
         ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit)),
-        ("多源数据审核", DIM_RECORD, _parse_crosscheck_audit(state.originRecordAudit)),
+        ("多源数据审核", DIM_RECORD, record_dim),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
@@ -1190,7 +1214,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDevAudit=str(state.rptDevAudit or ""),
         DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=_detection_basis(state.reportData, read_doc_text(state.reportText)),
-        tepAudit=lang_issues,
+        tepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),

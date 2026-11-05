@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from coze_coding_dev_sdk.s3 import S3SyncStorage
 from storage.database.supabase_client import get_supabase_client
 from graphs.state import ReportWebviewInput, ReportWebviewOutput
+from tools.env_condition_extract import env_audit_parts, to_dicts
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,9 @@ _PASS_WORDS = ("通过", "一致", "合规", "已通过", "正常")
 _FAIL_WORDS = ("不通过", "不一致", "不合规", "无效", "超期", "异常")
 _WARN_WORDS = ("待确认", "无法判定", "需确认", "待核实", "跳过")
 
+# 环境条件（温湿度）审核结果字段：结构为对象数组，需专用解析
+_ENV_FIELD = "tepAudit"
+
 # 子维度定义：(维度名, 状态来源字段, 问题来源字段)
 _DIM_GROUPS: List[tuple] = [
     (
@@ -107,7 +111,7 @@ _DIM_GROUPS: List[tuple] = [
             (
                 "文档内容格式审核",
                 ["rptContexAudit", "contexAudit"],
-                ["rptContexAudit", "contexAudit", "tepAudit"],
+                ["rptContexAudit", "contexAudit"],
             ),
             ("上下文一致性审核", ["rptContextAudit"], ["rptContextAudit"]),
         ],
@@ -116,7 +120,11 @@ _DIM_GROUPS: List[tuple] = [
         "多源数据审核",
         [
             ("委托单一致性审核", ["entrustAudit"], ["entrustAudit"]),
-            ("原始记录一致性审核", ["originRecordAudit"], ["originRecordAudit"]),
+            (
+                "原始记录一致性审核",
+                ["originRecordAudit", _ENV_FIELD],
+                ["originRecordAudit", _ENV_FIELD],
+            ),
             ("日期逻辑审核", ["rptDateAudit"], ["DateAudit"]),
         ],
     ),
@@ -276,6 +284,36 @@ def _issues_of(raw: Any) -> List[str]:
     return issues
 
 
+def _field_status(state: ReportWebviewInput, field: str) -> str:
+    """取字段状态：tepAudit 为对象数组，走专用解析"""
+    raw = getattr(state, field, "")
+    if field == _ENV_FIELD:
+        items = raw if isinstance(raw, list) else []
+        _, _, status = env_audit_parts(items)
+        return "待确认" if status == "需确认" else status
+    return _status_of(raw)
+
+
+def _field_issues(state: ReportWebviewInput, field: str) -> List[str]:
+    """取字段问题清单：tepAudit 为对象数组，走专用解析"""
+    raw = getattr(state, field, "")
+    if field == _ENV_FIELD:
+        items = raw if isinstance(raw, list) else []
+        issues, _, _ = env_audit_parts(items)
+        return issues
+    return _issues_of(raw)
+
+
+def _field_pending(state: ReportWebviewInput, field: str) -> List[str]:
+    """取字段待确认原因：tepAudit 为对象数组，走专用解析"""
+    raw = getattr(state, field, "")
+    if field == _ENV_FIELD:
+        items = raw if isinstance(raw, list) else []
+        _, pending, _ = env_audit_parts(items)
+        return pending
+    return _pending_of(raw)
+
+
 def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
     """由汇总输出字段重建网页渲染所需的数据模型（替代原 finalReport）"""
     categories: Dict[str, Any] = {}
@@ -288,14 +326,14 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
         for dim_name, status_fields, issue_fields in dims:
             status_list: List[str] = []
             for field in status_fields:
-                status_list.append(_status_of(getattr(state, field, "")))
+                status_list.append(_field_status(state, field))
             dim_status = _worst_status(status_list)
             if not dim_status:
                 continue
 
             dim_issues: List[str] = []
             for field in issue_fields:
-                for issue in _issues_of(getattr(state, field, "")):
+                for issue in _field_issues(state, field):
                     if issue not in dim_issues:
                         dim_issues.append(issue)
             if dim_status == "不通过" and not dim_issues:
@@ -304,7 +342,7 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
             # 待确认：透出「为什么不审」的原因（数据未取到/无法比对）
             if dim_status == "待确认":
                 for field in status_fields:
-                    for note in _pending_of(getattr(state, field, "")):
+                    for note in _field_pending(state, field):
                         if note not in cat_pending:
                             cat_pending.append(f"{dim_name}：{note}" if dim_name else note)
 
@@ -349,7 +387,107 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
         "total_issues": len(total_issues),
         "issues": total_issues,
         "detection_basis": str(state.rptJudgAudit or "").strip(),
+        "env_condition": to_dicts(getattr(state, _ENV_FIELD, [])),
     }
+
+
+def _env_badge(status: str) -> str:
+    """环境条件条目的状态徽标"""
+    if status == "通过":
+        return '<span class="badge pass">通过</span>'
+    if status == "不通过":
+        return '<span class="badge fail">不通过</span>'
+    return '<span class="badge warn">需确认</span>'
+
+
+def _render_env_section(env_items: List[Dict[str, Any]]) -> str:
+    """渲染环境条件（温湿度）审核明细表"""
+    if not env_items:
+        return (
+            '<section class="overall-issues">'
+            "<h2>环境条件（温度/湿度）审核</h2>"
+            '<div class="empty">未获取到原始记录温湿度数据，本次未进行环境条件判定</div>'
+            "</section>"
+        )
+
+    def _num(value: Any) -> str:
+        if value is None or value == "":
+            return "-"
+        return str(value)
+
+    def _range(lower: Any, upper: Any) -> str:
+        low = None if lower is None or lower == "" else lower
+        high = None if upper is None or upper == "" else upper
+        if low is None and high is None:
+            return "-"
+        if low is None:
+            return f"≤ {high}"
+        if high is None:
+            return f"≥ {low}"
+        return f"{low} ~ {high}"
+
+    rows: List[str] = []
+    for item in env_items:
+        rows.append(
+            "<tr>"
+            f"<td>{_esc(item.get('file_name') or '-')}</td>"
+            f"<td>{_env_badge(str(item.get('status') or ''))}</td>"
+            f"<td>{_esc(item.get('temp_required') or '-')}</td>"
+            f"<td>{_esc(_num(item.get('temp_actual')))}</td>"
+            f"<td>{_esc(_range(item.get('temp_lower_limit'), item.get('temp_upper_limit')))}</td>"
+            f"<td>{_esc(item.get('temp_match') or '未判定')}</td>"
+            f"<td>{_esc(item.get('humidity_required') or '-')}</td>"
+            f"<td>{_esc(_num(item.get('humidity_actual')))}</td>"
+            f"<td>{_esc(_range(item.get('humidity_lower_limit'), item.get('humidity_upper_limit')))}</td>"
+            f"<td>{_esc(item.get('humidity_match') or '未判定')}</td>"
+            f"<td>{_esc(item.get('standard_source') or '-')}</td>"
+            "</tr>"
+        )
+
+    detail_rows: List[str] = []
+    for item in env_items:
+        for label, summary_key in (("温度", "temp_summary"), ("湿度", "humidity_summary")):
+            summary = str(item.get(summary_key) or "").strip()
+            if not summary:
+                continue
+            file_name = str(item.get("file_name") or "-")
+            detail_rows.append(f'<li class="issue-item">{_esc(f"{file_name}｜{label}：{summary}")}</li>')
+    detail_html = (
+        '<ul class="issue-list">' + "".join(detail_rows) + "</ul>"
+        if detail_rows
+        else '<div class="empty">无温湿度判定异常说明</div>'
+    )
+
+    rows_html: str = "".join(rows)
+    return f"""
+    <section class="overall-issues">
+      <h2>环境条件（温度/湿度）审核（{len(env_items)} 份原始记录）</h2>
+      <div class="table-wrap">
+        <table class="env-table">
+          <thead>
+            <tr>
+              <th>原始记录文件</th>
+              <th>结论</th>
+              <th>温度要求（原文）</th>
+              <th>实测温度(℃)</th>
+              <th>温度允许区间</th>
+              <th>温度判定</th>
+              <th>湿度要求（原文）</th>
+              <th>实测湿度(%RH)</th>
+              <th>湿度允许区间</th>
+              <th>湿度判定</th>
+              <th>依据条款位置</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows_html}
+          </tbody>
+        </table>
+      </div>
+      <h4>判定说明</h4>
+      {detail_html}
+    </section>
+    """
 
 
 def _render_html(final_report: Dict[str, Any]) -> str:
@@ -392,6 +530,11 @@ def _render_html(final_report: Dict[str, Any]) -> str:
         )
     else:
         basis_html = ""
+
+    # 环境条件（温湿度）审核明细
+    raw_env = _safe_get(final_report, "env_condition", [])
+    env_items: List[Dict[str, Any]] = [item for item in raw_env if isinstance(item, dict)] if isinstance(raw_env, list) else []
+    env_html = _render_env_section(env_items)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -512,6 +655,22 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     }}
     .overall-issues h2 {{ margin: 0 0 12px; font-size: 18px; }}
     .empty {{ color: var(--muted); font-size: 13px; padding: 6px 0; }}
+    .table-wrap {{ overflow-x: auto; margin: 8px 0 16px; }}
+    .env-table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      min-width: 720px;
+    }}
+    .env-table th,
+    .env-table td {{
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }}
+    .env-table th {{ background: #f5f7fa; font-weight: 600; white-space: nowrap; }}
+    .env-table .badge {{ white-space: nowrap; }}
     footer {{
       text-align: center;
       color: var(--muted);
@@ -532,6 +691,8 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     </header>
 
     {basis_html}
+
+    {env_html}
 
     <section class="overall-issues">
       <h2>全部问题清单</h2>

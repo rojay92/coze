@@ -1,4 +1,4 @@
-"""审核节点：原始记录一致性审核（基于 canonical 适配层做三方结构化数据交叉比对）"""
+"""审核节点：原始记录一致性审核（canonical 三方交叉比对 + 环境条件温湿度符合性审核）"""
 import json
 import logging
 from typing import Any, Dict, List, Tuple
@@ -7,7 +7,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import RecordCrosscheckInput, RecordCrosscheckOutput
+from graphs.state import RecordCrosscheckInput, RecordCrosscheckOutput, TepAuditItem
 from graphs.nodes._audit_utils import has_content
 from graphs.nodes._canonical import (
     SIDE_ENTRUST,
@@ -18,6 +18,7 @@ from graphs.nodes._canonical import (
     to_canonical,
 )
 from graphs.nodes._crosscheck_utils import MATCH_DIFF, build_payload, pending_payload
+from tools.env_condition_extract import extract_env_items, file_name_of
 
 logger = logging.getLogger(__name__)
 
@@ -30,14 +31,54 @@ _DIMENSIONS: Tuple[Tuple[str, str], ...] = (
 )
 
 
+def _origin_file_names(state: RecordCrosscheckInput) -> List[str]:
+    """按原始记录文件顺序解析文件名（用于回填 tepAudit.file_name）"""
+    names: List[str] = []
+    for item in state.orginfiles or []:
+        url = ""
+        if isinstance(item, dict):
+            url = str(item.get("url") or "")
+        else:
+            url = str(getattr(item, "url", "") or "")
+        names.append(file_name_of(url))
+    return names
+
+
+def _audit_env_condition(
+    state: RecordCrosscheckInput,
+    config: RunnableConfig,
+    ctx: Context,
+) -> List[TepAuditItem]:
+    """环境条件（温湿度）审核：逐份原始记录抽取实际值与检测依据要求并判定"""
+    texts: List[str] = [str(text) for text in (state.originTexts or [])]
+    if not texts:
+        logger.info("环境条件（温湿度）审核：无原始记录文本，不进行判断")
+        return []
+    raw_items: List[Dict[str, Any]] = extract_env_items(ctx, config, texts, _origin_file_names(state))
+    items: List[TepAuditItem] = []
+    for raw in raw_items:
+        try:
+            items.append(TepAuditItem(**raw))
+        except Exception as exc:  # 单条异常不影响整体审核
+            logger.warning("环境条件审核条目构造失败: %s", exc)
+            continue
+    logger.info(
+        "环境条件（温湿度）审核完成: 条目=%s, 结论=%s",
+        len(items),
+        [item.status for item in items],
+    )
+    return items
+
+
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
     title: 原始记录一致性审核
-    desc: 对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后做交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息在三方之间的一致性，确保业务数据闭环可追溯；原始记录结构化数据缺失（未提供文件或解析失败）时不进行审核，结论输出待确认并说明原因，不判不合规
+    desc: 对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后做交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息在三方之间的一致性，确保业务数据闭环可追溯；原始记录结构化数据缺失（未提供文件或解析失败）时不进行审核，结论输出待确认并说明原因，不判不合规。同时逐份原始记录审核环境条件：抽取实际温度/湿度记录与该记录检测依据条款中的温湿度要求原文，判断实际值是否落在标准允许上下限内，实际值或标准要求取不到时不进行判断（结论为需确认），多时段记录取最差，结果输出到 tepAudit
     """
     ctx = runtime.context
-    _ = config
-    _ = ctx
+
+    # 环境条件（温湿度）审核：与结构化三方比对相互独立，先算出结果，两条返回路径都带上
+    tep_audit: List[TepAuditItem] = _audit_env_condition(state, config, ctx)
 
     sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
@@ -50,7 +91,10 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
             reason="未取到原始记录结构化数据（未提供原始记录文件或文件解析失败），本次不进行三方一致性审核，需人工确认",
         )
         logger.info("原始记录一致性审核：原始记录结构化数据缺失，结论待确认（不进行审核）")
-        return RecordCrosscheckOutput(originRecordAudit=json.dumps(payload, ensure_ascii=False))
+        return RecordCrosscheckOutput(
+            originRecordAudit=json.dumps(payload, ensure_ascii=False),
+            tepAudit=tep_audit,
+        )
 
     # 三方结构化数据统一映射为 canonical 字段（映射规则见 assets/canonical_fields.json）
     canon: Dict[str, Dict[str, Any]] = {
@@ -76,4 +120,7 @@ def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig,
         [item.get("dimension") for item in comparisons if item.get("status") == MATCH_DIFF],
         [item.get("dimension") for item in comparisons if item.get("matched") == "疑似不一致"],
     )
-    return RecordCrosscheckOutput(originRecordAudit=json.dumps(payload, ensure_ascii=False))
+    return RecordCrosscheckOutput(
+        originRecordAudit=json.dumps(payload, ensure_ascii=False),
+        tepAudit=tep_audit,
+    )

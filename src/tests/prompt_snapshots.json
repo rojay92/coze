@@ -23,6 +23,8 @@
   "number_extract_llm_cfg.json:up": "8cc80fe00a44017a138df06f6c9a60dbb49fbb6049faf39b2599130b87ba9886",
   "origin_format_audit_llm_cfg.json:sp": "08524a91b18c9b5b69472e5f5508f860937f284d235c87d2781437ca0b045b6b",
   "origin_format_audit_llm_cfg.json:up": "9484c02f1f097bda2e3c46ec329c267a6bf673e163b8a0bd05a73df6d3f37ade",
+  "record_crosscheck_env_llm_cfg.json:sp": "07311a2e8828b8dbfb5cc1fdd994abd775735c501e9493b58766eb44eea3fb3f",
+  "record_crosscheck_env_llm_cfg.json:up": "49b9dcc79733767fc91897ca2dfa39252c2d8dcc115d22e6a8e03b36c9306fe0",
   "record_origin_no_extract_llm_cfg.json:sp": "10d679aa0d607524cf3c1d6dbce6a384164002b36a928823311fca7366aef578",
   "record_origin_no_extract_llm_cfg.json:up": "d799510703998d68fb136f79908bb12e13c8d4f90f986619b6126224349d654f",
   "report_parse_llm_cfg.json:sp": "758f20debcb1799500633bc4f32fd84062e28997193da6863b6fd12ace6cea75",
