@@ -1,4 +1,4 @@
-"""报告分册合并与分册闸门测试（离线，不调用任何外部服务）。
+"""报告分册合并测试（离线，不调用任何外部服务）。
 
 覆盖：
 1. 页标记全局平移（局部页 → 全局页）；
@@ -123,9 +123,14 @@ def test_merge_two_parts_with_page_gap(monkeypatch) -> None:
 
 def test_merge_front_matter_without_page_number(monkeypatch) -> None:
     """首份含无页码的前置页（封面/目录）：全局页按物理页序累加，印刷页码错位不误判不连续"""
-    part1_pages: List[str] = ["【第1页】\n封面：无页脚页码", "【第2页】\n目录：无页脚页码"]
-    for local in range(3, 11):
-        part1_pages.append(f"【第{local}页】\n正文\n第{local - 2}页 共251页")
+    part1_pages: List[str] = [
+        "【第1页】\n封面：无页脚页码",
+        "【第2页】\n声明：无页脚页码",
+        "【第3页】\n目录：无页脚页码",
+        "【第4页】\n目录续：无页脚页码",
+    ]
+    for printed in range(1, 7):
+        part1_pages.append(f"【第{printed + 4}页】\n正文\n第{printed}页 共251页")
     files = [File(url="https://x/part1.pdf"), File(url="https://x/part2.pdf")]
     _patch_extract(
         monkeypatch,
@@ -148,6 +153,36 @@ def test_merge_front_matter_without_page_number(monkeypatch) -> None:
     assert "【第20页】" in text
     # 印刷页码原样保留，供格式审核推算正文起点（物理页 - 印刷页 = 4）
     assert "第7页 共251页" in text
+
+
+def test_merge_front_matter_with_gap_detected(monkeypatch) -> None:
+    """首份含无页码前置页时，仍要用其末页印刷页码判断下一份是否缺页"""
+    part1_pages: List[str] = [
+        "【第1页】\n封面：无页脚页码",
+        "【第2页】\n声明：无页脚页码",
+        "【第3页】\n目录：无页脚页码",
+        "【第4页】\n目录续：无页脚页码",
+    ]
+    for printed in range(1, 7):
+        part1_pages.append(f"【第{printed + 4}页】\n正文\n第{printed}页 共251页")
+    files = [File(url="https://x/part1.pdf"), File(url="https://x/part2.pdf")]
+    _patch_extract(
+        monkeypatch,
+        {
+            "https://x/part1.pdf": "\n".join(part1_pages),
+            "https://x/part2.pdf": _part_text(21, 10, total=251),
+        },
+    )
+
+    merged = merge_report_parts(SimpleNamespace(context=None), files)
+
+    status = merged["status"]
+    assert status["continuityOk"] is False
+    assert "第21页" in status["message"]
+    assert "第6页" in status["message"]
+    # 只记录不阻断：文本仍然完成拼接，全局页按物理页序累加
+    assert [part["offset"] for part in status["parts"]] == [0, 10]
+    assert "【第11页】" in merged["text"]
 
 
 def test_merge_single_part_without_footer(monkeypatch) -> None:
@@ -215,22 +250,13 @@ def test_input_validate_report_file_list() -> None:
     assert len(GraphInput(reportfiles={"url": "https://x/a.pdf"}).reportfiles) == 1
 
 
-def test_page_gate_blocks_on_discontinuity() -> None:
-    """分册闸门：分页不连续返回 reportPartsValid=False 与 inputError 原因"""
-    from graphs.nodes.page_gate_node import page_gate_node
-    from graphs.state import PageGateInput
+def test_graph_has_no_page_gate() -> None:
+    """分册分页只记录不阻断：主图不得再有分册闸门节点，两侧抽取汇聚直接连委托单获取"""
+    from graphs.graph import main_graph
 
-    runtime = SimpleNamespace(context=None)
-    ok = page_gate_node(PageGateInput(reportPartsStatus={"continuityOk": True}), None, runtime)
-    assert ok.reportPartsValid is True
-    assert ok.inputError == ""
+    assert "page_gate" not in main_graph.nodes
+    edge_pairs = {(edge.source, edge.target) for edge in main_graph.get_graph().edges}
+    assert ("report_extract_group", "entrust_fetch") in edge_pairs
+    assert ("record_extract_group", "entrust_fetch") in edge_pairs
 
-    blocked = page_gate_node(
-        PageGateInput(reportPartsStatus={"continuityOk": False, "message": "第2份文件首页印刷页码为第33页"}),
-        None,
-        runtime,
-    )
-    assert blocked.reportPartsValid is False
-    assert "第33页" in blocked.inputError
-    assert "已终止工作流" in blocked.inputError
 

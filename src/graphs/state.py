@@ -50,8 +50,7 @@ class GlobalState(BaseModel):
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
-    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出，供分册闸门判定是否终止")
-    reportPartsValid: bool = Field(default=True, description="报告分册分页是否连续（由分册闸门节点产出；False 表示分页不连续，已终止工作流并返回 inputError）")
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
@@ -235,18 +234,7 @@ class ExtractInputsOutput(BaseModel):
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），供格式审核判定内容空缺是否为版式/抽取导致")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源，含人员/仪器/标准预装配数组与覆盖率），供结构化抽取与审核三态判定使用")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽数、已回填数），供格式审核对低质量页结论降级复核")
-    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts），供分册闸门判定分页是否连续")
-
-
-class PageGateInput(BaseModel):
-    """分册分页闸门节点输入"""
-    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（由报告数据提取节点产出：continuityOk/message/parts）")
-
-
-class PageGateOutput(BaseModel):
-    """分册分页闸门节点输出"""
-    reportPartsValid: bool = Field(default=True, description="分册分页是否连续（True 继续审核；False 终止工作流）")
-    inputError: str = Field(default="", description="分页不连续原因（非空表示已终止工作流）")
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts），仅记录留档，供排查分册分页情况")
 
 
 class OriginInputExtractInput(BaseModel):

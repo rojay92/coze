@@ -10,9 +10,10 @@
 2. 页标记平移：全局页 = 物理页序（按份依次累加），因为报告首部常有无页码的封面/声明/目录等
    **前置页**，印刷页码与物理页序会错开固定值；印刷页码只用于「份间首尾相接 / 份内页数」的相对校验；
 3. 分页连续性校验：份间印刷页码必须首尾相接、份内抽取页数必须与印刷页码区间一致；
-   校验失败即视为「上传文件缺页/漏传一份」，由分册闸门终止工作流并返回 inputError；
+   校验结果只写入 reportPartsStatus（continuityOk/message），**不阻断流程**：
+   页码缺页/漏传由下游页码类审核给出结论，避免页脚识别噪声导致整单失败；
 4. 印刷页码读不到时（如扫描件无页码、图片分册）降级为「按前序页数累加」并标注 unverified，
-   此时不阻断流程（无法判定 ≠ 判定不连续）。
+   此时同样只记录、不阻断流程（无法判定 ≠ 判定不连续）。
 """
 import logging
 import re
@@ -213,7 +214,10 @@ def merge_report_parts(ctx: Context, files: Optional[List[File]]) -> Dict[str, A
                 failures.append(
                     f"第{index}份文件首页印刷页码为第{first_printed}页，与上一份末页第{prev_last_printed}页不连续"
                 )
-            prev_last_printed = last_printed if first_printed is not None else None
+            # 上一份的「末页印刷页码」只要识别到就用于下一份的衔接判断：
+            # 首份常含无页码的前置页（封面/目录），其 first_printed 为空但末页页码有效，
+            # 若因 first_printed 为空而丢弃该值，会漏掉后续份的缺页判定
+            prev_last_printed = last_printed
 
         # ---- 页标记平移 + 拼接 ----
         shifted: str = _shift_markers(text, offset, ensure_marker=multi)
