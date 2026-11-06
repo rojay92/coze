@@ -217,8 +217,10 @@ def _cover_pending(payload: Dict[str, Any]) -> List[str]:
 
 
 def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
-    """封面内容审核状态：通过 / 不通过 / 待确认"""
+    """封面内容审核状态：通过 / 不通过 / 待确认 / 跳过（入参声明无封面时按跳过）"""
     status = str(payload.get("status", "") or "").strip()
+    if status == "跳过" and payload.get("skipped") is True:
+        return "跳过"
     if status in ("通过", "不通过", "待确认"):
         return status
     return "不通过" if issues else "通过"
@@ -886,6 +888,9 @@ def _pending_list(result: Dict[str, Any], issues: List[str]) -> List[str]:
     """待确认清单：显式 pending 列表 + 非终态结论的维度摘要（不计入问题数）"""
     if not isinstance(result, dict) or not result:
         return []
+    # 跳过维度（如入参声明无封面）：不计入待确认，避免把整类审核拉成「需确认」
+    if result.get("skipped") is True:
+        return []
     pending: List[str] = []
     raw_pending = result.get("pending", [])
     if isinstance(raw_pending, list):
@@ -995,14 +1000,23 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 封面内容审核结果（结构化 JSON）：派生问题清单
     cover_payload = _parse_cover_audit(state.rptCoverAudit)
+    cover_skipped: bool = cover_payload.get("skipped") is True
     cover_issues = _cover_issues(cover_payload)
     cover_pending = _cover_pending(cover_payload)
     cover_status = _cover_status(cover_payload, cover_issues)
-    cover_dim: Dict[str, Any] = (
-        {"passed": cover_status == "通过", "status": cover_status, "issues": cover_issues, "pending": cover_pending}
-        if str(state.rptCoverAudit or "").strip()
-        else {}
-    )
+    cover_dim: Dict[str, Any] = {}
+    if str(state.rptCoverAudit or "").strip():
+        cover_dim = {
+            "passed": cover_status == "通过",
+            "status": cover_status,
+            "issues": cover_issues,
+            "pending": cover_pending,
+        }
+        # 入参声明无封面：标记 skipped + 原因，汇总侧展示「跳过」且不计入待确认
+        if cover_skipped:
+            cover_dim["skipped"] = True
+            cover_dim["pending"] = []
+            cover_dim["reason"] = str(cover_payload.get("reason", "") or "").strip()
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
     origin_contex_payload = _parse_contex_audit(state.contexAudit)

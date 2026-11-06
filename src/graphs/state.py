@@ -332,6 +332,7 @@ class CoverExtractOutput(BaseModel):
 class CoverLimsFetchInput(BaseModel):
     """LIMS 封面获取节点输入"""
     reportNo: str = Field(default="", description="报告编号（来自上游编号抽取节点 number_extract，节点内映射为 LIMS 请求体 reportCode）")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为否时直接跳过，不调用 LIMS 封面接口")
 
 
 class CoverLimsFetchOutput(BaseModel):
@@ -376,6 +377,7 @@ class EquipmentExtractOutput(BaseModel):
 
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为否时按声明无封面处理，不抽取、不比对、直接输出跳过结论")
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportNo: str = Field(default="", description="报告编号（统一变量），用于调用 LIMS 工作流获取系统封面数据")

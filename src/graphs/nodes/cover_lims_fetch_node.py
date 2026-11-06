@@ -10,6 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CoverLimsFetchInput, CoverLimsFetchOutput
 from graphs.nodes._lims_system_helper import LIMS_MAX_ATTEMPTS, fetch_cover
+from graphs.nodes._cover_flag import cover_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,25 @@ def cover_lims_fetch_node(
     """
     ctx = runtime.context
     del ctx, config  # 本节点为纯代码节点，不使用上下文与模型配置
+
+    # 入参声明无封面：不调用 LIMS 封面接口，直接返回跳过状态（下游封面审核据此输出「跳过」）
+    if not cover_enabled(state.hasCover):
+        logger.info(
+            f"LIMS 封面获取跳过: hasCover={state.hasCover}, reportNo={str(state.reportNo or '').strip()}（未调用 LIMS 接口）"
+        )
+        return CoverLimsFetchOutput(
+            limsCoverData={},
+            coverLimsStatus={
+                "status": "skipped",
+                "message": "工作流入参 hasCover=false，按声明无封面，未调用 LIMS 封面接口",
+                "reportCode": "",
+                "requestPayload": {},
+                "httpCode": 0,
+                "elapsedMs": 0,
+                "fieldCount": 0,
+                "retry": 0,
+            },
+        )
 
     started_at: float = time.time()
     mapped_code: str = _to_report_code(state.reportNo)

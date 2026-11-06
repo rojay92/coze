@@ -13,6 +13,7 @@ from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._anchor_helper import cover_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._cover_flag import cover_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -325,6 +326,13 @@ def _pending_payload(reason: str) -> Dict[str, Any]:
     return _payload("待确认", [], reason)
 
 
+def _skipped_payload(reason: str) -> Dict[str, Any]:
+    """入参声明无封面场景：status=跳过 + skipped 标记，供汇总侧识别为「跳过」而非「通过/待确认」"""
+    data: Dict[str, Any] = _payload("跳过", [], reason)
+    data["skipped"] = True
+    return data
+
+
 def cover_audit_node(
     state: CoverAuditInput,
     config: RunnableConfig,
@@ -336,6 +344,12 @@ def cover_audit_node(
     integrations: 大语言模型
     """
     ctx = runtime.context
+
+    # 入参声明无封面：不读取报告全文、不做字段比对、不调用大模型，直接输出跳过结论
+    if not cover_enabled(state.hasCover):
+        reason: str = "工作流入参 hasCover=false，按声明无封面，未执行封面抽取与封面审核（未调用 LIMS 封面接口）"
+        logger.info(f"封面审核按入参跳过: hasCover={state.hasCover}")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_skipped_payload(reason)))
 
     report_text: str = resolve_document_text(
         ctx,

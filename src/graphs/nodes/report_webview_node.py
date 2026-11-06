@@ -196,6 +196,9 @@ def _status_of(raw: Any) -> str:
     """解析单个输出字段的审核状态"""
     payload = _load_json(raw)
     if isinstance(payload, dict):
+        # 入参声明无封面等场景：显式标记 skipped，展示为「跳过」而非「待确认」
+        if payload.get("skipped") is True:
+            return "跳过"
         status_raw = payload.get("status")
         status_text = str(status_raw).strip() if status_raw is not None else ""
         if status_text in ("1", "0"):
@@ -217,7 +220,7 @@ def _status_of(raw: Any) -> str:
 
 
 def _worst_status(status_list: List[str]) -> str:
-    """多个状态合并，取最严重：不通过 > 待确认 > 通过"""
+    """多个状态合并，取最严重：不通过 > 待确认 > 跳过 > 通过"""
     usable = [s for s in status_list if s]
     if not usable:
         return ""
@@ -225,6 +228,8 @@ def _worst_status(status_list: List[str]) -> str:
         return "不通过"
     if "待确认" in usable:
         return "待确认"
+    if all(status == "跳过" for status in usable):
+        return "跳过"
     return "通过"
 
 
