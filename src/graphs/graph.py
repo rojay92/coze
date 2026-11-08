@@ -232,20 +232,23 @@ builder.add_edge("stage_multi_split", "record_crosscheck")
 # 该节点入参只有 reportData + originRecordData（不消费 instrument_audit / record_crosscheck 的输出），
 # 位置调整仅为语义归位（仪器一致性属原始记录一致性范畴），不引入真实数据依赖
 builder.add_edge("record_crosscheck", "rpt_instrument_audit")
-# 分支对齐占位（透传）：日期/委托单两支各补 1 个占位节点，使三条分支末尾节点深度一致。
+# 原始记录标准一致性审核挂在「原始记录仪器一致性审核」之后（串行）：
+# 入参只有 reportData + originRecordData（不消费 rpt_instrument_audit 的 originDevAudit），
+# 位置调整仅为语义归位与阅读顺序，不引入真实数据依赖
+builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
+# 分支对齐占位（透传）：日期/委托单两支各补 1 个占位节点，使三条分支的末尾节点都不是 stage_multi_split 的直接子节点。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」，
-# 原始记录分支串了 rpt_instrument_audit 后深度为 2，故另两支各补 1 个透传节点对齐（不产生任何数据）
+# 故另两支各补 1 个透传节点（不产生任何数据）
 builder.add_edge("date_logic_audit", "stage_multi_date_sync")
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 
-# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点 / 标准 3 节点）
+# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点 / 标准 2 节点）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
 builder.add_edge("coding_rule_fetch", "coding_audit")
 builder.add_edge("stage_compliance_split", "lims_fetch_instrument")
 builder.add_edge("lims_fetch_instrument", "instrument_audit")
 builder.add_edge("stage_compliance_split", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
-builder.add_edge("standard_audit", "rpt_standard_audit")
 
 # 资质审核分组：stage_qualification_link → 报告印章获取(LIMS) → 资质范围获取 → 资质范围审核
 builder.add_edge("stage_qualification_link", "report_seal_fetch")
@@ -253,10 +256,10 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-# 多源分组：三条分支末尾（对齐占位 / 对齐占位 / 仪器一致性）放进同一条 list 边收拢
-builder.add_edge(["stage_multi_date_sync", "stage_multi_entrust_sync", "rpt_instrument_audit"], "join_multi")
-# 合规性分组：三条分支末尾收拢（code/仪器/标准，均非 stage_compliance_split 的直接子节点）
-builder.add_edge(["coding_audit", "instrument_audit", "rpt_standard_audit"], "join_compliance")
+# 多源分组：三条分支末尾（对齐占位 / 对齐占位 / 标准一致性，末者串在仪器一致性之后）放进同一条 list 边收拢
+builder.add_edge(["stage_multi_date_sync", "stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
+# 合规性分组：三条分支末尾收拢（code/仪器/标准有效性，均非 stage_compliance_split 的直接子节点）
+builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
 # 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")
