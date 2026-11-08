@@ -222,25 +222,19 @@ builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
 builder.add_edge("rpt_cover_audit", "join_rpt_basic")
 builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
-# 多源数据审核分组：stage_multi_split →（报告日期逻辑审核链 / 委托单一致性审核 两支并列）
+# 多源数据审核分组：stage_multi_split →（报告日期逻辑审核链 / 委托单一致性审核链 / 仪器+标准一致性链 三支并列）
 builder.add_edge("stage_multi_split", "date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
-# 温湿度逻辑审核挂在「报告日期逻辑审核」之后（串行）：
-# 该节点入参只有 reportData + originRecordData / entrustData（不消费 rptDateAudit），
-# 位置调整仅为语义归位（环境温湿度属原始记录核查范畴）并让 date_logic_audit 不再作为分支末尾，
-# 从而与平台「汇聚 list 内不得混入分发节点直接子节点」的校验规则相容
+builder.add_edge("stage_multi_split", "rpt_instrument_audit")
+# 分支 1：温湿度逻辑审核只挂到「报告日期逻辑审核」之后（串行）。
+# 入参只有 reportData + originRecordData / entrustData（不消费 rptDateAudit），
+# 位置调整仅为语义归位（环境温湿度属原始记录核查范畴），不引入真实数据依赖
 builder.add_edge("date_logic_audit", "record_crosscheck")
-# 原始记录仪器一致性审核挂在「温湿度逻辑审核」之后（串行）：
-# 该节点入参只有 reportData + originRecordData（不消费 instrument_audit / record_crosscheck 的输出），
-# 位置调整仅为语义归位（仪器一致性属原始记录一致性范畴），不引入真实数据依赖
-builder.add_edge("record_crosscheck", "rpt_instrument_audit")
-# 原始记录标准一致性审核挂在「原始记录仪器一致性审核」之后（串行）：
-# 入参只有 reportData + originRecordData（不消费 rpt_instrument_audit 的 originDevAudit），
-# 位置调整仅为语义归位与阅读顺序，不引入真实数据依赖
+# 分支 3：仪器一致性 → 标准一致性（两者入参均只有 reportData + originRecordData，
+# 不依赖 record_crosscheck / instrument_audit 的输出），**不跟随温湿度逻辑审核移动**，保持自成一支
 builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
-# 委托单分支对齐占位（透传）：补 1 个占位节点，使委托单分支末尾不是 stage_multi_split 的直接子节点。
-# 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」，
-# 日期分支已由「温湿度逻辑审核 → 仪器一致性 → 标准一致性」串成更深链路，无需再补占位
+# 分支 2：委托单分支对齐占位（透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
+# 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 
 # 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点 / 标准 2 节点）
@@ -257,8 +251,8 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-# 多源分组：两条分支末尾（委托单对齐占位 / 标准一致性，后者串在温湿度→仪器一致性之后）放进同一条 list 边收拢
-builder.add_edge(["stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
+# 多源分组：三条分支末尾（温湿度逻辑审核 / 委托单对齐占位 / 标准一致性）放进同一条 list 边收拢
+builder.add_edge(["record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
 # 合规性分组：三条分支末尾收拢（code/仪器/标准有效性，均非 stage_compliance_split 的直接子节点）
 builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
