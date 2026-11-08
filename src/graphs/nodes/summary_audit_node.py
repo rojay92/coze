@@ -585,7 +585,7 @@ def _worse_status(*statuses: str) -> str:
 
 
 def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
-    """解析原始记录侧与报告侧标准审核 JSON，汇总为单个审核维度结果"""
+    """解析标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）JSON，汇总为单个审核维度结果"""
     issues: List[str] = []
     pending = False
 
@@ -596,7 +596,7 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
             if isinstance(parsed_std, dict):
                 std_obj = parsed_std
         except json.JSONDecodeError:
-            logger.warning("StdAudit 非合法 JSON，忽略原始记录标准审核结果")
+            logger.warning("rptStdAudit（标准有效性审核）非合法 JSON，忽略该维度结果")
 
     std_status = str(std_obj.get("status", "") or "").strip()
     if std_status == "不通过":
@@ -610,7 +610,7 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
                 if summary:
                     issues.append(f"{code}：{summary}" if code else summary)
         if not issues:
-            issues.append(str(std_obj.get("overall_summary", "") or "原始记录检测标准不通过"))
+            issues.append(str(std_obj.get("overall_summary", "") or "标准有效性审核不通过"))
     elif std_status in ("需确认", "待确认", "无法确认"):
         pending = True
 
@@ -621,7 +621,7 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
             if isinstance(parsed_rpt, dict):
                 rpt_obj = parsed_rpt
         except json.JSONDecodeError:
-            logger.warning("rptStdAudit 非合法 JSON，忽略报告标准审核结果")
+            logger.warning("originStdAudit（原始记录检测标准一致性审核）非合法 JSON，忽略该维度结果")
 
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
     if rpt_status == "不通过":
@@ -638,7 +638,7 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
                     added = True
         if not added:
             summary = str(rpt_obj.get("summary", "") or "").strip()
-            issues.append(summary or "报告检测标准不通过")
+            issues.append(summary or "原始记录检测标准与报告不一致")
     elif rpt_status in ("无法判定", "需确认", "待确认"):
         pending = True
 
@@ -928,7 +928,7 @@ def _parse_judg_audit(raw: Any) -> Dict[str, Any]:
     try:
         data = json.loads(text)
     except (ValueError, TypeError):
-        logger.warning("rptJudgAudit 解析失败，按空结果处理: %s", text[:200])
+        logger.warning("originJudgAudit 解析失败，按空结果处理: %s", text[:200])
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -986,7 +986,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度；判定依据审核结果 rptJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1059,7 +1059,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     )
 
     # 11 个子维度审核结果
-    std_dim = _parse_std_audit(state.StdAudit, state.rptStdAudit)
+    std_dim = _parse_std_audit(state.rptStdAudit, state.originStdAudit)
     dev_dim = _parse_dev_audit(state.rptDevAudit, state.originDevAudit)
     # 原始记录一致性审核：三方结构化比对结果 + 环境条件（温湿度）审核结论合并为同一子维度
     env_issues, env_pending, env_status = env_audit_parts(state.tepAudit)
@@ -1068,7 +1068,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         _parse_crosscheck_audit(state.originRecordAudit), env_issues, env_pending, env_status
     )
     # 判定依据审核（原始记录标准一致性审核节点输出）：有原始记录计入「原始记录一致性审核」，无原始记录计入「标准适配及废止审核」
-    judg_payload: Dict[str, Any] = _parse_judg_audit(state.rptJudgAudit)
+    judg_payload: Dict[str, Any] = _parse_judg_audit(state.originJudgAudit)
     judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
     judg_branch_name: str = judg_branch(judg_payload)
     if judg_branch_name == "origin":
@@ -1214,15 +1214,15 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         NoAudit=str(state.NoAudit or ""),
         # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
         rptDataAudit=rpt_data_audit,
+        originStdAudit=str(state.originStdAudit or ""),
         rptStdAudit=str(state.rptStdAudit or ""),
-        StdAudit=str(state.StdAudit or ""),
         rptDateAudit=str(state.rptDateAudit or ""),
         DateAudit=_extract_issues(date_r),
         rptContexAudit=contex_final_json,
         contexAudit=str(state.contexAudit or ""),
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
-        rptJudgAudit=state.rptJudgAudit,
+        originJudgAudit=state.originJudgAudit,
         tepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

@@ -104,7 +104,7 @@ _WARN_WORDS = ("待确认", "无法判定", "需确认", "待核实", "跳过")
 _ENV_FIELD = "tepAudit"
 
 # 判定依据审核结果字段：结构为对象，按有无原始记录归属不同子维度
-_JUDG_FIELD = "rptJudgAudit"
+_JUDG_FIELD = "originJudgAudit"
 _DIM_RECORD_NAME = "原始记录一致性审核"
 _DIM_STANDARD_NAME = "标准适配及废止审核"
 
@@ -139,7 +139,7 @@ _DIM_GROUPS: List[tuple] = [
         [
             ("编码合规审核", ["rptNoAudit", "NoAudit"], ["rptNoAudit", "NoAudit"]),
             ("仪器适配与超期审核", ["originDevAudit", "rptDevAudit"], ["originDevAudit", "rptDevAudit"]),
-            ("标准适配及废止审核", ["rptStdAudit", "StdAudit"], ["rptStdAudit", "StdAudit"]),
+            ("标准适配及废止审核", ["originStdAudit", "rptStdAudit"], ["originStdAudit", "rptStdAudit"]),
         ],
     ),
     (
@@ -356,7 +356,7 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
     """由汇总输出字段重建网页渲染所需的数据模型（替代原 finalReport）"""
     categories: Dict[str, Any] = {}
     total_issues: List[str] = []
-    raw_judg: Any = _load_json(state.rptJudgAudit)
+    raw_judg: Any = _load_json(state.originJudgAudit)
     judg_payload: Dict[str, Any] = raw_judg if isinstance(raw_judg, dict) else {}
     judg_extra: Dict[str, List[Any]] = _judg_extra(judg_payload)
 

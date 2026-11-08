@@ -1,4 +1,4 @@
-"""rptJudgAudit 语义：判定依据一致性审核结果，由「原始记录标准一致性审核」节点输出。
+"""originJudgAudit 语义：判定依据一致性审核结果，由「原始记录标准一致性审核」节点输出。
 
 覆盖：
 1. 判定依据提取（结构化优先 / 文本标签行兜底 / 不误取检测依据）；
@@ -94,23 +94,23 @@ def test_judg_both_missing_is_unknown() -> None:
 # ---------------- 汇总节点：透传 + 计入问题数 ----------------
 def test_summary_passthrough_and_counts_issue() -> None:
     judg = _dump(_judg_payload("GB 50026-2020", ORG_JUDG))
-    out = summary_audit_node(SummaryAuditInput(rptJudgAudit=judg), None, SimpleNamespace(context=None))
-    assert out.rptJudgAudit == judg
+    out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
+    assert out.originJudgAudit == judg
     assert "共 1 类问题" in out.rptResult
-    detail: Dict[str, Any] = json.loads(out.rptJudgAudit)
+    detail: Dict[str, Any] = json.loads(out.originJudgAudit)
     assert detail["matched"] == "不一致"
 
 
 def test_summary_counts_pending_when_unknown() -> None:
     judg = _dump(_judg_payload("", ORG_JUDG))
-    out = summary_audit_node(SummaryAuditInput(rptJudgAudit=judg), None, SimpleNamespace(context=None))
+    out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
     assert "1 项待确认" in out.rptResult
 
 
 # ---------------- 网页渲染 ----------------
 def test_webview_renders_judg_section() -> None:
     judg = _dump(_judg_payload(RPT_JUDG, ORG_JUDG))
-    model = _build_view_model(ReportWebviewInput(rptJudgAudit=judg))
+    model = _build_view_model(ReportWebviewInput(originJudgAudit=judg))
     html = _render_html(model)
     assert "判定依据审核" in html
     assert "GB/T50107-2010" in html or "GB/T 50107-2010" in html
@@ -118,6 +118,6 @@ def test_webview_renders_judg_section() -> None:
 
 def test_webview_judg_branch_maps_to_dimension() -> None:
     origin_judg = _dump(_judg_payload("GB 50026-2020", ORG_JUDG))
-    model = _build_view_model(ReportWebviewInput(rptJudgAudit=origin_judg))
+    model = _build_view_model(ReportWebviewInput(originJudgAudit=origin_judg))
     record_dim = model["categories"]["多源数据审核"]["sub_dimensions"]["原始记录一致性审核"]
     assert record_dim == "不通过"

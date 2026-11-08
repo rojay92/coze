@@ -116,7 +116,7 @@ def test_rpt_standard_audit_no_standard_is_pending() -> None:
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.rptStdAudit)
+    payload = _payload(out.originStdAudit)
     assert payload["status"] == "待确认"
     assert payload["matched"] == "无法判定"
     assert payload["orgStd"] == [] and payload["rptStd"] == []

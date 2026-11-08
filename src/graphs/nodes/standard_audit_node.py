@@ -1,4 +1,4 @@
-"""标准有效性审核节点（原始记录侧）：调用大模型判断标准有效性、适配性，输出 StdAudit JSON"""
+"""标准有效性审核节点（原始记录侧）：调用大模型判断标准有效性、适配性，输出 rptStdAudit JSON"""
 import json
 import logging
 import os
@@ -28,6 +28,7 @@ _MAX_FILE_CHARS: int = 6000
 
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
+_LABEL: str = "标准有效性审核"
 _STATUS_PENDING: str = "待确认"
 
 
@@ -151,7 +152,8 @@ def _normalize_review(items: Any) -> List[Dict[str, str]]:
 
 
 def _dump(payload: Dict[str, Any]) -> str:
-    """序列化为 JSON 字符串"""
+    """序列化为 JSON 字符串，并统一注入 label=标准有效性审核"""
+    payload.setdefault("label", _LABEL)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -175,7 +177,7 @@ def standard_audit_node(
 ) -> StandardAuditOutput:
     """
     title: 标准有效性审核
-    desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 StdAudit JSON；LIMS 标准台账取不到、原始记录缺失或原始记录文件无效时不进行审核，结论输出待确认并说明原因（reason），不判不合规
+    desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 rptStdAudit JSON（固定带 label=标准有效性审核）；LIMS 标准台账取不到、原始记录缺失或原始记录文件无效时不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -183,7 +185,7 @@ def standard_audit_node(
     # 没有原始记录 / 原始记录全部无效：原始记录侧标准审核不执行、不输出结果
     if not origin_text_available(state.originTexts):
         logger.info("未提供有效原始记录，跳过原始记录标准审核且不输出结果")
-        return StandardAuditOutput(StdAudit="")
+        return StandardAuditOutput(rptStdAudit="")
 
     lims_data: Dict[str, Any] = state.limsStandardData if isinstance(state.limsStandardData, dict) else {}
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
@@ -201,7 +203,7 @@ def standard_audit_node(
     if not standards_lines and not file_text.strip():
         logger.info("原始记录标准审核：LIMS 未返回标准数据且无原始记录正文，结论待确认（不进行审核）")
         return StandardAuditOutput(
-            StdAudit=_skip_payload(file_names, "未获取到原始记录标准台账（接口失败或台账未维护）且无原始记录正文，无法审核检测标准，需人工确认")
+            rptStdAudit=_skip_payload(file_names, "未获取到原始记录标准台账（接口失败或台账未维护）且无原始记录正文，无法审核检测标准，需人工确认")
         )
 
     lims_state: str = ""
@@ -212,7 +214,7 @@ def standard_audit_node(
     if not standards_lines or lims_state == "error":
         logger.info("原始记录标准审核：LIMS 标准台账未取到数据，结论待确认（不判现行/废止）")
         return StandardAuditOutput(
-            StdAudit=_skip_payload(
+            rptStdAudit=_skip_payload(
                 file_names,
                 f"{lims_message or 'LIMS 标准台账未返回数据（接口失败或台账未维护）'}，无法判断标准现行/废止状态，本次不进行标准审核，需人工确认",
             )
@@ -224,7 +226,7 @@ def standard_audit_node(
     except Exception as exc:
         logger.exception("原始记录标准审核调用大模型失败")
         return StandardAuditOutput(
-            StdAudit=_dump(
+            rptStdAudit=_dump(
                 {
                     "file_name": file_names,
                     "status": _STATUS_PENDING,
@@ -256,4 +258,4 @@ def standard_audit_node(
         "overall_summary": overall,
     }
     logger.info(f"原始记录标准审核完成: status={status}, 标准数={len(review)}")
-    return StandardAuditOutput(StdAudit=_dump(payload))
+    return StandardAuditOutput(rptStdAudit=_dump(payload))

@@ -1,4 +1,4 @@
-"""原始记录标准一致性审核节点：只比对报告与原始记录两侧提取出的标准是否一致，输出 rptStdAudit / rptJudgAudit JSON
+"""原始记录标准一致性审核节点：只比对报告与原始记录两侧提取出的标准是否一致，输出 originStdAudit / originJudgAudit JSON
 
 设计约束（业务口径）：
 - 入参只保留 reportData 与 originRecordData 两路结构化数据，其余（报告全文、LIMS 标准台账、领域/检测项目、
@@ -30,6 +30,8 @@ _JUDG_PASS: str = "通过"
 _JUDG_FAIL: str = "不通过"
 _JUDG_UNKNOWN: str = "无法判定"
 
+_LABEL_STD: str = "原始记录检测标准一致性审核"
+_LABEL_JUDG: str = "原始记录判定标准一致性审核"
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
 _MATCHED_UNKNOWN: str = "无法判定"
@@ -121,8 +123,9 @@ def _normalize_matched(value: Any) -> str:
     return _MATCHED_UNKNOWN
 
 
-def _dump(payload: Dict[str, Any]) -> str:
-    """序列化为 JSON 字符串"""
+def _dump(payload: Dict[str, Any], label: str) -> str:
+    """序列化为 JSON 字符串，并注入该输出变量的 label"""
+    payload.setdefault("label", label)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -173,7 +176,7 @@ def rpt_standard_audit_node(
 ) -> RptStandardAuditOutput:
     """
     title: 原始记录标准一致性审核
-    desc: 只消费报告结构化数据与原始记录结构化数据，比对两侧提取出的检测依据标准（detectionStandards）与判定依据标准（judgStandards）是否一致，不做标准废止、版本新旧、适配性判断；任一侧未解析出标准编号时不做比对，结论输出待确认并说明原因（reason）；报告未标注而原始记录有标准时判不通过。输出 rptStdAudit、rptJudgAudit 两个 JSON。
+    desc: 只消费报告结构化数据与原始记录结构化数据，比对两侧提取出的检测依据标准（detectionStandards）与判定依据标准（judgStandards）是否一致（输出固定带 label：originStdAudit=原始记录检测标准一致性审核、originJudgAudit=原始记录判定标准一致性审核），不做标准废止、版本新旧、适配性判断；任一侧未解析出标准编号时不做比对，结论输出待确认并说明原因（reason）；报告未标注而原始记录有标准时判不通过。输出 originStdAudit、originJudgAudit 两个 JSON。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -199,7 +202,7 @@ def rpt_standard_audit_node(
             "orgStd": [],
             "rptStd": [],
         }
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
+        return RptStandardAuditOutput(originStdAudit=_dump(payload, _LABEL_STD), originJudgAudit=_dump(judg_payload, _LABEL_JUDG))
 
     # 报告未标注标准、原始记录有：报告内容缺陷，判不通过
     if not rpt_std:
@@ -213,7 +216,7 @@ def rpt_standard_audit_node(
             "orgStd": org_std,
             "rptStd": [],
         }
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
+        return RptStandardAuditOutput(originStdAudit=_dump(payload, _LABEL_STD), originJudgAudit=_dump(judg_payload, _LABEL_JUDG))
 
     # 原始记录未解析出标准、报告有：缺比对基准，不比对
     if not org_std:
@@ -227,7 +230,7 @@ def rpt_standard_audit_node(
             "orgStd": [],
             "rptStd": rpt_std,
         }
-        return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
+        return RptStandardAuditOutput(originStdAudit=_dump(payload, _LABEL_STD), originJudgAudit=_dump(judg_payload, _LABEL_JUDG))
 
     # 两侧都有标准：调用大模型做一致性比对（编号集合比对兜底，防止模型幻觉/失败）
     up_params: Dict[str, Any] = {
@@ -266,4 +269,4 @@ def rpt_standard_audit_node(
         "rptStd": rpt_std,
     }
     logger.info(f"标准一致性审核完成: status={status}, matched={matched}")
-    return RptStandardAuditOutput(rptStdAudit=_dump(payload), rptJudgAudit=_dump(judg_payload))
+    return RptStandardAuditOutput(originStdAudit=_dump(payload, _LABEL_STD), originJudgAudit=_dump(judg_payload, _LABEL_JUDG))
