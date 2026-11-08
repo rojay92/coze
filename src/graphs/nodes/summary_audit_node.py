@@ -680,8 +680,9 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
             if isinstance(parsed_dev, dict):
                 dev_obj = parsed_dev
         except json.JSONDecodeError:
-            logger.warning("DevAudit 非合法 JSON，忽略原始记录仪器审核结果")
+            logger.warning("仪器有效性审核结果(rptDevAudit) 非合法 JSON，忽略")
 
+    dev_tag = str(dev_obj.get("label", "") or "仪器有效性审核").strip()
     dev_status = str(dev_obj.get("status", "") or "").strip()
     review = dev_obj.get("instrument_review")
     if dev_status == "不通过" and isinstance(review, list):
@@ -697,9 +698,10 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
                 continue
             label = f"{name}({code})" if name and code else (name or code)
             detail = summary or f"适配性：{adapt or '未提供'}，校准状态：{calibration or '未提供'}"
-            issues.append(f"{label}：{detail}" if label else detail)
+            body = f"{label}：{detail}" if label else detail
+            issues.append(f"{dev_tag}｜{body}")
         if not issues:
-            issues.append(str(dev_obj.get("overall_summary", "") or "原始记录仪器设备不通过"))
+            issues.append(f"{dev_tag}｜{str(dev_obj.get('overall_summary', '') or '仪器有效性审核不通过')}")
     elif dev_status in ("待确认", "需确认", "不合规"):
         pending = True
 
@@ -710,18 +712,19 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
             if isinstance(parsed_rpt, dict):
                 rpt_obj = parsed_rpt
         except json.JSONDecodeError:
-            logger.warning("rptDevAudit 非合法 JSON，忽略报告仪器审核结果")
+            logger.warning("原始记录仪器一致性审核结果(originDevAudit) 非合法 JSON，忽略")
 
+    rpt_tag = str(rpt_obj.get("label", "") or "原始记录仪器一致性审核").strip()
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
     if rpt_status == "不通过":
         summary = str(rpt_obj.get("summary", "") or "").strip()
         matched = str(rpt_obj.get("matched", "") or "").strip()
         if summary:
-            issues.append(summary)
+            issues.append(f"{rpt_tag}｜{summary}")
         elif matched:
-            issues.append(f"报告仪器设备不符合要求（{matched}）")
+            issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致（{matched}）")
         else:
-            issues.append("报告仪器设备不符合要求")
+            issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致")
     elif rpt_status in ("无法判定", "待确认", "需确认"):
         pending = True
 
@@ -733,8 +736,10 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         reasons: List[str] = []
         for obj in (dev_obj, rpt_obj):
             reason_text = str(obj.get("reason", "") or obj.get("overall_summary", "") or obj.get("summary", "") or "").strip()
-            if obj.get("status") in ("待确认", "需确认", "无法判定") and reason_text and reason_text not in reasons:
-                reasons.append(reason_text)
+            tag = dev_tag if obj is dev_obj else rpt_tag
+            text_tagged = f"{tag}｜{reason_text}"
+            if obj.get("status") in ("待确认", "需确认", "无法判定") and reason_text and text_tagged not in reasons:
+                reasons.append(text_tagged)
         overall = "；".join(reasons) or "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
     else:
         status_text = "通过"
@@ -744,6 +749,12 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
             or "报告与原始记录仪器设备一致"
         )
 
+    labels: List[str] = []
+    if dev_obj:
+        labels.append(dev_tag)
+    if rpt_obj:
+        labels.append(rpt_tag)
+
     return {
         "passed": not issues,
         "issues": issues,
@@ -752,6 +763,7 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         "reason": overall if status_text == "待确认" else "",
         "pending": [overall] if status_text == "待确认" else [],
         "checks": [],
+        "labels": labels,
     }
 
 
@@ -1048,7 +1060,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
 
     # 11 个子维度审核结果
     std_dim = _parse_std_audit(state.StdAudit, state.rptStdAudit)
-    dev_dim = _parse_dev_audit(state.DevAudit, state.rptDevAudit)
+    dev_dim = _parse_dev_audit(state.rptDevAudit, state.originDevAudit)
     # 原始记录一致性审核：三方结构化比对结果 + 环境条件（温湿度）审核结论合并为同一子维度
     env_issues, env_pending, env_status = env_audit_parts(state.tepAudit)
     env_items: List[TepAuditItem] = list(state.tepAudit or [])
@@ -1208,8 +1220,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         DateAudit=_extract_issues(date_r),
         rptContexAudit=contex_final_json,
         contexAudit=str(state.contexAudit or ""),
+        originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
-        DevAudit=str(state.DevAudit or ""),
         rptJudgAudit=state.rptJudgAudit,
         tepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),

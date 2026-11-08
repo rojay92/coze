@@ -78,7 +78,8 @@ def test_instrument_audit_missing_origin_is_pending() -> None:
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.DevAudit)
+    payload = _payload(out.rptDevAudit)
+    assert payload["label"] == "仪器有效性审核"
     assert payload["status"] == "待确认"
     assert payload["instrument_review"] == []
     assert payload["reason"]
@@ -99,7 +100,8 @@ def test_rpt_instrument_audit_lims_error_is_pending() -> None:
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.rptDevAudit)
+    payload = _payload(out.originDevAudit)
+    assert payload["label"] == "原始记录仪器一致性审核"
     assert payload["status"] == "待确认"
     assert payload["reason"]
 

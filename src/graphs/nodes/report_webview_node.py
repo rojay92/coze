@@ -138,7 +138,7 @@ _DIM_GROUPS: List[tuple] = [
         "合规性审核",
         [
             ("编码合规审核", ["rptNoAudit", "NoAudit"], ["rptNoAudit", "NoAudit"]),
-            ("仪器适配与超期审核", ["rptDevAudit", "DevAudit"], ["rptDevAudit", "DevAudit"]),
+            ("仪器适配与超期审核", ["originDevAudit", "rptDevAudit"], ["originDevAudit", "rptDevAudit"]),
             ("标准适配及废止审核", ["rptStdAudit", "StdAudit"], ["rptStdAudit", "StdAudit"]),
         ],
     ),

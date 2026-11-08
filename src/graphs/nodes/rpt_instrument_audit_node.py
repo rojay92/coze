@@ -17,6 +17,8 @@ _STATUS_FAIL: str = "不通过"
 _STATUS_PENDING: str = "待确认"
 _STATUS_UNKNOWN: str = "无法判定"
 
+_LABEL: str = "原始记录仪器一致性审核"
+
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
 
@@ -88,6 +90,7 @@ def _payload(
 ) -> Dict[str, Any]:
     """组装一致性审核输出"""
     return {
+        "label": _LABEL,
         "status": status,
         "reason": reason,
         "matched": matched,
@@ -104,7 +107,7 @@ def _pending(
 ) -> RptInstrumentAuditOutput:
     """输出待确认结论（不判不合规）"""
     payload = _payload(org_dev, rpt_dev, _STATUS_PENDING, _STATUS_UNKNOWN, reason, reason)
-    return RptInstrumentAuditOutput(rptDevAudit=_dump(payload))
+    return RptInstrumentAuditOutput(originDevAudit=_dump(payload))
 
 
 def rpt_instrument_audit_node(
@@ -147,7 +150,7 @@ def rpt_instrument_audit_node(
         )
         logger.info("仪器一致性审核：原始记录无仪器设备，判定不一致")
         return RptInstrumentAuditOutput(
-            rptDevAudit=_dump(
+            originDevAudit=_dump(
                 _payload(org_dev, rpt_dev, _STATUS_FAIL, _MATCHED_DIFF, summary_missing)
             )
         )
@@ -156,7 +159,7 @@ def rpt_instrument_audit_node(
         summary_absent: str = "报告未列出仪器设备，与原始记录中的仪器不一致"
         logger.info("仪器一致性审核：报告无仪器设备，判定不一致")
         return RptInstrumentAuditOutput(
-            rptDevAudit=_dump(
+            originDevAudit=_dump(
                 _payload(org_dev, rpt_dev, _STATUS_FAIL, _MATCHED_DIFF, summary_absent)
             )
         )
@@ -203,5 +206,5 @@ def rpt_instrument_audit_node(
 
     logger.info(f"仪器一致性审核完成: status={status}, matched={matched}")
     return RptInstrumentAuditOutput(
-        rptDevAudit=_dump(_payload(org_final, rpt_final, status, matched, summary))
+        originDevAudit=_dump(_payload(org_final, rpt_final, status, matched, summary))
     )
