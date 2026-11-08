@@ -111,17 +111,15 @@ def test_rpt_standard_audit_no_standard_is_pending() -> None:
     out = rpt_standard_audit_node(
         RptStandardAuditInput(
             reportData={"reportNo": "BG20230710001"},
-            reportText="检测报告正文，未标注检测依据",
-            StdAudit="",
-            limsStandardData={"standards": []},
-            limsStandardStatus={"status": "error", "message": "接口失败"},
+            originRecordData={},
         ),
         None,
         _DummyRuntime(),
     )
     payload = _payload(out.rptStdAudit)
     assert payload["status"] == "待确认"
-    assert payload["details"] == []
+    assert payload["matched"] == "无法判定"
+    assert payload["orgStd"] == [] and payload["rptStd"] == []
     assert payload["reason"]
 
 

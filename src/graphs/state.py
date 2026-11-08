@@ -526,23 +526,15 @@ class StandardAuditOutput(BaseModel):
 
 
 class RptStandardAuditInput(BaseModel):
-    """原始记录标准一致性审核（报告侧）节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
-    reportText: str = Field(default="", description="报告全文文本（标准编号正则兜底）")
-    StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串），有 standard_review 时报告侧只做一致性比对")
-    limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards 列表，含现行/废止/替代标准），用于版本号核对")
-    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时结论为待确认")
-    lyName: Optional[str] = Field(default=None, description="领域名称（判断标准适配性的样品类型依据）")
-    testName: Optional[str] = Field(default=None, description="检测项目名称（判断标准适配性的依据）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（judgStandards 判定依据标准）")
-    originTexts: List[str] = Field(default=[], description="原始记录全文文本列表（judgStandards 缺失时按「判定依据」标签正则兜底）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于判断是否存在原始记录文件）")
+    """原始记录标准一致性审核节点输入（仅保留报告侧与原始记录侧结构化数据两路入参）"""
+    reportData: dict = Field(default={}, description="报告结构化数据（读取 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（读取 detectionStandards 检测依据标准、judgStandards 判定依据标准，与报告侧同构）")
 
 
 class RptStandardAuditOutput(BaseModel):
-    """原始记录标准一致性审核（报告侧）节点输出"""
-    rptStdAudit: str = Field(..., description="报告标准审核结果（JSON 字符串：一致性模式 status/matched/orgStd/rptStd/summary；全量模式 status/summary/details）")
-    rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串）：有原始记录时为 status/orgJudg/rptJudg/matched(一致|不一致)/summary；无原始记录时为 status/matched(适配｜有效|不适配｜有效|适配｜已作废)/orgJudg=无原始记录文件/rptJudg/summary")
+    """原始记录标准一致性审核节点输出"""
+    rptStdAudit: str = Field(..., description="检测依据标准一致性审核结果（JSON 字符串：status(通过|不通过|待确认)/matched(一致|不一致|无法判定)/orgStd/rptStd/summary/reason）")
+    rptJudgAudit: str = Field(default="", description="判定依据标准一致性审核结果（JSON 字符串：status(通过|不通过|无法判定)/matched(一致|不一致|无法判定)/orgJudg/rptJudg/summary）")
 
 
 class CodingRuleFetchInput(BaseModel):

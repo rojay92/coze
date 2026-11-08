@@ -111,7 +111,7 @@ def test_report_standards_accepts_object_array() -> None:
             {"code": "GB/T 50081-2019", "name": "混凝土物理力学性能试验方法标准", "type": "国家标准", "year": "2019"}
         ]
     }
-    assert _report_standards(report_data, "") == ["GB/T 50081-2019"]
+    assert _report_standards(report_data) == ["GB/T 50081-2019"]
 
 
 def test_std_list_accepts_object_array() -> None:
