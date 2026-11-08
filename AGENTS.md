@@ -340,6 +340,8 @@ join_basic ∥ join_multi ∥ join_compliance ∥ stage_qualification_sync → e
 
 - **[已完成] 合并节点标题精确为 10 字「原始记录基础数据抽取」**：去掉括号说明后画布标题为 10 个汉字；节点仍为一次调用同时产出基础数据与仪器清单（`originBaseData`/`equipmentCodes`/`equipmentList`），逻辑与 DAG 不变。
 
+- **[修复] 原始记录基础数据抽取提示词先验占位符纠错**：`config/aux_structured_extract_llm_cfg.json` 的 `up` 中「先验清单」段误写为 `{{originTexts}}`（渲染后原文重复、正则先验静默丢失），已修正为 `{{equipmentPrior}}`；新增 `src/tests/test_aux_prior_prompt.py` 契约测试（占位符唯一性、SP 先验规则、渲染后先验与原文互不替代），并补充 `assets/mock/原始记录_仪器先验.docx` 作为先验链路回归样本（含 3 台 `ZDJC-*` 编号仪器）。
+
 ## 测试与验证
 
 ### 离线契约测试（不调用外部服务）
