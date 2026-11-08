@@ -6,17 +6,21 @@ import pytest
 
 from graphs.state import (
     CoverAuditInput,
+    LimsFetchStandardInput,
     OriginFormatAuditInput,
     RecordCrosscheckInput,
     RptInstrumentAssembleInput,
     RptInstrumentAuditInput,
     RptStandardAuditInput,
+    StandardAuditInput,
 )
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
 from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.rpt_instrument_assemble_node import rpt_instrument_assemble_node
 from graphs.nodes.rpt_instrument_audit_node import rpt_instrument_audit_node
 from graphs.nodes.lims_fetch_instrument_node import lims_fetch_instrument_node
+from graphs.nodes.lims_fetch_standard_node import lims_fetch_standard_node
+from graphs.nodes.standard_audit_node import standard_audit_node
 from graphs.nodes.rpt_standard_audit_node import rpt_standard_audit_node
 
 
@@ -69,7 +73,7 @@ def test_cover_audit_lims_error_is_pending() -> None:
 
 
 def test_rpt_instrument_assemble_from_report_data() -> None:
-    """报告仪器数据组装：日期归一 + 编号按出现顺序去重，不调用模型/LIMS"""
+    """报告仪器数据组装：编号按出现顺序去重（检测日期由报告标准数据组装节点统一写入），不调用模型/LIMS"""
     out = rpt_instrument_assemble_node(
         RptInstrumentAssembleInput(
             reportData={
@@ -85,15 +89,83 @@ def test_rpt_instrument_assemble_from_report_data() -> None:
         None,
         _DummyRuntime(),
     )
-    assert out.checkDate == "2023-07-15"
     assert out.equipmentCodes == ["ZDJC-IV-FJ0368", "ZDJC-III-YL0012"]
+    assert not hasattr(out, "checkDate")
 
 
 def test_rpt_instrument_assemble_empty_report_data() -> None:
-    """报告结构化数据为空：输出空日期与空编号，不报错"""
+    """报告结构化数据为空：输出空编号，不报错"""
     out = rpt_instrument_assemble_node(RptInstrumentAssembleInput(reportData={}), None, _DummyRuntime())
-    assert out.checkDate == ""
     assert out.equipmentCodes == []
+
+
+def test_standard_audit_assembles_date_and_codes_from_report_data() -> None:
+    """报告标准数据组装：入参仅 reportData，输出 checkDate + standardCodes（去重保序）"""
+    out = standard_audit_node(
+        StandardAuditInput(
+            reportData={
+                "testDate": "2023年7月15日",
+                "detectionStandards": [
+                    {"code": "JGJ/T 23-2011", "name": "回弹法检测混凝土抗压强度技术规程"},
+                    {"stdCode": "GB 50204-2015", "name": "混凝土结构工程施工质量验收规范"},
+                    {"codeNo": "jgj/t23-2011", "name": "重复标准"},
+                ],
+            }
+        ),
+        None,
+        _DummyRuntime(),
+    )
+    assert out.checkDate == "2023-07-15"
+    assert out.standardCodes == ["JGJ/T 23-2011", "GB 50204-2015"]
+
+
+def test_standard_audit_falls_back_to_judg_standards_and_empty_date() -> None:
+    """检测依据缺失时回退判定依据；日期解析不出时为空串"""
+    out = standard_audit_node(
+        StandardAuditInput(
+            reportData={"testDate": "", "detectionStandards": [], "judgStandards": ["GB/T 50107-2010"]}
+        ),
+        None,
+        _DummyRuntime(),
+    )
+    assert out.checkDate == ""
+    assert out.standardCodes == ["GB/T 50107-2010"]
+
+
+def test_lims_fetch_standard_outputs_rpt_std_audit(monkeypatch) -> None:
+    """LIMS 标准台账取数失败：仅输出 rptStdAudit，状态为待确认，不误判通过"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
+        lambda check_date, standard_codes: {"status": "error", "message": "接口失败", "data": []},
+    )
+    out = lims_fetch_standard_node(
+        LimsFetchStandardInput(checkDate="2023-07-15", standardCodes=["JGJ/T 23-2011"]),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptStdAudit)
+    assert payload["label"] == "标准有效性审核"
+    assert payload["status"] == "待确认"
+    assert payload["standard_review"] == []
+    assert payload["test_date"] == "2023-07-15"
+    assert payload["standard_codes"] == ["JGJ/T 23-2011"]
+    assert payload["lims_status"] == "error"
+    assert "接口失败" in payload["reason"]
+    assert list(out.model_dump().keys()) == ["rptStdAudit"]
+
+
+def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
+    """检测日期与标准编号皆空：不调用接口，输出待确认说明"""
+    called: list = []
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
+        lambda check_date, standard_codes: called.append(1) or {"status": "ok", "message": "", "data": []},
+    )
+    out = lims_fetch_standard_node(LimsFetchStandardInput(checkDate="", standardCodes=[]), None, _DummyRuntime())
+    payload = _payload(out.rptStdAudit)
+    assert called == []
+    assert payload["lims_status"] == "empty"
+    assert payload["standards"] == []
 
 
 def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:

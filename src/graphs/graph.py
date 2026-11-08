@@ -131,7 +131,7 @@ builder.add_node("lims_fetch_instrument", lims_fetch_instrument_node)
 builder.add_node("rpt_instrument_assemble", rpt_instrument_assemble_node)
 builder.add_node("rpt_instrument_audit", rpt_instrument_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_instrument_audit_llm_cfg.json"})
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
-builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
+builder.add_node("standard_audit", standard_audit_node)
 builder.add_node("rpt_standard_audit", rpt_standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_standard_audit_llm_cfg.json"})
 builder.add_node("stage_compliance_split", stage_compliance_split_node)
 # 资质审核分组
@@ -234,13 +234,13 @@ builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 
-# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点：报告仪器数据组装→LIMS 取数 / 标准 2 节点）
+# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点：报告仪器数据组装→LIMS 取数 / 标准 2 节点：报告标准数据组装→LIMS 台账取数）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
 builder.add_edge("coding_rule_fetch", "coding_audit")
 builder.add_edge("stage_compliance_split", "rpt_instrument_assemble")
 builder.add_edge("rpt_instrument_assemble", "lims_fetch_instrument")
-builder.add_edge("stage_compliance_split", "lims_fetch_standard")
-builder.add_edge("lims_fetch_standard", "standard_audit")
+builder.add_edge("stage_compliance_split", "standard_audit")
+builder.add_edge("standard_audit", "lims_fetch_standard")
 
 # 资质审核分组：stage_qualification_link → 报告印章获取(LIMS) → 资质范围获取 → 资质范围审核
 builder.add_edge("stage_qualification_link", "report_seal_fetch")
@@ -251,7 +251,7 @@ builder.add_edge("qualif_scope_fetch", "qualification_audit")
 # 多源分组：三条分支末尾（温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
 builder.add_edge(["record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
 # 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）
-builder.add_edge(["coding_audit", "lims_fetch_instrument", "standard_audit"], "join_compliance")
+builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
 # 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")

@@ -55,7 +55,7 @@ class GlobalState(BaseModel):
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
-    checkDate: str = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：原始记录侧由原始记录侧抽取汇聚节点映射，报告侧由报告仪器数据组装节点从 reportData.testDate 归一后产出，仪器获取(LIMS)节点输入")
+    checkDate: str = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：原始记录侧由原始记录侧抽取汇聚节点先写，合规性分组由报告标准数据组装节点按 reportData.testDate 归一后覆盖，仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no），由原始记录基础数据抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
@@ -65,8 +65,6 @@ class GlobalState(BaseModel):
     originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
     limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时仪器设备审核不判超期、结论为待确认")
-    limsStandardData: dict = Field(default={}, description="标准规范审核前专用获取的 LIMS 标准数据（标准规范列表）")
-    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时不判定标准现行/废止，结论为待确认")
     # ---- 报告入库（知识库 + 数据库） ----
     reportId: str = Field(default="", description="报告业务ID（用于关联数据库记录）")
     reportNo: str = Field(default="", description="报告编号（由编号抽取节点统一产出，后续节点统一使用该变量代表报告编号）")
@@ -93,7 +91,7 @@ class GlobalState(BaseModel):
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}，用于区分接口失败与委托单缺失")
     originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
-    standardCodes: list = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点从 detectionStandards 映射产出），供标准数据获取(LIMS)使用")
+    standardCodes: list = Field(default=[], description="标准编号列表（由报告标准数据组装节点从 reportData 的标准数组提取，按归一化编号去重保序），供标准数据获取(LIMS)使用")
     originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
     # ---- 基础信息审核 ----
@@ -135,7 +133,7 @@ class GlobalState(BaseModel):
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     DateAudit: List[str] = Field(default=[], description="报告日期逻辑审核问题清单（由 rptDateAudit.rules 中未通过项派生）")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
     contexAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
@@ -165,7 +163,7 @@ class GraphOutput(BaseModel):
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
@@ -264,14 +262,13 @@ class LimsFetchInstrumentOutput(BaseModel):
 
 class LimsFetchStandardInput(BaseModel):
     """标准数据获取(LIMS)节点输入"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD 格式，由原始记录侧抽取汇聚节点映射产出）")
-    standardCodes: List[str] = Field(default=[], description="检测依据标准编号列表（由原始记录侧抽取汇聚节点将 detectionStandards 映射产出）")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD，由报告标准数据组装节点从 reportData.testDate 归一产出）")
+    standardCodes: List[str] = Field(default=[], description="标准编号列表（由报告标准数据组装节点从报告标准数组提取，去重保序）")
 
 
 class LimsFetchStandardOutput(BaseModel):
     """标准数据获取(LIMS)节点输出"""
-    limsStandardData: dict = Field(default={}, description="从 LIMS 获取的标准数据（标准规范列表）")
-    limsStandardStatus: dict = Field(default={}, description="取数状态（status: ok|empty|error，message: 说明），供标准审核区分「没取到」与「确实没有」")
+    rptStdAudit: str = Field(..., description="标准台账取数结果（JSON 字符串：label + status=待确认 + test_date + standard_codes + standards(LIMS 原始台账) + standard_review(空) + lims_status + overall_summary/reason），仅取数、不做现行/废止与适配判定")
 
 
 class NumberExtractInput(BaseModel):
@@ -470,13 +467,12 @@ class DateLogicAuditOutput(BaseModel):
 
 class RptInstrumentAssembleInput(BaseModel):
     """报告仪器数据组装节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据（取 testDate 检测日期与 equipment 仪器清单，用于组装 LIMS 查询入参）")
+    reportData: dict = Field(default={}, description="报告结构化数据（取 equipment 仪器清单组装仪器编号；检测日期由报告标准数据组装节点统一产出）")
 
 
 class RptInstrumentAssembleOutput(BaseModel):
     """报告仪器数据组装节点输出"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），由报告 testDate 归一，无法解析时为空串")
-    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账；检测日期 checkDate 由报告标准数据组装节点统一写入（两节点并行，避免同 superstep 重复写同一状态键）")
 
 
 class RptInstrumentAuditInput(BaseModel):
@@ -491,20 +487,14 @@ class RptInstrumentAuditOutput(BaseModel):
 
 
 class StandardAuditInput(BaseModel):
-    """报告标准数据组装（原「标准有效性审核」，原始记录侧）节点输入"""
-    limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards：标准规范及状态），作为原始记录标准审核对象")
-    limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时不判现行/废止、结论为待确认")
-    reportData: dict = Field(default={}, description="报告结构化数据（取样品编号等检测信息）")
-    originTexts: List[str] = Field(default=[], description="原始记录文件全文文本列表（用于判断文件是否为有效原始记录）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
-    standardCodes: List[str] = Field(default=[], description="原始记录侧抽取到的检测标准编号列表")
-    lyName: Optional[str] = Field(default=None, description="领域名称（判断标准适配性的样品类型依据）")
-    testName: Optional[str] = Field(default=None, description="检测项目名称（判断标准适配性的依据）")
+    """报告标准数据组装节点输入"""
+    reportData: dict = Field(default={}, description="报告结构化数据（取 testDate 检测日期与检测依据标准编号 detectionStandards，用于组装 LIMS 标准查询入参）")
 
 
 class StandardAuditOutput(BaseModel):
-    """报告标准数据组装（原「标准有效性审核」，原始记录侧）节点输出"""
-    rptStdAudit: str = Field(..., description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    """报告标准数据组装节点输出"""
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），由报告 testDate 归一，无法解析时为空串")
+    standardCodes: List[str] = Field(default=[], description="标准编号列表（报告检测依据标准按归一化编号去重保序，检测依据为空时回退判定依据），供标准数据获取(LIMS)查询台账")
 
 
 class RptStandardAuditInput(BaseModel):
@@ -594,7 +584,7 @@ class StageComplianceSplitInput(BaseModel):
     """合规性审核分组节点输入"""
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
@@ -651,7 +641,7 @@ class SummaryAuditInput(BaseModel):
     # 合规性审核（3 个子维度）
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
@@ -673,7 +663,7 @@ class SummaryAuditOutput(BaseModel):
     NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
@@ -698,7 +688,7 @@ class ReportWebviewInput(BaseModel):
     originRecordAudit: str = Field(default="", description="原始记录一致性审核结果（JSON 字符串）")
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
+    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContexAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
