@@ -499,18 +499,13 @@ class InstrumentAuditOutput(BaseModel):
 
 class RptInstrumentAuditInput(BaseModel):
     """原始记录仪器一致性审核（报告侧）节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单、testDate 检测日期）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测日期兜底）")
-    limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（检定有效期、适用范围，全量模式使用）")
-    limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error），非 ok 时结论为待确认")
-    DevAudit: str = Field(default="", description="原始记录仪器设备审核结果（JSON 字符串），含仪器明细时报告侧只做一致性比对")
-    lyName: Optional[str] = Field(default=None, description="领域名称（判断仪器适配性的样品类型依据）")
-    testName: Optional[str] = Field(default=None, description="检测项目名称（判断仪器适配性的依据）")
+    reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单，含编号 no 与名称 name）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单，含编号 no 与名称 name）")
 
 
 class RptInstrumentAuditOutput(BaseModel):
     """原始记录仪器一致性审核（报告侧）节点输出"""
-    rptDevAudit: str = Field(..., description="报告仪器设备审核结果（JSON 字符串：一致性模式 status/matched/orgDev/rptDev/summary；全量模式 matched 为适配性｜有效性组合）")
+    rptDevAudit: str = Field(..., description="仪器一致性审核结果（JSON 字符串：status/matched/orgDev/rptDev/summary/reason，matched 取值为一致/不一致/无法判定）")
 
 
 class StandardAuditInput(BaseModel):

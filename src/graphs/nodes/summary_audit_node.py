@@ -738,7 +738,11 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         overall = "；".join(reasons) or "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
     else:
         status_text = "通过"
-        overall = "仪器设备均在检定有效期内且适配检测项目"
+        overall = (
+            str(rpt_obj.get("summary", "") or "").strip()
+            or str(dev_obj.get("overall_summary", "") or "").strip()
+            or "报告与原始记录仪器设备一致"
+        )
 
     return {
         "passed": not issues,
