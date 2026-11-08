@@ -109,7 +109,7 @@ def aux_structured_extract_node(
     if not isinstance(record_data, dict):
         record_data = {}
 
-    # 4) 合并仪器清单：正则先验优先，模型补全名称/型号/检定信息与先验之外仪器
+    # 4) 合并仪器清单：正则先验优先，模型补全空名称与先验之外仪器；统一只保留 name/no
     model_equipment: Any = record_data.get("equipment")
     merged_items: List[Dict[str, str]] = merge_equipment(
         regex_items,
@@ -118,7 +118,7 @@ def aux_structured_extract_node(
     logger.info(
         "原始记录仪器清单合并后 %d 台: %s",
         len(merged_items),
-        [item.get("equipmentNo") for item in merged_items],
+        [item.get("no") for item in merged_items],
     )
 
     record_data = dict(record_data)

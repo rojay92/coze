@@ -67,7 +67,7 @@ def record_extract_group_node(
         base_data = {}
     check_date = _normalize_date(base_data.get("testDate")) if base_data else ""
 
-    # 将仪器清单抽取节点的 equipmentList 合并到 originRecordData.equipment，去重
+    # 将仪器清单合并到 originRecordData.equipment（仅保留 name/no），按编号去重
     existing_eq = base_data.get("equipment")
     merged_equipment: List[Dict[str, str]] = []
     seen_codes: set = set()
@@ -78,7 +78,7 @@ def record_extract_group_node(
                 name = str(it.get("equipmentName") or it.get("name") or "").strip()
                 if code:
                     seen_codes.add(code)
-                merged_equipment.append({"equipmentName": name, "equipmentNo": code})
+                merged_equipment.append({"name": name, "no": code})
     eq_list = state.equipmentList or []
     if isinstance(eq_list, list):
         for it in eq_list:
@@ -87,7 +87,7 @@ def record_extract_group_node(
                 name = str(it.get("equipmentName") or it.get("name") or "").strip()
                 if code and code not in seen_codes:
                     seen_codes.add(code)
-                    merged_equipment.append({"equipmentName": name, "equipmentNo": code})
+                    merged_equipment.append({"name": name, "no": code})
     if merged_equipment:
         base_data = dict(base_data)
         base_data["equipment"] = merged_equipment

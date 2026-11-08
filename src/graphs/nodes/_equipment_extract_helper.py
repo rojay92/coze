@@ -100,10 +100,10 @@ def _pick(item: Dict[str, Any], keys: Tuple[str, ...]) -> str:
 def merge_equipment(
     regex_items: List[Dict[str, str]], model_items: List[Any]
 ) -> List[Dict[str, str]]:
-    """合并正则先验与模型抽取的仪器清单，按编号（无编号按名称）去重
+    """合并正则先验与模型抽取的仪器清单，按编号（无编号按名称）去重，仅保留 name/no
 
-    正则结果优先：同一编号以正则名称为准，模型仅补全空名称与型号/检定信息；
-    模型补出的先验之外仪器按出现顺序追加。
+    正则结果优先：同一编号以正则名称为准，模型仅补全空名称、追加先验之外的仪器；
+    型号、检定日期、有效期、证书编号等属性一律不进入输出。
     """
     merged: Dict[str, Dict[str, str]] = {}
     order: List[str] = []
@@ -116,27 +116,13 @@ def merge_equipment(
         if not code and not name:
             return
         key = f"no:{code}" if code else f"name:{_norm_name(name)}"
-        extras: Dict[str, str] = {}
-        for field, keys in (
-            ("model", ("model", "型号")),
-            ("calibDate", ("calibDate", "检定日期")),
-            ("validUntil", ("validUntil", "有效期至")),
-            ("certNo", ("certNo", "证书编号")),
-        ):
-            value = _pick(raw, keys)
-            if value:
-                extras[field] = value
         if key not in merged:
-            merged[key] = {"equipmentName": name, "equipmentNo": code}
-            merged[key].update(extras)
+            merged[key] = {"name": name, "no": code}
             order.append(key)
             return
         current = merged[key]
-        if not current.get("equipmentName") and name:
-            current["equipmentName"] = name
-        for field, value in extras.items():
-            if not current.get(field):
-                current[field] = value
+        if not current.get("name") and name:
+            current["name"] = name
 
     for item in regex_items:
         add(item)
@@ -150,7 +136,7 @@ def to_equipment_codes(items: List[Dict[str, str]]) -> List[str]:
     codes: List[str] = []
     seen: set[str] = set()
     for item in items:
-        code = normalize_code(str(item.get("equipmentNo") or ""))
+        code = normalize_code(str(item.get("no") or ""))
         if code and code not in seen:
             seen.add(code)
             codes.append(code)
@@ -161,12 +147,10 @@ def to_equipment_list(items: List[Dict[str, str]]) -> List[Dict[str, str]]:
     """整理为下游汇聚节点使用的仪器清单明细（仅保留有编号项）"""
     out: List[Dict[str, str]] = []
     for item in items:
-        code = normalize_code(str(item.get("equipmentNo") or ""))
+        code = normalize_code(str(item.get("no") or ""))
         if not code:
             continue
-        out.append(
-            {"equipmentName": str(item.get("equipmentName") or ""), "equipmentNo": code}
-        )
+        out.append({"name": str(item.get("name") or ""), "no": code})
     return out
 
 

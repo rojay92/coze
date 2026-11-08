@@ -33,7 +33,7 @@ def test_regex_extract_table_cell_form() -> None:
     assert codes == ["ZDJC-1999", "ZDJC-3389"]
 
 
-def test_merge_keeps_regex_code_and_fills_model_fields() -> None:
+def test_merge_keeps_regex_code_and_drops_extra_fields() -> None:
     regex_items = [{"name": "", "no": "ZDJC-1999"}, {"name": "回弹仪", "no": "ZDJC-3389"}]
     model_items = [
         {"name": "数显回弹仪", "model": "HT-225", "no": "ZDJC-1999"},
@@ -41,13 +41,15 @@ def test_merge_keeps_regex_code_and_fills_model_fields() -> None:
         {"name": "新增仪器", "no": "YQ-0012"},
     ]
     merged = merge_equipment(regex_items, model_items)
-    by_no = {it["equipmentNo"]: it for it in merged}
+    by_no = {it["no"]: it for it in merged}
     assert list(by_no) == ["ZDJC-1999", "ZDJC-3389", "YQ-0012"]
     # 先验编号原样保留，名称由模型补全
-    assert by_no["ZDJC-1999"]["equipmentName"] == "数显回弹仪"
-    assert by_no["ZDJC-1999"]["model"] == "HT-225"
+    assert by_no["ZDJC-1999"]["name"] == "数显回弹仪"
+    # 型号等额外属性一律不保留，输出仅 name/no
+    assert set(by_no["ZDJC-1999"]) == {"name", "no"}
     # 先验已有名称不被模型覆盖
-    assert by_no["ZDJC-3389"]["equipmentName"] == "回弹仪"
+    assert by_no["ZDJC-3389"]["name"] == "回弹仪"
+    assert all(set(it) == {"name", "no"} for it in merged)
 
 
 def test_merge_dedup_by_normalized_code() -> None:
@@ -57,9 +59,7 @@ def test_merge_dedup_by_normalized_code() -> None:
     )
     assert len(merged) == 1
     assert to_equipment_codes(merged) == ["ZDJC-IV-FJ0368"]
-    assert to_equipment_list(merged) == [
-        {"equipmentName": "回弹仪", "equipmentNo": "ZDJC-IV-FJ0368"}
-    ]
+    assert to_equipment_list(merged) == [{"name": "回弹仪", "no": "ZDJC-IV-FJ0368"}]
 
 
 def test_prior_text_empty_and_non_empty() -> None:
