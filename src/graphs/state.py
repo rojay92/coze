@@ -353,26 +353,17 @@ class ReportSealFetchOutput(BaseModel):
 
 
 class AuxStructuredExtractInput(BaseModel):
-    """原始记录基础数据抽取节点输入"""
+    """原始记录结构化抽取节点输入（基础数据 + 仪器清单）"""
     reportId: str = Field(default="", description="报告业务ID（关联键，由编号抽取节点产出，并行分支共用）")
     originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，优先复用已解析内容；为空表示未上传")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
 class AuxStructuredExtractOutput(BaseModel):
-    """原始记录基础数据抽取节点输出"""
-    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图），由汇聚节点统一转出 originRecordData")
-
-
-class EquipmentExtractInput(BaseModel):
-    """原始记录仪器清单抽取节点输入"""
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（含表格/OCR 文本）")
-
-
-class EquipmentExtractOutput(BaseModel):
-    """原始记录仪器清单抽取节点输出"""
-    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（正则优先、LLM 兜底抽取）")
-    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo 归一），供仪器适配审核合并比对")
+    """原始记录结构化抽取节点输出（基础数据 + 仪器清单）"""
+    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图，equipment 已合并正则先验与模型抽取结果），由汇聚节点统一转出 originRecordData")
+    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（正则先验 + 模型补全，有序去重），供仪器获取(LIMS)使用")
+    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（equipmentName/equipmentNo 归一），供原始记录侧汇聚节点幂等合并")
 
 
 class CoverAuditInput(BaseModel):

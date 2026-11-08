@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 基础数据抽取/仪器清单抽取/实验数据抽取 三并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）
+流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录结构化抽取（基础数据+仪器清单）/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -17,7 +17,6 @@ from graphs.nodes.structured_extract_node import structured_extract_node
 from graphs.nodes.cover_extract_node import cover_extract_node
 from graphs.nodes.origin_input_extract_node import origin_input_extract_node
 from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
-from graphs.nodes.equipment_extract_node import equipment_extract_node
 from graphs.nodes.record_origin_no_extract_node import record_origin_no_extract_node
 from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.report_extract_group_node import report_extract_group_node
@@ -93,12 +92,11 @@ builder.add_node("structured_extract", structured_extract_node, metadata={"type"
 # ---- 阶段三：报告编号抽取（报告数据提取下游，与封面抽取并列；编号多值不再分流） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
 builder.add_node("cover_extract", cover_extract_node, metadata={"type": "agent", "llm_cfg": "config/cover_extract_llm_cfg.json"})  # 报告→封面抽取（与编号抽取/基础数据抽取三并列，均在报告数据提取下游）
-builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据抽取（与仪器清单/实验数据并列，位于最左）
-# 原始记录抽取并行三兄弟：基础数据 / 仪器清单 / 实验数据
-builder.add_node("equipment_extract", equipment_extract_node, metadata={"type": "agent", "llm_cfg": "config/equipment_extract_llm_cfg.json"})  # 原始记录→仪器清单（正则优先+LLM兜底）
+builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据+仪器清单（一次调用，正则先验注入；与实验数据并列，位于最左）
+# 原始记录抽取并行两兄弟：结构化抽取（基础数据+仪器清单） / 实验数据
 builder.add_node("record_origin_no_extract", record_origin_no_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_origin_no_extract_llm_cfg.json"})  # 原始记录→原始记录编号
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧三分支汇聚（编号权威回填 + 封面回填）
-builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧三并列分支汇聚（透传）
+builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧两并列分支汇聚（透传）
 
 # ---- 阶段四：委托单获取（LIMS type=5，按报告编号结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
@@ -176,11 +174,10 @@ builder.add_edge("stage_source_split", "origin_input_extract")
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("extract_inputs", "structured_extract")
 builder.add_edge("extract_inputs", "cover_extract")
-# 原始记录侧：原始记录数据提取 → （基础数据抽取 / 仪器清单抽取 / 实验数据抽取 三并列，基础数据在最左）
+# 原始记录侧：原始记录数据提取 → （结构化抽取（基础数据+仪器清单） / 实验数据抽取 两并列）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
-builder.add_edge("origin_input_extract", "equipment_extract")
 builder.add_edge("origin_input_extract", "record_origin_no_extract")
-builder.add_edge(["aux_structured_extract", "equipment_extract", "record_origin_no_extract"], "record_extract_group")
+builder.add_edge(["aux_structured_extract", "record_origin_no_extract"], "record_extract_group")
 # 报告侧两条并行分支（基础数据抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
 # 汇聚必须等待编号抽取完成：编号权威值在汇聚节点回填，缺此入边会取到空编号
 builder.add_edge(["number_extract", "structured_extract", "cover_extract"], "report_extract_group")
