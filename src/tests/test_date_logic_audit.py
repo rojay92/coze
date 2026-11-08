@@ -1,4 +1,4 @@
-"""报告日期逻辑审核节点（date_logic_audit）行为约束
+"""日期逻辑审核节点（date_logic_audit）行为约束
 
 覆盖：
 1) 取值只认 reportData + 报告正文兜底，不引用原始记录；

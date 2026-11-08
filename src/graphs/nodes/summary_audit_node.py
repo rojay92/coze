@@ -768,7 +768,7 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
 
 def _parse_date_audit(raw: str) -> Dict[str, Any]:
-    """解析报告日期逻辑审核 JSON（rules + status + suggestions + tsummary），转为审核维度结果"""
+    """解析日期逻辑审核 JSON（rules + status + suggestions + tsummary），转为审核维度结果"""
     payload: Dict[str, Any] = {}
     if isinstance(raw, str) and raw.strip().startswith("{"):
         try:
@@ -776,7 +776,7 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
             if isinstance(parsed_date, dict):
                 payload = parsed_date
         except json.JSONDecodeError:
-            logger.warning("rptDateAudit 非合法 JSON，忽略报告日期逻辑审核结果")
+            logger.warning("rptDateAudit 非合法 JSON，忽略日期逻辑审核结果")
 
     issues: List[str] = []
     rules = payload.get("rules")

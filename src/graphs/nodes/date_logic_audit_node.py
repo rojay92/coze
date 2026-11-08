@@ -1,4 +1,4 @@
-"""审核节点：报告日期逻辑审核（成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）
+"""审核节点：日期逻辑审核（成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）
 
 取值口径：**只从报告的 reportData（结构化抽取）取数，字段为空时用报告正文兜底**，不引用原始记录等其它来源。
 审核规则按报告实际包含的日期动态适配：只有规则两端日期都能解析成功的规则才纳入审核，
@@ -108,7 +108,7 @@ def _build_tsummary(rules: List[Dict[str, Any]], overall: str, present_labels: L
 
 def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> DateLogicAuditOutput:
     """
-    title: 报告日期逻辑审核
+    title: 日期逻辑审核
     desc: 从 reportData 取报告/试验/收样/成型日期（字段为空时用报告正文兜底，不引用原始记录），只有规则两端日期都可解析时才审核；缺失的规则直接跳过且不输出 skipped_rules，一条可比规则都没有时判「通过」并说明本次不进行日期逻辑审核
     """
     ctx = runtime.context
