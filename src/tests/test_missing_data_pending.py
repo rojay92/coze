@@ -6,16 +6,17 @@ import pytest
 
 from graphs.state import (
     CoverAuditInput,
-    InstrumentAuditInput,
     OriginFormatAuditInput,
     RecordCrosscheckInput,
+    RptInstrumentAssembleInput,
     RptInstrumentAuditInput,
     RptStandardAuditInput,
 )
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
 from graphs.nodes.cover_audit_node import cover_audit_node
-from graphs.nodes.instrument_audit_node import instrument_audit_node
+from graphs.nodes.rpt_instrument_assemble_node import rpt_instrument_assemble_node
 from graphs.nodes.rpt_instrument_audit_node import rpt_instrument_audit_node
+from graphs.nodes.lims_fetch_instrument_node import lims_fetch_instrument_node
 from graphs.nodes.rpt_standard_audit_node import rpt_standard_audit_node
 
 
@@ -52,6 +53,7 @@ def test_cover_audit_lims_error_is_pending() -> None:
     """LIMS 封面取数失败：待确认 + reason，comparisons 置空"""
     out = cover_audit_node(
         CoverAuditInput(
+            hasCover="是",
             reportText="检测报告 报告编号 BG20230710001 工程名称 某某工程",
             coverData={"isCover": True},
             limsCoverData={},
@@ -66,15 +68,44 @@ def test_cover_audit_lims_error_is_pending() -> None:
     assert "网络异常" in payload["reason"]
 
 
-def test_instrument_audit_missing_origin_is_pending() -> None:
-    """原始记录未解析出仪器数据：待确认，不判不合规"""
-    out = instrument_audit_node(
-        InstrumentAuditInput(
-            originRecordData={"recordNo": "JL001", "testDate": "2023-07-15"},
-            originTexts=["原始记录 记录编号 JL001 检测日期 2023-07-15 第1页 共1页 检测项目 混凝土抗压强度"],
-            limsEquipmentData={"equipment": []},
-            limsEquipmentStatus={"status": "error", "message": "接口失败"},
+def test_rpt_instrument_assemble_from_report_data() -> None:
+    """报告仪器数据组装：日期归一 + 编号按出现顺序去重，不调用模型/LIMS"""
+    out = rpt_instrument_assemble_node(
+        RptInstrumentAssembleInput(
+            reportData={
+                "testDate": "2023年7月15日",
+                "equipment": [
+                    {"name": "混凝土回弹仪", "no": "ZDJC-IV-FJ0368"},
+                    {"equipmentName": "压力试验机", "equipmentNo": "ZDJC-III-YL0012"},
+                    {"name": "回弹仪（重复）", "no": "ZDJC-IV-FJ0368"},
+                    {"name": "无编号仪器"},
+                ],
+            }
         ),
+        None,
+        _DummyRuntime(),
+    )
+    assert out.checkDate == "2023-07-15"
+    assert out.equipmentCodes == ["ZDJC-IV-FJ0368", "ZDJC-III-YL0012"]
+
+
+def test_rpt_instrument_assemble_empty_report_data() -> None:
+    """报告结构化数据为空：输出空日期与空编号，不报错"""
+    out = rpt_instrument_assemble_node(RptInstrumentAssembleInput(reportData={}), None, _DummyRuntime())
+    assert out.checkDate == ""
+    assert out.equipmentCodes == []
+
+
+def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:
+    """LIMS 取数失败：输出 rptDevAudit 且状态为待确认，不误判通过"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
+        lambda check_date, equipment_codes: {"status": "error", "message": "接口失败", "data": []},
+    )
+    from graphs.state import LimsFetchInstrumentInput
+
+    out = lims_fetch_instrument_node(
+        LimsFetchInstrumentInput(checkDate="2023-07-15", equipmentCodes=["ZDJC-IV-FJ0368"]),
         None,
         _DummyRuntime(),
     )
@@ -82,7 +113,32 @@ def test_instrument_audit_missing_origin_is_pending() -> None:
     assert payload["label"] == "仪器有效性审核"
     assert payload["status"] == "待确认"
     assert payload["instrument_review"] == []
-    assert payload["reason"]
+    assert payload["test_date"] == "2023-07-15"
+    assert payload["equipment_codes"] == ["ZDJC-IV-FJ0368"]
+    assert "接口失败" in payload["reason"]
+
+
+def test_lims_fetch_instrument_success_keeps_pending(monkeypatch) -> None:
+    """LIMS 取到台账也只做取数，不代替审核：仍为待确认并带台账"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
+        lambda check_date, equipment_codes: {
+            "status": "success",
+            "message": "",
+            "data": [{"instrument_id": "ZDJC-IV-FJ0368", "validUntil": "2024-06-30"}],
+        },
+    )
+    from graphs.state import LimsFetchInstrumentInput
+
+    out = lims_fetch_instrument_node(
+        LimsFetchInstrumentInput(checkDate="2023-07-15", equipmentCodes=["ZDJC-IV-FJ0368"]),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptDevAudit)
+    assert payload["status"] == "待确认"
+    assert len(payload["equipment"]) == 1
+    assert payload["lims_status"] == "success"
 
 
 def test_rpt_instrument_audit_lims_error_is_pending() -> None:

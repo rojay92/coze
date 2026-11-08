@@ -55,8 +55,8 @@ class GlobalState(BaseModel):
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
-    checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
-    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表，仪器获取(LIMS)节点输入")
+    checkDate: str = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：原始记录侧由原始记录侧抽取汇聚节点映射，报告侧由报告仪器数据组装节点从 reportData.testDate 归一后产出，仪器获取(LIMS)节点输入")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no），由原始记录基础数据抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
@@ -253,14 +253,13 @@ class OriginInputExtractOutput(BaseModel):
 
 class LimsFetchInstrumentInput(BaseModel):
     """仪器获取(LIMS)节点输入"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自原始记录 testDate")
-    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表，来自原始记录 equipment[].equipmentNo")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自报告仪器数据组装节点的 checkDate（报告 testDate 归一）")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表，来自报告仪器数据组装节点的 equipmentCodes（报告 equipment[].no 去重）")
 
 
 class LimsFetchInstrumentOutput(BaseModel):
     """LIMS 仪器数据获取节点输出"""
-    limsEquipmentData: dict = Field(default={}, description="从 LIMS 获取的仪器设备数据（仪器设备列表及检定有效期）")
-    limsEquipmentStatus: dict = Field(default={}, description="取数状态（status: ok|empty|error，message: 说明），供仪器设备审核区分「没取到」与「确实没有」")
+    rptDevAudit: str = Field(..., description="仪器台账取数结果（JSON 字符串：label + status=待确认 + test_date + equipment_codes + equipment(LIMS 原始台账) + lims_status + overall_summary/reason），仅取数、不做超期与适配判定")
 
 
 class LimsFetchStandardInput(BaseModel):
@@ -362,7 +361,6 @@ class AuxStructuredExtractInput(BaseModel):
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录基础数据抽取节点输出（基础数据 + 仪器清单）"""
     originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图，equipment 已合并正则先验与模型抽取结果且每项仅 name/no），由汇聚节点统一转出 originRecordData")
-    equipmentCodes: List[str] = Field(default=[], description="原始记录仪器编号列表（正则先验 + 模型补全，有序去重），供仪器获取(LIMS)使用")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no 归一），供原始记录侧汇聚节点幂等合并")
 
 
@@ -470,22 +468,15 @@ class DateLogicAuditOutput(BaseModel):
     rptDateAudit: str = Field(..., description="报告日期逻辑审核结果（JSON 字符串：status + audited_dates 实际可解析的日期 + rules[id,name,expected,actual,status,summary] 已审核规则 + suggestions + tsummary）。只有两端日期都可解析的规则才纳入审核，缺失规则不输出；一条可比规则都没有时 status=通过")
 
 
-class InstrumentAuditInput(BaseModel):
-    """仪器有效性审核（原始记录侧）节点输入"""
-    limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（equipment：仪器台账、检定有效期、适用范围）")
-    limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error），非 ok 时不判超期、结论为待确认")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单、testDate 检测日期等）")
-    equipmentList: List[dict] = Field(default=[], description="仪器清单抽取节点产出的仪器明细（与原始记录结构化数据合并比对）")
-    reportData: dict = Field(default={}, description="报告结构化数据（检测日期兜底）")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表（用于文件类型预处理判断）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
-    lyName: Optional[str] = Field(default=None, description="领域名称（判断仪器适配性的样品类型依据）")
-    testName: Optional[str] = Field(default=None, description="检测项目名称（判断仪器适配性的依据）")
+class RptInstrumentAssembleInput(BaseModel):
+    """报告仪器数据组装节点输入"""
+    reportData: dict = Field(default={}, description="报告结构化数据（取 testDate 检测日期与 equipment 仪器清单，用于组装 LIMS 查询入参）")
 
 
-class InstrumentAuditOutput(BaseModel):
-    """仪器有效性审核（原始记录侧）节点输出"""
-    rptDevAudit: str = Field(..., description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
+class RptInstrumentAssembleOutput(BaseModel):
+    """报告仪器数据组装节点输出"""
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），由报告 testDate 归一，无法解析时为空串")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账")
 
 
 class RptInstrumentAuditInput(BaseModel):

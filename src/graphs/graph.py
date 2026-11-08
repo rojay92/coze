@@ -43,7 +43,7 @@ from graphs.nodes.entrust_consistency_node import entrust_consistency_node
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
 from graphs.nodes.stage_multi_split_node import stage_multi_split_node
 # 合规性审核分组
-from graphs.nodes.instrument_audit_node import instrument_audit_node
+from graphs.nodes.rpt_instrument_assemble_node import rpt_instrument_assemble_node
 from graphs.nodes.rpt_instrument_audit_node import rpt_instrument_audit_node
 from graphs.nodes.standard_audit_node import standard_audit_node
 from graphs.nodes.rpt_standard_audit_node import rpt_standard_audit_node
@@ -128,7 +128,7 @@ builder.add_node("stage_multi_split", stage_multi_split_node)
 builder.add_node("coding_rule_fetch", coding_rule_fetch_node)
 builder.add_node("coding_audit", coding_audit_node, metadata={"type": "agent", "llm_cfg": "config/coding_audit_llm_cfg.json"})
 builder.add_node("lims_fetch_instrument", lims_fetch_instrument_node)
-builder.add_node("instrument_audit", instrument_audit_node, metadata={"type": "agent", "llm_cfg": "config/instrument_audit_llm_cfg.json"})
+builder.add_node("rpt_instrument_assemble", rpt_instrument_assemble_node)
 builder.add_node("rpt_instrument_audit", rpt_instrument_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_instrument_audit_llm_cfg.json"})
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
 builder.add_node("standard_audit", standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/standard_audit_llm_cfg.json"})
@@ -228,17 +228,17 @@ builder.add_edge("stage_multi_split", "rpt_instrument_audit")
 # 位置调整仅为语义归位（环境温湿度属原始记录核查范畴），不引入真实数据依赖
 builder.add_edge("date_logic_audit", "record_crosscheck")
 # 分支 3：仪器一致性 → 标准一致性（两者入参均只有 reportData + originRecordData，
-# 不依赖 record_crosscheck / instrument_audit 的输出），**不跟随温湿度逻辑审核移动**，保持自成一支
+# 不依赖 record_crosscheck / lims_fetch_instrument 的输出），**不跟随温湿度逻辑审核移动**，保持自成一支
 builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
 # 分支 2：委托单审核结果透传（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 
-# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点 / 标准 2 节点）
+# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点：报告仪器数据组装→LIMS 取数 / 标准 2 节点）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
 builder.add_edge("coding_rule_fetch", "coding_audit")
-builder.add_edge("stage_compliance_split", "lims_fetch_instrument")
-builder.add_edge("lims_fetch_instrument", "instrument_audit")
+builder.add_edge("stage_compliance_split", "rpt_instrument_assemble")
+builder.add_edge("rpt_instrument_assemble", "lims_fetch_instrument")
 builder.add_edge("stage_compliance_split", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 
@@ -250,8 +250,8 @@ builder.add_edge("qualif_scope_fetch", "qualification_audit")
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
 # 多源分组：三条分支末尾（温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
 builder.add_edge(["record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
-# 合规性分组：三条分支末尾收拢（code/仪器/标准有效性，均非 stage_compliance_split 的直接子节点）
-builder.add_edge(["coding_audit", "instrument_audit", "standard_audit"], "join_compliance")
+# 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）
+builder.add_edge(["coding_audit", "lims_fetch_instrument", "standard_audit"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
 # 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")
