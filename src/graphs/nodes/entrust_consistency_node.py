@@ -30,21 +30,9 @@ _DIMENSIONS: Tuple[Tuple[str, str], ...] = (
 )
 
 
-def _missing_entrust_payload(
-    fetch_state: str,
-    fetch_message: str,
-    fetch_report_no: str,
-    sd: Dict[str, Any],
-    osd: Dict[str, Any],
-) -> Dict[str, Any]:
-    """构造「委托单未取到」的待确认结论（区分接口失败与无数据，不直接判不合规）"""
-    if fetch_state == "error":
-        reason_text: str = f"LIMS 委托单接口取数失败（{fetch_message or '未知错误'}）"
-    else:
-        reason_text = (
-            f"LIMS 未返回委托单数据（报告编号 {fetch_report_no or '未知'}）"
-            "，可能是报告编号不在 LIMS 系统中或委托单尚未录入"
-        )
+def _missing_entrust_payload(sd: Dict[str, Any], osd: Dict[str, Any]) -> Dict[str, Any]:
+    """构造「委托单未取到」的待确认结论（不直接判不合规）"""
+    reason_text: str = "LIMS 未取到委托单结构化数据（接口未返回或委托单缺失），可能不在 LIMS 系统中或委托单尚未录入"
     return {
         "status": MATCH_PENDING,
         "matched": MATCH_PENDING,
@@ -66,7 +54,7 @@ def _missing_entrust_payload(
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单一致性审核
-    desc: 先读取 LIMS 委托单取数状态，取数失败或无委托单数据时降级为待确认并说明原因（不直接判定不合规）；取到委托单时经统一字段适配层把委托单（entrustData）、原始记录（originRecordData）、报告（reportData）映射为同一套字段后交叉比对，重点审核工程信息、委托单位、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
+    desc: 委托单结构化数据为空时降级为待确认并说明原因（不直接判定不合规）；取到委托单时经统一字段适配层把委托单（entrustData）、原始记录（originRecordData）、报告（reportData）映射为同一套字段后交叉比对，重点审核工程信息、委托单位、人员信息、检测项目及日期的一致性，确保业务数据闭环可追溯
     integrations: LIMS系统数据获取
     """
     ctx = runtime.context
@@ -76,18 +64,10 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
     osd: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
-    fetch_status: Dict[str, Any] = state.entrustFetchStatus if isinstance(state.entrustFetchStatus, dict) else {}
-    fetch_state: str = str(fetch_status.get("status") or "").strip()
-    fetch_message: str = str(fetch_status.get("message") or "").strip()
-    fetch_report_no: str = str(fetch_status.get("reportNo") or "").strip()
-
-    # 委托单缺失（结构化数据为空）：区分「接口取数失败」与「接口正常但无委托单数据」，统一降级为待确认
+    # 委托单缺失（结构化数据为空）：降级为待确认，不直接判不合规
     if not has_content(esd):
-        payload: Dict[str, Any] = _missing_entrust_payload(fetch_state, fetch_message, fetch_report_no, sd, osd)
-        logger.warning(
-            "委托单一致性审核：委托单结构化数据为空，判定为待确认（fetchState=%s）",
-            fetch_state,
-        )
+        payload: Dict[str, Any] = _missing_entrust_payload(sd, osd)
+        logger.warning("委托单一致性审核：委托单结构化数据为空，判定为待确认")
         return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))
 
     # 三方结构化数据统一映射为 canonical 字段（映射规则见 assets/canonical_fields.json）
