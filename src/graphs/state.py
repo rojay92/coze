@@ -815,7 +815,7 @@ class StageOriginBasicSyncInput(BaseModel):
 
 
 class StageMultiEntrustSyncInput(BaseModel):
-    """多源数据审核-委托单一致性分支对齐节点输入（透传，不消费字段）"""
+    """多源数据审核-委托单审核结果透传节点输入（透传，不消费字段）"""
 
 
 
