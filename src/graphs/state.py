@@ -480,7 +480,7 @@ class DateLogicAuditOutput(BaseModel):
 
 
 class InstrumentAuditInput(BaseModel):
-    """仪器设备审核（原始记录侧）节点输入"""
+    """仪器有效性审核（原始记录侧）节点输入"""
     limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（equipment：仪器台账、检定有效期、适用范围）")
     limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error），非 ok 时不判超期、结论为待确认")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单、testDate 检测日期等）")
@@ -493,12 +493,12 @@ class InstrumentAuditInput(BaseModel):
 
 
 class InstrumentAuditOutput(BaseModel):
-    """仪器设备审核（原始记录侧）节点输出"""
+    """仪器有效性审核（原始记录侧）节点输出"""
     DevAudit: str = Field(..., description="原始记录仪器设备审核结果（JSON 字符串：file_name + status + test_date + instrument_review + overall_summary）")
 
 
 class RptInstrumentAuditInput(BaseModel):
-    """仪器设备审核（报告侧）节点输入"""
+    """原始记录仪器一致性审核（报告侧）节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单、testDate 检测日期）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测日期兜底）")
     limsEquipmentData: dict = Field(default={}, description="LIMS 仪器设备数据（检定有效期、适用范围，全量模式使用）")
@@ -509,12 +509,12 @@ class RptInstrumentAuditInput(BaseModel):
 
 
 class RptInstrumentAuditOutput(BaseModel):
-    """仪器设备审核（报告侧）节点输出"""
+    """原始记录仪器一致性审核（报告侧）节点输出"""
     rptDevAudit: str = Field(..., description="报告仪器设备审核结果（JSON 字符串：一致性模式 status/matched/orgDev/rptDev/summary；全量模式 matched 为适配性｜有效性组合）")
 
 
 class StandardAuditInput(BaseModel):
-    """标准规范审核（原始记录侧）节点输入"""
+    """标准有效性审核（原始记录侧）节点输入"""
     limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards：标准规范及状态），作为原始记录标准审核对象")
     limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时不判现行/废止、结论为待确认")
     reportData: dict = Field(default={}, description="报告结构化数据（取样品编号等检测信息）")
@@ -526,12 +526,12 @@ class StandardAuditInput(BaseModel):
 
 
 class StandardAuditOutput(BaseModel):
-    """标准规范审核（原始记录侧）节点输出"""
+    """标准有效性审核（原始记录侧）节点输出"""
     StdAudit: str = Field(..., description="原始记录标准审核结果（JSON 字符串：file_name + status + standard_review + overall_summary）")
 
 
 class RptStandardAuditInput(BaseModel):
-    """标准规范审核（报告侧）节点输入"""
+    """原始记录标准一致性审核（报告侧）节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
     reportText: str = Field(default="", description="报告全文文本（标准编号正则兜底）")
     StdAudit: str = Field(default="", description="原始记录标准审核结果（JSON 字符串），有 standard_review 时报告侧只做一致性比对")
@@ -545,7 +545,7 @@ class RptStandardAuditInput(BaseModel):
 
 
 class RptStandardAuditOutput(BaseModel):
-    """标准规范审核（报告侧）节点输出"""
+    """原始记录标准一致性审核（报告侧）节点输出"""
     rptStdAudit: str = Field(..., description="报告标准审核结果（JSON 字符串：一致性模式 status/matched/orgStd/rptStd/summary；全量模式 status/summary/details）")
     rptJudgAudit: str = Field(default="", description="判定依据审核结果（JSON 字符串）：有原始记录时为 status/orgJudg/rptJudg/matched(一致|不一致)/summary；无原始记录时为 status/matched(适配｜有效|不适配｜有效|适配｜已作废)/orgJudg=无原始记录文件/rptJudg/summary")
 

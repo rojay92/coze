@@ -1,4 +1,4 @@
-"""审核节点：仪器设备审核（原始记录侧，大模型实现）"""
+"""审核节点：仪器有效性审核（原始记录侧，大模型实现）"""
 import json
 import logging
 import os
@@ -210,7 +210,7 @@ def instrument_audit_node(
     runtime: Runtime[Context],
 ) -> InstrumentAuditOutput:
     """
-    title: 仪器设备审核（原始记录）
+    title: 仪器有效性审核
     desc: 调用大模型审核原始记录中使用的仪器设备，依据 LIMS 检定有效期判断是否超期、依据仪器适用范围判断是否适配检测项目，输出 DevAudit JSON；没有原始记录、原始记录全部无效、原始记录未解析出仪器数据或 LIMS 仪器台账取不到时均不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """

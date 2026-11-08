@@ -1,4 +1,4 @@
-"""标准规范审核节点（原始记录侧）：调用大模型判断标准有效性、适配性，输出 StdAudit JSON"""
+"""标准有效性审核节点（原始记录侧）：调用大模型判断标准有效性、适配性，输出 StdAudit JSON"""
 import json
 import logging
 import os
@@ -174,7 +174,7 @@ def standard_audit_node(
     runtime: Runtime[Context],
 ) -> StandardAuditOutput:
     """
-    title: 标准规范审核（原始记录）
+    title: 标准有效性审核
     desc: 调用大模型审核原始记录中的检测依据标准，判断标准是否废止/即将废止、是否适配样品类型，输出 StdAudit JSON；LIMS 标准台账取不到、原始记录缺失或原始记录文件无效时不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
