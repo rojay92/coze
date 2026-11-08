@@ -1,4 +1,4 @@
-"""原始记录结构化抽取节点：一次大模型调用同时产出基础数据与仪器清单（正则结果作为先验）"""
+"""原始记录基础数据抽取节点：一次大模型调用同时产出基础数据与仪器清单（正则结果作为先验）"""
 import logging
 from typing import Any, Dict, List
 
@@ -39,7 +39,7 @@ def aux_structured_extract_node(
     state: AuxStructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> AuxStructuredExtractOutput:
     """
-    title: 原始记录结构化抽取（基础数据+仪器清单）
+    title: 原始记录基础数据抽取（含仪器清单）
     desc: 一次大模型调用同时产出基础数据与仪器清单：先按"主要仪器设备名称及编号"锚点做零 token 正则抽取，把命中结果作为先验清单注入提示词，模型保留先验并补全其余仪器；输出 originBaseData（含合并后的 equipment）、equipmentCodes、equipmentList，供原始记录侧汇聚与仪器获取(LIMS)使用。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
@@ -47,7 +47,7 @@ def aux_structured_extract_node(
 
     # 没有原始记录 / 原始记录全部无效：直接跳过，不调用大模型、不输出任何结构化结果
     if not origin_text_available(state.originTexts):
-        logger.info("未提供有效原始记录，跳过原始记录结构化抽取")
+        logger.info("未提供有效原始记录，跳过原始记录基础数据抽取")
         return _empty_output()
 
     # 仪器正则先验只用已解析全文（保留表格结构）；基础抽取沿用"已解析文本 > 知识库"策略
@@ -82,7 +82,7 @@ def aux_structured_extract_node(
         anchor_chars=AUX_ANCHOR_CHARS,
     )
     logger.info(
-        "原始记录结构化抽取输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
+        "原始记录基础数据抽取输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
         len(original_record_text),
         len(excerpt_text),
         (1 - len(excerpt_text) / max(1, len(original_record_text))) * 100,
@@ -99,10 +99,10 @@ def aux_structured_extract_node(
         },
     )
     if llm_error:
-        logger.error("原始记录结构化抽取调用大模型失败: %s", llm_error)
+        logger.error("原始记录基础数据抽取调用大模型失败: %s", llm_error)
 
     if not isinstance(result, dict) or result.get("raw"):
-        logger.warning(f"原始记录结构化抽取未返回有效JSON: {str(result)[:200]}")
+        logger.warning(f"原始记录基础数据抽取未返回有效JSON: {str(result)[:200]}")
         result = {}
 
     record_data: Any = result.get("originRecordData") or {}

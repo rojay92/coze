@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录结构化抽取（基础数据+仪器清单）/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）
+流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录基础数据抽取（含仪器清单）/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -92,8 +92,8 @@ builder.add_node("structured_extract", structured_extract_node, metadata={"type"
 # ---- 阶段三：报告编号抽取（报告数据提取下游，与封面抽取并列；编号多值不再分流） ----
 builder.add_node("number_extract", number_extract_node, metadata={"type": "agent", "llm_cfg": "config/number_extract_llm_cfg.json"})
 builder.add_node("cover_extract", cover_extract_node, metadata={"type": "agent", "llm_cfg": "config/cover_extract_llm_cfg.json"})  # 报告→封面抽取（与编号抽取/基础数据抽取三并列，均在报告数据提取下游）
-builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据+仪器清单（一次调用，正则先验注入；与实验数据并列，位于最左）
-# 原始记录抽取并行两兄弟：结构化抽取（基础数据+仪器清单） / 实验数据
+builder.add_node("aux_structured_extract", aux_structured_extract_node, metadata={"type": "agent", "llm_cfg": "config/aux_structured_extract_llm_cfg.json"})  # 原始记录→基础数据（含仪器清单，一次调用，正则先验注入；与实验数据并列，位于最左）
+# 原始记录抽取并行两兄弟：基础数据抽取（含仪器清单） / 实验数据
 builder.add_node("record_origin_no_extract", record_origin_no_extract_node, metadata={"type": "agent", "llm_cfg": "config/record_origin_no_extract_llm_cfg.json"})  # 原始记录→原始记录编号
 builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧三分支汇聚（编号权威回填 + 封面回填）
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧两并列分支汇聚（透传）
@@ -174,7 +174,7 @@ builder.add_edge("stage_source_split", "origin_input_extract")
 builder.add_edge("extract_inputs", "number_extract")
 builder.add_edge("extract_inputs", "structured_extract")
 builder.add_edge("extract_inputs", "cover_extract")
-# 原始记录侧：原始记录数据提取 → （结构化抽取（基础数据+仪器清单） / 实验数据抽取 两并列）
+# 原始记录侧：原始记录数据提取 → （基础数据抽取（含仪器清单） / 实验数据抽取 两并列）
 builder.add_edge("origin_input_extract", "aux_structured_extract")
 builder.add_edge("origin_input_extract", "record_origin_no_extract")
 builder.add_edge(["aux_structured_extract", "record_origin_no_extract"], "record_extract_group")
