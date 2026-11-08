@@ -224,7 +224,7 @@ builder.add_edge("stage_multi_split", "date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
 builder.add_edge("stage_multi_split", "rpt_instrument_audit")
 # 分支 1：温湿度逻辑审核只挂到「日期逻辑审核」之后（串行）。
-# 入参只有 reportData + originRecordData / entrustData（不消费 rptDateAudit），
+# 入参只有 reportData + originRecordData（两路结构化数据，原始记录温湿度原文由 originRecordData 携带的文本引用提供），
 # 位置调整仅为语义归位（环境温湿度属原始记录核查范畴），不引入真实数据依赖
 builder.add_edge("date_logic_audit", "record_crosscheck")
 # 分支 3：仪器一致性 → 标准一致性（两者入参均只有 reportData + originRecordData，

@@ -5,6 +5,7 @@ import pytest
 
 from graphs.state import RecordCrosscheckInput
 from graphs.nodes import record_crosscheck_node as rcc_module
+from graphs.nodes._env_source import ENV_FILE_NAMES_KEY, ENV_TEXT_REFS_KEY
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
 from tools.env_condition_extract import (
     MATCH_BAD,
@@ -124,8 +125,8 @@ def test_env_audit_parts_aggregation() -> None:
     assert env_audit_parts([]) == ([], [], "")
 
 
-def test_record_crosscheck_outputs_tep_audit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """原始记录一致性审核节点需同时输出 originRecordAudit 与 tepAudit"""
+def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """温湿度逻辑审核节点只输出 originTepAudit，原文经 originRecordData 的文本引用下发"""
     extracted: List[Dict[str, Any]] = [
         finalize_item(
             {
@@ -147,14 +148,15 @@ def test_record_crosscheck_outputs_tep_audit(monkeypatch: pytest.MonkeyPatch) ->
     out = record_crosscheck_node(
         RecordCrosscheckInput(
             reportData={},
-            entrustData={},
-            originRecordData={},
-            originTexts=["环境条件：温度 21℃ 湿度 55%RH"],
+            originRecordData={
+                ENV_TEXT_REFS_KEY: ["环境条件：温度 21℃ 湿度 55%RH"],
+                ENV_FILE_NAMES_KEY: ["原始记录A.pdf"],
+            },
         ),
         None,
         _DummyRuntime(),
     )
-    assert len(out.tepAudit) == 1
-    assert out.tepAudit[0].file_name == "原始记录A.pdf"
-    assert out.tepAudit[0].status == STATUS_PASS
-    assert out.tepAudit[0].temp_match == MATCH_OK
+    assert len(out.originTepAudit) == 1
+    assert out.originTepAudit[0].file_name == "原始记录A.pdf"
+    assert out.originTepAudit[0].status == STATUS_PASS
+    assert out.originTepAudit[0].temp_match == MATCH_OK

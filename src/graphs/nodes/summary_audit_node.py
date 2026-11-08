@@ -986,7 +986,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；环境条件（温湿度）审核结果 tepAudit 由原始记录一致性审核节点输出，此处原样透传并计入原始记录一致性审核子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContexAudit）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1061,11 +1061,11 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 11 个子维度审核结果
     std_dim = _parse_std_audit(state.rptStdAudit, state.originStdAudit)
     dev_dim = _parse_dev_audit(state.rptDevAudit, state.originDevAudit)
-    # 原始记录一致性审核：三方结构化比对结果 + 环境条件（温湿度）审核结论合并为同一子维度
-    env_issues, env_pending, env_status = env_audit_parts(state.tepAudit)
-    env_items: List[TepAuditItem] = list(state.tepAudit or [])
-    record_dim = _merge_env_dim(
-        _parse_crosscheck_audit(state.originRecordAudit), env_issues, env_pending, env_status
+    # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
+    env_issues, env_pending, env_status = env_audit_parts(state.originTepAudit)
+    env_items: List[TepAuditItem] = list(state.originTepAudit or [])
+    record_dim: Dict[str, Any] = (
+        _merge_env_dim({}, env_issues, env_pending, env_status) if env_items else {}
     )
     # 判定依据审核（原始记录标准一致性审核节点输出）：有原始记录计入「原始记录一致性审核」，无原始记录计入「标准适配及废止审核」
     judg_payload: Dict[str, Any] = _parse_judg_audit(state.originJudgAudit)
@@ -1198,7 +1198,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         state.rptCoverAudit,
         state.rptNoAudit,
         state.entrustAudit,
-        state.originRecordAudit,
     )
     if failure_hint:
         rpt_result = f"{rpt_result}；{failure_hint}"
@@ -1223,7 +1222,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         originJudgAudit=state.originJudgAudit,
-        tepAudit=env_items,
+        originTepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),

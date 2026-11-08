@@ -101,7 +101,7 @@ _FAIL_WORDS = ("不通过", "不一致", "不合规", "无效", "超期", "异�
 _WARN_WORDS = ("待确认", "无法判定", "需确认", "待核实", "跳过")
 
 # 环境条件（温湿度）审核结果字段：结构为对象数组，需专用解析
-_ENV_FIELD = "tepAudit"
+_ENV_FIELD = "originTepAudit"
 
 # 判定依据审核结果字段：结构为对象，按有无原始记录归属不同子维度
 _JUDG_FIELD = "originJudgAudit"
@@ -128,8 +128,8 @@ _DIM_GROUPS: List[tuple] = [
             ("委托单一致性审核", ["entrustAudit"], ["entrustAudit"]),
             (
                 "原始记录一致性审核",
-                ["originRecordAudit", _ENV_FIELD],
-                ["originRecordAudit", _ENV_FIELD],
+                [_ENV_FIELD],
+                [_ENV_FIELD],
             ),
             ("日期逻辑审核", ["rptDateAudit"], ["DateAudit"]),
         ],
@@ -296,7 +296,7 @@ def _issues_of(raw: Any) -> List[str]:
 
 
 def _field_status(state: ReportWebviewInput, field: str) -> str:
-    """取字段状态：tepAudit 为对象数组，走专用解析"""
+    """取字段状态：originTepAudit 为对象数组，走专用解析"""
     raw = getattr(state, field, "")
     if field == _ENV_FIELD:
         items = raw if isinstance(raw, list) else []
@@ -306,7 +306,7 @@ def _field_status(state: ReportWebviewInput, field: str) -> str:
 
 
 def _field_issues(state: ReportWebviewInput, field: str) -> List[str]:
-    """取字段问题清单：tepAudit 为对象数组，走专用解析"""
+    """取字段问题清单：originTepAudit 为对象数组，走专用解析"""
     raw = getattr(state, field, "")
     if field == _ENV_FIELD:
         items = raw if isinstance(raw, list) else []
@@ -316,7 +316,7 @@ def _field_issues(state: ReportWebviewInput, field: str) -> List[str]:
 
 
 def _field_pending(state: ReportWebviewInput, field: str) -> List[str]:
-    """取字段待确认原因：tepAudit 为对象数组，走专用解析"""
+    """取字段待确认原因：originTepAudit 为对象数组，走专用解析"""
     raw = getattr(state, field, "")
     if field == _ENV_FIELD:
         items = raw if isinstance(raw, list) else []

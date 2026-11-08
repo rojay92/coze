@@ -275,7 +275,7 @@ def _worst(values: List[float], lower: Optional[float], upper: Optional[float]) 
 
 
 def finalize_item(extracted: Dict[str, Any], fallback_name: str) -> Dict[str, Any]:
-    """把模型抽取结果补全为标准 tepAudit 条目（判定、限值、原因均由代码生成）"""
+    """把模型抽取结果补全为标准 originTepAudit 条目（判定、限值、原因均由代码生成）"""
     file_name = str(extracted.get("file_name") or fallback_name or "").strip()
     standard_source = str(extracted.get("standard_source") or "").strip()
     temp_required = str(extracted.get("temp_required") or "").strip()
@@ -335,7 +335,7 @@ def _item_field(item: Any, key: str, default: Any = "") -> Any:
 
 
 def to_dicts(items: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
-    """把 tepAudit 条目统一转成 dict 列表（渲染层使用）"""
+    """把 originTepAudit 条目统一转成 dict 列表（渲染层使用）"""
     result: List[Dict[str, Any]] = []
     for item in items or []:
         if isinstance(item, dict):
@@ -348,7 +348,7 @@ def to_dicts(items: Optional[Iterable[Any]]) -> List[Dict[str, Any]]:
 
 
 def env_audit_parts(items: Optional[Iterable[Any]]) -> Tuple[List[str], List[str], str]:
-    """把 tepAudit 条目汇总为 (问题清单, 需确认清单, 维度状态)"""
+    """把 originTepAudit 条目汇总为 (问题清单, 需确认清单, 维度状态)"""
     issues: List[str] = []
     pending: List[str] = []
     statuses: List[str] = []

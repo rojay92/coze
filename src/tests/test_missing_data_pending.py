@@ -36,21 +36,17 @@ def _payload(raw: str) -> Dict[str, Any]:
     return data
 
 
-def test_record_crosscheck_missing_origin_is_pending() -> None:
-    """原始记录结构化数据为空：待确认、不产出不合规比对项"""
+def test_env_audit_without_env_source_is_empty() -> None:
+    """原始记录结构化数据未携带温湿度原文：不产出任何温湿度条目（不判断）"""
     out = record_crosscheck_node(
         RecordCrosscheckInput(
             reportData={"reportNo": "BG20230710001", "testStandards": ["GB 50204-2015"]},
-            entrustData={"reportNo": "BG20230710001"},
             originRecordData={},
         ),
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.originRecordAudit)
-    assert payload["status"] == "待确认"
-    assert payload["comparisons"] == []
-    assert payload["reason"]
+    assert out.originTepAudit == []
 
 
 def test_cover_audit_lims_error_is_pending() -> None:
