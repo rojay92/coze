@@ -39,7 +39,7 @@ def aux_structured_extract_node(
     state: AuxStructuredExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> AuxStructuredExtractOutput:
     """
-    title: 原始记录基础数据抽取（含仪器清单）
+    title: 原始记录基础数据抽取
     desc: 一次大模型调用同时产出基础数据与仪器清单：先按"主要仪器设备名称及编号"锚点做零 token 正则抽取，把命中结果作为先验清单注入提示词，模型保留先验并补全其余仪器；输出 originBaseData（含合并后的 equipment）、equipmentCodes、equipmentList，供原始记录侧汇聚与仪器获取(LIMS)使用。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """

@@ -14,7 +14,7 @@
 | cover_extract | `nodes/cover_extract_node.py` | agent | 报告封面抽取（与结构化抽取并列，位于编号抽取之后）：**仅当入参 `hasCover` 等于 true 时才执行封面抽取**，`hasCover=false`（或空/其他非 true 取值）直接跳过、不调用大模型并返回 `coverStatus=no_cover`；执行时取报告首页开头片段（约 3000 字）**一次大模型调用**判断是否为检测报告封面并抽取封面字段（`reportNo`/`engName`/`entrustUnit`/`sampleName`/`sampleNo`/`specification`/`manufacturer`/`entrustDate`/`testDate`/`archivesName`/`issueDate`/`testUnit`/`testCategory`），输出 `coverData`（含 `isCover`）+ `coverStatus`（ok/no_cover/skipped/error）；空文本/异常均降级不阻断 | - | `config/cover_extract_llm_cfg.json`（档位 `lite`，输出预算 1500 tokens） |
 | report_extract_group | `nodes/report_extract_group_node.py` | task | 报告侧（编号抽取/基础数据抽取/封面抽取）汇聚节点：把同一父节点（`extract_inputs`）的三条并行分支（`number_extract` / `structured_extract` / `cover_extract`）用一条汇聚边收拢，先用编号抽取产出的统一变量**权威覆盖** `reportData` 的 `reportNo`/`entrustNo`/`taskNo`/`sampleNo` 并重建 `numberDetail`，再把封面抽取结果中报告侧**为空**的基础字段回填到 `reportData`（`reportNo`/`engName`/`entrustUnit`/`sampleName`/`sampleNo`/`entrustDate`/`testDate`/`archivesName`/`issueDate`/`testUnit`/`testCategory`，不覆盖已有值），同时输出 `reportData`/`coverData`/`ok`；封面缺失或失败时原样透传。**输入变量为画布展示显式声明，仅保留 12 个报告侧核心字段（lyName/hasCover/testName/reportfiles/checkDate/reportText/reportId/reportNo/entrustNo/taskNo/sampleNo/reportData），其余原始记录侧/LIMS/入参校验/入库/委托单/审核结果类变量已全部剔除**；并输出封面 vs 正文编号一致性留痕（`reportData.numberConflict`） | - | - |
 | record_extract_group | `nodes/record_extract_group_node.py` | task | **原始记录侧抽取汇聚**：原始记录侧三个并列细项抽取（基础数据/仪器清单/实验数据）之后的汇聚节点。输入 `originBaseData` + `equipmentList`，负责：①从 `originBaseData.testDate` 映射 `checkDate`（YYYY-MM-DD）供仪器获取(LIMS)使用；②**将 `equipmentList` 合并到 `originBaseData.equipment` 去重后统一转出为 `originRecordData`**（下游一致性/日期/仪器审核统一读该键）。作用是把**同一父节点**的并行子节点用一条汇聚边收拢（平台校验器硬性要求），同时解决并行时序导致的合并失效问题 | - | - |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取（含仪器清单）】与实验数据（原始记录编号）并列（位于最左）：按"已解析文本 > 知识库"取基础抽取文本，同时用 `originTexts` 全文做**正则仪器先验**（锚点段落 + "仪器编号"单元格，零 token），把先验清单注入提示词后**一次大模型调用**同时产出基础数据与仪器清单，节点内合并去重（先验编号原样保留、模型补名称/型号/检定信息与先验外仪器）；输出 `originBaseData`（equipment 已含合并结果）、`equipmentCodes`、`equipmentList`；文本为空时直接返回空结果、不调用 LLM | - | `config/aux_structured_extract_llm_cfg.json` |
+| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取】与实验数据（原始记录编号）并列（位于最左）：按"已解析文本 > 知识库"取基础抽取文本，同时用 `originTexts` 全文做**正则仪器先验**（锚点段落 + "仪器编号"单元格，零 token），把先验清单注入提示词后**一次大模型调用**同时产出基础数据与仪器清单，节点内合并去重（先验编号原样保留、模型补名称/型号/检定信息与先验外仪器）；输出 `originBaseData`（equipment 已含合并结果）、`equipmentCodes`、`equipmentList`；文本为空时直接返回空结果、不调用 LLM | - | `config/aux_structured_extract_llm_cfg.json` |
 | entrust_fetch | `nodes/entrust_fetch_node.py` | task | 委托单获取（LIMS type=5）：按报告编号（`reportNo` → 请求体 `{"reportCode": 编号}`）调用 LIMS 系统接口（校验版工作流 `dzm_lims_http_request_test`，`_LIMS_TEST_WORKFLOW_ID`，type=5）获取委托单**结构化数据**，出参字段为 `entrustInfo`（JSON 字符串，内含 code/data/msg，取 `data` 内业务字段），将 LIMS 中文 key 映射为英文驼峰，并按业务约定标准字段固定下发 `entrustData`（24 字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate，缺失补空串；同时保留 projectName/testUnit/constructionUnits/archivesName/detectionStandards/entrustNo/entrustDate/testParams 等英文兼容键，未映射中文键丢弃）。委托单存在性由 `entrustData` 是否有有效内容判定；同时输出取数状态 `entrustFetchStatus`（`{status: ok/empty/error, message, reportNo}`），LIMS 未返回时 24 字段全为空串并优雅降级，下游据此区分「取数失败」与「业务缺失」。位于两侧抽取汇聚之后、四类分组之前 | - | - |
 | record_origin_no_extract | `nodes/record_origin_no_extract_node.py` | agent | 原始记录**编号**抽取（与原始记录基础数据抽取并行）：从原始记录全文抽取原始记录编号/报告编号/委托编号/任务编号/样品编号五类编号，输出 `originNo`（取首个非空原始记录编号）与 `originNoData` 对象（五类编号汇总），禁止编造；原文为空时不调 LLM | - | `config/record_origin_no_extract_llm_cfg.json` |
 | cover_lims_fetch | `nodes/cover_lims_fetch_node.py` | task | 节点入参 `reportNo`（报告编号，节点内映射为 LIMS 请求体 reportCode：全角转半角/去噪前缀/去空白），以 `{"reportCode": 值}` 调用资源库工作流 `dzm_lims_http_request_test`（type=3）获取 LIMS 封面并字段化，输出 `limsCoverData`/`coverLimsStatus`（ok/empty/error），重试/超时/缓存由 `_workflow_runner` 统一负责且失败不阻断；位置已后置到 `doc_slice` 之后（报告基础信息审核之后、报告封面内容审核之前），仍晚于委托单获取；**入参 `hasCover` 为否（false/否/空）时在入口短路，返回 `coverLimsStatus={status:"skipped"}`，不发起任何 LIMS 调用（`hasCover` 口径由 `nodes/_cover_flag.py` 统一）** | - | - |
@@ -76,7 +76,7 @@
   - 报告侧：structured_extract(报告基础数据抽取 + **报告入库 report_records**，复用编号抽取产物) ∥ cover_extract(报告封面抽取，产出 coverData)
     → report_extract_group(汇聚：编号权威回填 + 封面缺失字段回填，单条 list 边收拢三路)
   - 原始记录侧：origin_input_extract(**原始记录数据提取**，产出 originTexts/originLibrary)
-    → **并行两兄弟（同层，结构化抽取在最左）**：aux_structured_extract(原始记录基础数据抽取（含仪器清单）) ∥ record_origin_no_extract(原始记录编号)
+    → **并行两兄弟（同层，结构化抽取在最左）**：aux_structured_extract(原始记录基础数据抽取，同时产出仪器清单) ∥ record_origin_no_extract(原始记录编号)
     → record_extract_group(透传汇聚，单条 list 边收拢)
 → report_extract_group 与 record_extract_group **同层并列**，分别直接连边到 entrust_fetch(委托单获取, LIMS type=10 结构化；分册分页连续性只记录到 reportPartsStatus，不阻断流程) →
 
@@ -104,7 +104,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 - **抽取职责合并（方案B）**：原 `standard_extract`（检测依据标准）节点已合并入 `structured_extract`；封面判断与字段抽取已**再次拆分为独立节点 `cover_extract`**（编号唯一时与 `structured_extract` 并列，报告侧两路并行），`structured_extract` SP 已删除封面章节与 `coverData` 输出
 - **报告入库前置**：报告入库（report_records 表）已合并入 `structured_extract` 节点，失败时记录警告并继续；原始记录入库节点（`aux_db_store`）已删除（原始记录不再写 `original_record_records` 表）
 - **关联键 reportId 归属**：现已改由公共上游 `extract_inputs`（报告数据提取）唯一产出（`RP` + 报告文本 md5 前16位，跨进程稳定），下游**只读不写**——`structured_extract`（入库 `report_id`）与 `aux_structured_extract`（`originRecordData.reportId`）读到同一个值；`number_extract` 不再产出 reportId。**注意：任何与产出节点同层的并行节点都不能再写 reportId，否则触发 `InvalidUpdateError: At key 'reportId'`**
-- **并行结构（现状）**：`input_validate` 通过后 → `stage_source_split`（源数据提取）→ 两路并列：报告侧 `extract_inputs` → `number_extract ∥ structured_extract ∥ cover_extract` 三路并行，与 原始记录侧 `origin_input_extract`（再并行「原始记录基础数据抽取（含仪器清单）/ 实验数据 两并列」）；报告编号多值不再分流；`structured_extract` 不消费编号（编号为暂定值），权威编号在 `report_extract_group` 回填
+- **并行结构（现状）**：`input_validate` 通过后 → `stage_source_split`（源数据提取）→ 两路并列：报告侧 `extract_inputs` → `number_extract ∥ structured_extract ∥ cover_extract` 三路并行，与 原始记录侧 `origin_input_extract`（再并行「原始记录基础数据抽取/ 实验数据 两并列」）；报告编号多值不再分流；`structured_extract` 不消费编号（编号为暂定值），权威编号在 `report_extract_group` 回填
 - **并行汇聚硬约束（实测）**：①**同一父节点**下的多个并行子节点必须用**一条**汇聚边 `add_edge([子1, 子2], 汇聚节点)` 收拢，分别 `add_edge(子i, target)` 会被校验器拒绝；②**不同父节点**的分支**不要**混在同一条 list 边里（会被判为“同一父节点多分支”），但它们可以各自独立 `add_edge` 连到同一个目标。当前实现：各侧先用 `report_extract_group` / `record_extract_group` 收拢本侧兄弟，再由两条独立边共同指向 `entrust_fetch`
 - **条件边约束（实测）**：同一源节点若要扇出到多个目标，不能复用同一个 path 函数（报 `Branch with name ... already exists`），需为每条条件边定义独立的 path 函数
 - 全局前置取数：`input_validate → stage_source_split → { [extract_inputs → number_extract ∥ structured_extract ∥ cover_extract] ∥ [origin_input_extract → aux_structured_extract ∥ record_origin_no_extract] }`，两侧各经 group 透传后汇合于 `entrust_fetch`；报告编号多值不改变路径（按首个编号继续）
@@ -338,6 +338,8 @@ join_basic ∥ join_multi ∥ join_compliance ∥ stage_qualification_sync → e
 
 - **[已完成] 节点显示名回退为「原始记录基础数据抽取」**：合并后的节点标题由「原始记录结构化抽取（基础数据+仪器清单）」改为「原始记录基础数据抽取（含仪器清单）」，业务逻辑、一次调用策略、输入输出与 DAG 结构均不变（仍同时产出 `originBaseData`/`equipmentCodes`/`equipmentList`）。
 
+- **[已完成] 合并节点标题精确为 10 字「原始记录基础数据抽取」**：去掉括号说明后画布标题为 10 个汉字；节点仍为一次调用同时产出基础数据与仪器清单（`originBaseData`/`equipmentCodes`/`equipmentList`），逻辑与 DAG 不变。
+
 ## 测试与验证
 
 ### 离线契约测试（不调用外部服务）
@@ -456,7 +458,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | 节点 | 原输入 | 现输入 | 实现 |
 |------|--------|--------|------|
 | structured_extract | 已有瘦身 | 不变 | `field_level_excerpt` + 候选表 |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取（含仪器清单）】与实验数据（原始记录编号）并列（位于最左）：按"已解析文本 > 知识库"取基础抽取文本，同时用 `originTexts` 全文做**正则仪器先验**（锚点段落 + "仪器编号"单元格，零 token），把先验清单注入提示词后**一次大模型调用**同时产出基础数据与仪器清单，节点内合并去重（先验编号原样保留、模型补名称/型号/检定信息与先验外仪器）；输出 `originBaseData`（equipment 已含合并结果）、`equipmentCodes`、`equipmentList`；文本为空时直接返回空结果、不调用 LLM | - | `config/aux_structured_extract_llm_cfg.json` |
+| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取】与实验数据（原始记录编号）并列（位于最左）：按"已解析文本 > 知识库"取基础抽取文本，同时用 `originTexts` 全文做**正则仪器先验**（锚点段落 + "仪器编号"单元格，零 token），把先验清单注入提示词后**一次大模型调用**同时产出基础数据与仪器清单，节点内合并去重（先验编号原样保留、模型补名称/型号/检定信息与先验外仪器）；输出 `originBaseData`（equipment 已含合并结果）、`equipmentCodes`、`equipmentList`；文本为空时直接返回空结果、不调用 LLM | - | `config/aux_structured_extract_llm_cfg.json` |
 | record_origin_no_extract | 上限 60000 | 开头 4000 + 锚点 4000 + 结尾 1000 | `field_level_excerpt` |
 | number_extract | 锚点失效回退 60000 | 回退上限 **12000**（常量 `NUMBER_FALLBACK_LIMIT`） | 锚点优先不变 |
 | context_audit | `clip_for_llm` 上限 60000 | 已抽取取值的**全部出现位置窗口**（±160 字符，上限 16000） | 新增 `_anchor_helper.value_occurrence_excerpt` + `_key_values_for_occurrence()`；无命中回退 16000 |
