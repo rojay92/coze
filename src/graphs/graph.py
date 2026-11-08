@@ -36,6 +36,8 @@ from graphs.nodes.stage_basic_split_node import stage_basic_split_node
 from graphs.nodes.stage_origin_basic_link_node import stage_origin_basic_link_node
 from graphs.nodes.stage_rpt_basic_link_node import stage_rpt_basic_link_node
 from graphs.nodes.stage_origin_basic_sync_node import stage_origin_basic_sync_node
+from graphs.nodes.stage_multi_date_sync_node import stage_multi_date_sync_node
+from graphs.nodes.stage_multi_entrust_sync_node import stage_multi_entrust_sync_node
 from graphs.nodes.join_rpt_basic_node import join_rpt_basic_node
 # 多源数据审核分组
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
@@ -143,6 +145,8 @@ builder.add_node("stage_qualification_link", stage_qualification_link_node)
 
 # ---- 阶段六：分组汇聚 + 汇总 ----
 builder.add_node("stage_origin_basic_sync", stage_origin_basic_sync_node)
+builder.add_node("stage_multi_date_sync", stage_multi_date_sync_node)
+builder.add_node("stage_multi_entrust_sync", stage_multi_entrust_sync_node)
 builder.add_node("join_rpt_basic", join_rpt_basic_node)
 builder.add_node("join_basic", join_basic_node)
 builder.add_node("join_multi", join_multi_node)
@@ -224,13 +228,21 @@ builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 builder.add_edge("stage_multi_split", "date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
 builder.add_edge("stage_multi_split", "record_crosscheck")
+# 原始记录仪器一致性审核挂在「原始记录一致性审核」之后（串行）：
+# 该节点入参只有 reportData + originRecordData（不消费 instrument_audit / record_crosscheck 的输出），
+# 位置调整仅为语义归位（仪器一致性属原始记录一致性范畴），不引入真实数据依赖
+builder.add_edge("record_crosscheck", "rpt_instrument_audit")
+# 分支对齐占位（透传）：日期/委托单两支各补 1 个占位节点，使三条分支末尾节点深度一致。
+# 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」，
+# 原始记录分支串了 rpt_instrument_audit 后深度为 2，故另两支各补 1 个透传节点对齐（不产生任何数据）
+builder.add_edge("date_logic_audit", "stage_multi_date_sync")
+builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 
-# 合规性审核分组：stage_compliance_split → 3 条等长 2 节点分支
+# 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点 / 标准 3 节点）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
 builder.add_edge("coding_rule_fetch", "coding_audit")
 builder.add_edge("stage_compliance_split", "lims_fetch_instrument")
 builder.add_edge("lims_fetch_instrument", "instrument_audit")
-builder.add_edge("instrument_audit", "rpt_instrument_audit")
 builder.add_edge("stage_compliance_split", "lims_fetch_standard")
 builder.add_edge("lims_fetch_standard", "standard_audit")
 builder.add_edge("standard_audit", "rpt_standard_audit")
@@ -241,8 +253,10 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-builder.add_edge(["date_logic_audit", "entrust_consistency", "record_crosscheck"], "join_multi")
-builder.add_edge(["coding_audit", "rpt_instrument_audit", "rpt_standard_audit"], "join_compliance")
+# 多源分组：三条分支末尾（对齐占位 / 对齐占位 / 仪器一致性）放进同一条 list 边收拢
+builder.add_edge(["stage_multi_date_sync", "stage_multi_entrust_sync", "rpt_instrument_audit"], "join_multi")
+# 合规性分组：三条分支末尾收拢（code/仪器/标准，均非 stage_compliance_split 的直接子节点）
+builder.add_edge(["coding_audit", "instrument_audit", "rpt_standard_audit"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
 # 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")

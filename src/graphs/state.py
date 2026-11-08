@@ -822,6 +822,16 @@ class StageOriginBasicSyncInput(BaseModel):
 
 
 
+class StageMultiDateSyncInput(BaseModel):
+    """多源数据审核-日期逻辑分支对齐节点输入（透传，不消费字段）"""
+
+
+
+class StageMultiEntrustSyncInput(BaseModel):
+    """多源数据审核-委托单一致性分支对齐节点输入（透传，不消费字段）"""
+
+
+
 class JoinRptBasicInput(BaseModel):
     """报告基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
