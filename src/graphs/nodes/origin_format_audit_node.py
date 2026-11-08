@@ -121,7 +121,7 @@ def origin_format_audit_node(
 ) -> OriginFormatAuditOutput:
     """
     title: 原始记录内容格式审核
-    desc: 对原始记录全文审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」，审核结果置为待确认（不再判不合规）并给出 reason；没有原始记录或原始记录全部无效时直接跳过，contexAudit 输出空、InvalidOrg 标记为 0
+    desc: 对原始记录全文审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」，审核结果置为待确认（不再判不合规）并给出 reason；没有原始记录或原始记录全部无效时直接跳过，originContextAudit 输出空、InvalidOrg 标记为 0
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -142,7 +142,7 @@ def origin_format_audit_node(
     if not origin_valid:
         logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
         return OriginFormatAuditOutput(
-            contexAudit="",
+            originContextAudit="",
             InvalidOrg='{"status": "0"}',
         )
 
@@ -159,7 +159,7 @@ def origin_format_audit_node(
     except Exception as exc:
         logger.exception("原始记录内容格式审核调用大模型失败")
         return OriginFormatAuditOutput(
-            contexAudit=_payload(
+            originContextAudit=_payload(
                 file_name,
                 STATUS_PENDING,
                 [],
@@ -191,6 +191,6 @@ def origin_format_audit_node(
         '{"status": "0"}' if (status == STATUS_INVALID or invalid_file) else '{"status": "1"}'
     )
     return OriginFormatAuditOutput(
-        contexAudit=_payload(file_name, status, items, overall, reason),
+        originContextAudit=_payload(file_name, status, items, overall, reason),
         InvalidOrg=invalid_org,
     )

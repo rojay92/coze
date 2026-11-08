@@ -271,7 +271,7 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.contexAudit)
+    payload = _payload(out.originContextAudit)
     assert payload["status"] == "待确认"
     assert payload["non_compliant_items"] == []
     assert "无效原始记录文件" in payload["reason"]

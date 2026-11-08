@@ -1035,7 +1035,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             cover_dim["reason"] = str(cover_payload.get("reason", "") or "").strip()
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
-    origin_contex_payload = _parse_contex_audit(state.contexAudit)
+    origin_contex_payload = _parse_contex_audit(state.originContextAudit)
     rpt_contex_payload = _parse_contex_audit(state.rptContexAudit)
     origin_contex_issues = _contex_issues(origin_contex_payload)
     rpt_contex_issues = _contex_issues(rpt_contex_payload)
@@ -1218,7 +1218,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDateAudit=str(state.rptDateAudit or ""),
         DateAudit=_extract_issues(date_r),
         rptContexAudit=contex_final_json,
-        contexAudit=str(state.contexAudit or ""),
+        originContextAudit=str(state.originContextAudit or ""),
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         originJudgAudit=state.originJudgAudit,
