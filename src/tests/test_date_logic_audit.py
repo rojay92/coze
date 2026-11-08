@@ -1,21 +1,31 @@
 """日期逻辑审核节点（date_logic_audit）行为约束
 
 覆盖：
-1) 取值只认 reportData + 报告正文兜底，不引用原始记录；
+1) 取值只用 reportData / originRecordData / entrustData 三份结构化数据（报告优先，其次原始记录，再次委托单），
+   报告正文入参 reportText 已移除；
 2) 只有规则两端日期都可解析才纳入审核，缺失规则不输出 skipped_rules；
-3) 一条可比规则都没有时判「通过」，并在 tsummary 说明本次不进行日期逻辑审核。
+3) 一条可比规则都没有时判「通过」，并在 tsummary 说明本次不进行日期逻辑审核；
+4) 委托日期（来自委托单）参与 R6/R7/R8 三条先后逻辑规则。
 """
 import json
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
 from graphs.state import DateLogicAuditInput
 
 
-def _run(report_data: Dict[str, Any], report_text: str = "") -> Dict[str, Any]:
+def _run(
+    report_data: Dict[str, Any],
+    origin_record_data: Optional[Dict[str, Any]] = None,
+    entrust_data: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     output = date_logic_audit_node(
-        DateLogicAuditInput(reportData=report_data, reportText=report_text),
+        DateLogicAuditInput(
+            reportData=report_data,
+            originRecordData=origin_record_data or {},
+            entrustData=entrust_data or {},
+        ),
         {},
         SimpleNamespace(context=None),
     )
@@ -34,8 +44,9 @@ def test_only_report_date_passes_with_explanatory_tsummary() -> None:
     assert payload["status"] == "通过"
     assert payload["rules"] == []
     assert payload["audited_dates"] == {"报告日期": "2026-07-31"}
+    assert payload["date_sources"] == {"报告日期": "报告"}
     assert payload["tsummary"] == (
-        "报告中仅包含报告日期，不存在可相互比较的日期组合，本次不进行日期逻辑审核"
+        "三份数据中仅包含报告日期，不存在可相互比较的日期组合，本次不进行日期逻辑审核"
     )
 
 
@@ -45,7 +56,7 @@ def test_no_date_at_all_passes_with_other_explanatory_tsummary() -> None:
     assert payload["status"] == "通过"
     assert payload["rules"] == []
     assert payload["audited_dates"] == {}
-    assert payload["tsummary"] == "报告中未提取到可审核的日期，本次不进行日期逻辑审核"
+    assert payload["tsummary"] == "未从报告、原始记录、委托单中提取到可审核的日期，本次不进行日期逻辑审核"
 
 
 def test_skipped_rules_field_removed() -> None:
@@ -58,7 +69,7 @@ def test_skipped_rules_field_removed() -> None:
     assert payload["status"] == "通过"
 
 
-def test_all_dates_present_audits_five_rules() -> None:
+def test_all_report_dates_present_audits_five_rules() -> None:
     payload = _run(
         {
             "formDate": "2026-07-08",
@@ -70,7 +81,7 @@ def test_all_dates_present_audits_five_rules() -> None:
 
     assert _rule_ids(payload) == ["R1", "R2", "R3", "R4", "R5"]
     assert payload["status"] == "通过"
-    assert payload["tsummary"] == "报告实际包含的日期所涉规则（R1、R2、R3、R4、R5）先后逻辑均符合要求"
+    assert payload["tsummary"] == "实际取到的日期所涉规则（R1、R2、R3、R4、R5）先后逻辑均符合要求"
 
 
 def test_violation_detected_and_suggested() -> None:
@@ -78,20 +89,71 @@ def test_violation_detected_and_suggested() -> None:
 
     assert payload["status"] == "不通过"
     assert _rule_ids(payload) == ["R3"]
-    assert "试验日期 2026-08-05 晚于 报告日期 2026-07-31" in (
+    assert "试验日期 2026-08-05（报告）晚于 报告日期 2026-07-31（报告）" in (
         payload["rules"][0].get("summary") or ""
     )
     assert "核实试验日期不晚于报告日期" in payload["suggestions"]
 
 
-def test_text_fallback_when_structured_date_missing() -> None:
-    """结构化字段为空时用报告正文兜底，不从其它来源取数"""
-    payload = _run({}, "……报告日期：2026年7月31日……")
+def test_report_text_input_removed_and_three_sources_available() -> None:
+    """reportText 入参已删除，originRecordData / entrustData 已加入"""
+    fields = DateLogicAuditInput.model_fields
+    assert "reportText" not in fields
+    assert "reportData" in fields
+    assert "originRecordData" in fields
+    assert "entrustData" in fields
 
-    assert payload["audited_dates"] == {"报告日期": "2026年7月31日"}
-    assert "报告中仅包含报告日期" in payload["tsummary"]
+
+def test_origin_record_supplies_test_date_when_report_missing() -> None:
+    """报告缺试验日期时，用原始记录 testDate 补全并参与 R3"""
+    payload = _run(
+        {"reportDate": "2026-07-31"},
+        origin_record_data={"testDate": "2026年7月20日"},
+    )
+
+    assert payload["audited_dates"]["试验日期"] == "2026年7月20日"
+    assert payload["date_sources"]["试验日期"] == "原始记录"
+    assert _rule_ids(payload) == ["R3"]
+    assert payload["status"] == "通过"
 
 
-def test_origin_record_date_no_longer_used() -> None:
-    """原「原始记录试验日期」兜底已移除：入参不再接受该来源"""
-    assert "originRecordData" not in DateLogicAuditInput.model_fields
+def test_entrust_supplies_dates_and_audits_entrust_rules() -> None:
+    """委托单提供委托日期/成型日期/收样日期，参与 R6/R7/R8 判定"""
+    payload = _run(
+        {"testDate": "2026-07-20", "reportDate": "2026-07-31"},
+        entrust_data={
+            "entrustDate": "2026-07-01",
+            "moldingDate": "2026-07-02",
+            "sampleReceiveTime": "2026-07-03",
+        },
+    )
+
+    assert payload["date_sources"]["委托日期"] == "委托单"
+    assert payload["date_sources"]["成型日期"] == "委托单"
+    assert payload["date_sources"]["收样日期"] == "委托单"
+    assert set(_rule_ids(payload)) == {"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"}
+    assert payload["status"] == "通过"
+
+
+def test_entrust_date_after_receive_date_flagged() -> None:
+    """委托日期晚于收样日期 → R6 不通过"""
+    payload = _run(
+        {"reportDate": "2026-07-31"},
+        entrust_data={"entrustDate": "2026-07-10", "sampleReceiveTime": "2026-07-03"},
+    )
+
+    assert payload["status"] == "不通过"
+    assert _rule_ids(payload) == ["R2", "R6", "R8"]
+    assert payload["rules"][1]["status"] == "不通过"
+    assert "核实委托日期不晚于收样日期" in payload["suggestions"]
+
+
+def test_report_value_takes_priority_over_entrust() -> None:
+    """同一日期报告有值时优先用报告，委托单只作兜底"""
+    payload = _run(
+        {"receiveDate": "2026-07-09", "reportDate": "2026-07-31"},
+        entrust_data={"sampleReceiveTime": "2026-07-03"},
+    )
+
+    assert payload["audited_dates"]["收样日期"] == "2026-07-09"
+    assert payload["date_sources"]["收样日期"] == "报告"

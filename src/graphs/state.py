@@ -459,7 +459,8 @@ class RecordCrosscheckOutput(BaseModel):
 class DateLogicAuditInput(BaseModel):
     """日期逻辑审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据(成型日期/收样日期/检测日期/报告日期)")
-    reportText: str = Field(default="", description="报告全文（用于兜底抽取成型日期、收样日期）")
+    originRecordData: dict = Field(default={}, description="原始记录结构化数据(testDate/testStartDate 作为试验日期兜底来源)")
+    entrustData: dict = Field(default={}, description="委托单结构化数据(entrustDate/moldingDate/sampleReceiveTime 作为委托日期/成型日期/收样日期来源)")
 
 
 class DateLogicAuditOutput(BaseModel):
