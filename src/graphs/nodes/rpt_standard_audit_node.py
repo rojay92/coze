@@ -1,4 +1,4 @@
-"""标准规范审核节点（报告侧）：调用大模型审核报告中的检测依据标准，输出 rptStdAudit JSON"""
+"""原始记录标准一致性审核节点（报告侧）：调用大模型审核报告中的检测依据标准，输出 rptStdAudit JSON"""
 import json
 import logging
 import re
@@ -514,7 +514,7 @@ def rpt_standard_audit_node(
     runtime: Runtime[Context],
 ) -> RptStandardAuditOutput:
     """
-    title: 标准规范审核（报告）
+    title: 原始记录标准一致性审核
     desc: 调用大模型审核报告中的检测依据标准；原始记录已有标准审核结论时只判断两侧标准是否一致，否则判断标准是否废止/即将废止及是否适配样品类型，输出 rptStdAudit JSON；两侧均无标准编号、LIMS 标准台账取不到或模型无法判定时不进行审核，结论输出待确认并说明原因（reason）；报告自身未标注标准编号仍判不合规
     integrations: 大语言模型
     """

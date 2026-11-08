@@ -1,4 +1,4 @@
-"""审核节点：仪器设备审核（报告侧，大模型实现）"""
+"""审核节点：原始记录仪器一致性审核（报告侧，大模型实现）"""
 import json
 import logging
 from typing import Any, Dict, List
@@ -193,7 +193,7 @@ def rpt_instrument_audit_node(
     runtime: Runtime[Context],
 ) -> RptInstrumentAuditOutput:
     """
-    title: 仪器设备审核（报告）
+    title: 原始记录仪器一致性审核
     desc: 调用大模型审核报告中的仪器设备；原始记录已有仪器数据时只判断两侧仪器是否一致，否则判断报告仪器是否超期、是否适配检测项目，输出 rptDevAudit JSON；两侧均无仪器数据、LIMS 仪器台账取不到或模型无法判定时不进行审核，结论输出待确认并说明原因（reason），不判不合规
     integrations: 大语言模型
     """
