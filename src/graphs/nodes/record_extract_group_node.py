@@ -58,7 +58,7 @@ def record_extract_group_node(
 ) -> RecordExtractGroupOutput:
     """
     title: 原始记录侧抽取汇聚
-    desc: 汇聚原始记录侧各细项抽取（基础数据/仪器清单/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用、映射 standardCodes 供标准数据获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
+    desc: 汇聚原始记录侧各细项抽取（基础数据/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用、映射 standardCodes 供标准数据获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
     integrations:
     """
     # 从原始记录基础数据中映射规范化检测日期，并统一转出 originRecordData 供下游使用
@@ -67,7 +67,7 @@ def record_extract_group_node(
         base_data = {}
     check_date = _normalize_date(base_data.get("testDate")) if base_data else ""
 
-    # 将仪器清单合并到 originRecordData.equipment（仅保留 name/no），按编号去重
+    # 将 originRecordData.equipment 归一为仅 name/no，按编号去重（仪器清单已在抽取节点内合并）
     existing_eq = base_data.get("equipment")
     merged_equipment: List[Dict[str, str]] = []
     seen_codes: set = set()
@@ -77,17 +77,10 @@ def record_extract_group_node(
                 code = str(it.get("equipmentNo") or it.get("no") or "").strip()
                 name = str(it.get("equipmentName") or it.get("name") or "").strip()
                 if code:
+                    if code in seen_codes:
+                        continue
                     seen_codes.add(code)
                 merged_equipment.append({"name": name, "no": code})
-    eq_list = state.equipmentList or []
-    if isinstance(eq_list, list):
-        for it in eq_list:
-            if isinstance(it, dict):
-                code = str(it.get("equipmentNo") or it.get("no") or "").strip()
-                name = str(it.get("equipmentName") or it.get("name") or "").strip()
-                if code and code not in seen_codes:
-                    seen_codes.add(code)
-                    merged_equipment.append({"name": name, "no": code})
     if merged_equipment:
         base_data = dict(base_data)
         base_data["equipment"] = merged_equipment

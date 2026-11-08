@@ -16,7 +16,6 @@ from graphs.nodes._equipment_extract_helper import (
     merge_equipment,
     prior_text,
     regex_extract,
-    to_equipment_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -29,7 +28,7 @@ AUX_ANCHOR_CHARS = 3000
 
 def _empty_output() -> AuxStructuredExtractOutput:
     """空原始记录时的统一输出：不产生任何结构化数据与仪器清单"""
-    return AuxStructuredExtractOutput(originBaseData={}, equipmentList=[])
+    return AuxStructuredExtractOutput(originBaseData={})
 
 
 def aux_structured_extract_node(
@@ -37,7 +36,7 @@ def aux_structured_extract_node(
 ) -> AuxStructuredExtractOutput:
     """
     title: 原始记录基础数据抽取
-    desc: 一次大模型调用同时产出基础数据与仪器清单：先按"主要仪器设备名称及编号"锚点做零 token 正则抽取，把命中结果作为先验清单注入提示词，模型保留先验并补全其余仪器；输出 originBaseData（含合并后的 equipment）与 equipmentList，供原始记录侧汇聚与原始记录仪器审核使用。仪器编号列表(equipmentCodes)与检测日期(checkDate)的组装统一由「报告仪器数据组装」节点从报告数据(reportData)产出，本节点不再输出 equipmentCodes。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 一次大模型调用同时产出基础数据与仪器清单：先按"主要仪器设备名称及编号"锚点做零 token 正则抽取，把命中结果作为先验清单注入提示词，模型保留先验并补全其余仪器；输出 originBaseData（含合并后的 equipment），供原始记录侧汇聚与原始记录仪器审核使用；不再单独输出 equipmentList（与 originBaseData.equipment 完全重复）。仪器编号列表(equipmentCodes)与检测日期(checkDate)的组装统一由「报告仪器数据组装」节点从报告数据(reportData)产出，本节点不再输出 equipmentCodes。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -129,7 +128,4 @@ def aux_structured_extract_node(
     else:
         record_data = {}
 
-    return AuxStructuredExtractOutput(
-        originBaseData=record_data,
-        equipmentList=to_equipment_list(merged_items),
-    )
+    return AuxStructuredExtractOutput(originBaseData=record_data)

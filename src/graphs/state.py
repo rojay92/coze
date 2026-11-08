@@ -67,7 +67,6 @@ class GlobalState(BaseModel):
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
-    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no），由原始记录基础数据抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段 → 候选值/页码/来源 + 预装配的人员、仪器、标准数组 + 覆盖率），供结构化抽取做「映射式」抽取")
@@ -368,7 +367,6 @@ class AuxStructuredExtractInput(BaseModel):
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录基础数据抽取节点输出（基础数据 + 仪器清单）"""
     originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图，equipment 已合并正则先验与模型抽取结果且每项仅 name/no），由汇聚节点统一转出 originRecordData")
-    equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no 归一），供原始记录侧汇聚节点幂等合并")
 
 
 class CoverAuditInput(BaseModel):
@@ -754,7 +752,6 @@ class ReportExtractGroupOutput(BaseModel):
 class RecordExtractGroupInput(BaseModel):
     """原始记录侧抽取汇聚节点输入"""
     originBaseData: Optional[dict] = Field(default=None, description="原始记录基础结构化数据（由原始记录基础数据抽取节点产出）")
-    equipmentList: List[Dict[str, str]] = Field(default=[], description="原始记录仪器清单明细（由仪器清单抽取节点产出，在汇聚时合并到 originRecordData）")
 
 
 class RecordExtractGroupOutput(BaseModel):
