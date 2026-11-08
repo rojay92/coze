@@ -443,7 +443,7 @@ class EntrustConsistencyInput(BaseModel):
 
 class EntrustConsistencyOutput(BaseModel):
     """委托单一致性审核节点输出"""
-    entrustAudit: str = Field(..., description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary,fieldKey,sourceKeys,normalized]，字段经 assets/canonical_fields.json 统一映射后比对）")
+    entrustAudit: str = Field(..., description="委托单一致性审核结果（JSON 字符串：status+matched+summary+comparisons[dimension,matched,status,summary,reportValue,originValue,entrustValue]）：按固定 17 个字段逐项比对三方数据，任一份存在即要求三份都有且一致，缺失或不同判为不一致，三份都没有则不审核")
 
 
 class RecordCrosscheckInput(BaseModel):
