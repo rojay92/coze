@@ -1,4 +1,4 @@
-"""审核节点：原始记录一致性审核（canonical 三方交叉比对 + 环境条件温湿度符合性审核）"""
+"""审核节点：温湿度逻辑审核（环境条件温湿度符合性 + 保留 canonical 三方交叉比对输出 originRecordAudit）"""
 import json
 import logging
 from typing import Any, Dict, List, Tuple
@@ -72,8 +72,8 @@ def _audit_env_condition(
 
 def record_crosscheck_node(state: RecordCrosscheckInput, config: RunnableConfig, runtime: Runtime[Context]) -> RecordCrosscheckOutput:
     """
-    title: 原始记录一致性审核
-    desc: 对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后做交叉比对，重点审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息在三方之间的一致性，确保业务数据闭环可追溯；原始记录结构化数据缺失（未提供文件或解析失败）时不进行审核，结论输出待确认并说明原因，不判不合规。同时逐份原始记录审核环境条件：抽取实际温度/湿度记录与该记录检测依据条款中的温湿度要求原文，判断实际值是否落在标准允许上下限内，实际值或标准要求取不到时不进行判断（结论为需确认），多时段记录取最差，结果输出到 tepAudit
+    title: 温湿度逻辑审核
+    desc: 主职责是环境条件温湿度逻辑审核——逐份原始记录抽取实际温度/湿度记录，并与该记录检测依据条款中的温湿度要求原文比对，判断实际值是否落在标准允许上下限内；实际值或标准要求取不到时不进行判断（结论为需确认），多时段记录取最差，结果输出到 tepAudit。同一节点仍保留原始记录三方交叉比对：对原始记录（originRecordData）、报告（reportData）、委托单（entrustData）三方结构化数据经统一字段适配层映射后交叉比对，审核检测结果、检测标准、仪器设备、检测参与人员及日期等关键信息的一致性；原始记录结构化数据缺失（未提供文件或解析失败）时不进行比对，结论待确认并说明原因，结果输出到 originRecordAudit
     """
     ctx = runtime.context
 

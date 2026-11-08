@@ -224,11 +224,11 @@ builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
 builder.add_edge("rpt_cover_audit", "join_rpt_basic")
 builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
-# 多源数据审核分组：stage_multi_split →（日期逻辑审核 / 委托单一致性审核 / 原始记录一致性审核 三并列）
+# 多源数据审核分组：stage_multi_split →（日期逻辑审核 / 委托单一致性审核 / 温湿度逻辑审核 三并列）
 builder.add_edge("stage_multi_split", "date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
 builder.add_edge("stage_multi_split", "record_crosscheck")
-# 原始记录仪器一致性审核挂在「原始记录一致性审核」之后（串行）：
+# 原始记录仪器一致性审核挂在「温湿度逻辑审核」之后（串行）：
 # 该节点入参只有 reportData + originRecordData（不消费 instrument_audit / record_crosscheck 的输出），
 # 位置调整仅为语义归位（仪器一致性属原始记录一致性范畴），不引入真实数据依赖
 builder.add_edge("record_crosscheck", "rpt_instrument_audit")
