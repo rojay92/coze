@@ -8,7 +8,7 @@ from graphs.nodes._layout_extract_helper import (
 )
 from graphs.nodes.format_audit_node import (
     _resolve_layout_missing,
-    _to_contex_payload,
+    _to_content_payload,
 )
 
 
@@ -91,7 +91,7 @@ def test_payload_status_passes_when_only_layout_issue_suppressed() -> None:
         ],
         "status": "不通过",
     }
-    payload = _to_contex_payload(result, [], False, {"线路长度": ["5.2公里"]})
+    payload = _to_content_payload(result, [], False, {"线路长度": ["5.2公里"]})
     body = json.loads(json.dumps(payload, ensure_ascii=False))
     assert body["status"] == "通过"
     assert body["non_compliant_items"] == []

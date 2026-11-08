@@ -5,7 +5,7 @@ from graphs.nodes.format_audit_node import (
     _empty_slot_items,
     _merge_empty_slot_items,
     _reclassify_missing_field_items,
-    _to_contex_payload,
+    _to_content_payload,
 )
 
 # 线上原样样本中的三处空槽
@@ -85,7 +85,7 @@ def test_payload_reports_format_issue_not_missing_field() -> None:
             }
         ],
     }
-    payload = _to_contex_payload(result, _empty_slot_items(_TEXT))
+    payload = _to_content_payload(result, _empty_slot_items(_TEXT))
     items = payload["non_compliant_items"]
     assert payload["status"] == "不通过"
     assert len(items) == 1

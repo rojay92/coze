@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 from graphs.nodes.format_audit_node import (
     _collapse_repeated_items,
     _infer_type,
-    _to_contex_payload,
+    _to_content_payload,
 )
 
 PAGE_ITEM_TEMPLATE: Dict[str, str] = {"field": "页码", "match": "不通过"}
@@ -93,7 +93,7 @@ def test_other_types_are_not_merged() -> None:
     assert len(merged) == 2
 
 
-def test_to_contex_payload_drops_model_footer_items() -> None:
+def test_to_content_payload_drops_model_footer_items() -> None:
     """模型侧的页脚标注类页码条目一律丢弃，页码结论只来自确定性规则"""
     result: Dict[str, Any] = {
         "status": "不通过",
@@ -103,13 +103,13 @@ def test_to_contex_payload_drops_model_footer_items() -> None:
             {"field": "页码", "type": "页码异常", "match": "不通过", "summary": "本页实际第4页，页脚标5"},
         ],
     }
-    payload = _to_contex_payload(result, [])
+    payload = _to_content_payload(result, [])
     page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
     assert page_items == []
     assert payload["status"] == "通过"
 
 
-def test_to_contex_payload_keeps_rule_page_item() -> None:
+def test_to_content_payload_keeps_rule_page_item() -> None:
     """规则侧产出的页码结论不受模型侧过滤影响，仍然保留且只一条"""
     result: Dict[str, Any] = {
         "status": "不通过",
@@ -125,7 +125,7 @@ def test_to_contex_payload_keeps_rule_page_item() -> None:
             "summary": "页码标注与实际页序不一致（共 3 页，如 第2页）",
         }
     ]
-    payload = _to_contex_payload(result, rule_items)
+    payload = _to_content_payload(result, rule_items)
     page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
     assert len(page_items) == 1
     assert "页码标注与实际页序不一致" in str(page_items[0]["summary"])
@@ -169,7 +169,7 @@ def test_spaced_total_page_text_detected_without_type() -> None:
     assert merged[0]["type"] == "页眉页脚异常"
 
 
-def test_to_contex_payload_drops_order_only_items() -> None:
+def test_to_content_payload_drops_order_only_items() -> None:
     """端到端：仅描述页脚书写先后的条目应被剔除，不再以「合并成一条」的形式输出"""
     result: Dict[str, Any] = {
         "status": "不通过",
@@ -183,12 +183,12 @@ def test_to_contex_payload_drops_order_only_items() -> None:
             for _ in range(3)
         ],
     }
-    payload = _to_contex_payload(result)
+    payload = _to_content_payload(result)
     assert payload["non_compliant_items"] == []
     assert payload["status"] == "通过"
 
 
-def test_to_contex_payload_keeps_real_page_issue_and_drops_order_noise() -> None:
+def test_to_content_payload_keeps_real_page_issue_and_drops_order_noise() -> None:
     """端到端：混有真实页码值错条目时，顺序噪声剔除、真实问题保留并重排 aNo"""
     result: Dict[str, Any] = {
         "status": "不通过",
@@ -207,7 +207,7 @@ def test_to_contex_payload_keeps_real_page_issue_and_drops_order_noise() -> None
             },
         ],
     }
-    payload = _to_contex_payload(result)
+    payload = _to_content_payload(result)
     items = payload["non_compliant_items"]
     assert len(items) == 1
     assert items[0]["type"] == "页码异常"

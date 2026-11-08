@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 # 参与复核的审核结果来源：（状态字段名, 中文名）
 SOURCES: Tuple[Tuple[str, str], ...] = (
-    ("rptContexAudit", "文档内容格式审核"),
+    ("rptContentAudit", "文档内容格式审核"),
     ("originContextAudit", "原始记录内容格式审核"),
     ("rptContextAudit", "报告上下文一致性审核"),
     ("rptCoverAudit", "封面内容审核"),
@@ -86,17 +86,17 @@ def evidence_guard_node(
     ctx = runtime.context
 
     # 先取原值兜底：任一来源解析失败时原样透传，保证下游行为不变
-    rpt_contex = str(state.rptContexAudit or "")
-    contex = str(state.originContextAudit or "")
-    rpt_context = str(state.rptContextAudit or "")
+    rpt_content = str(state.rptContentAudit or "")
+    content = str(state.originContextAudit or "")
+    rpt_contentt = str(state.rptContextAudit or "")
     rpt_cover = str(state.rptCoverAudit or "")
     rpt_no = str(state.rptNoAudit or "")
     no_audit = str(state.NoAudit or "")
 
     raw_list: List[Tuple[str, str, str]] = [
-        ("rptContexAudit", "文档内容格式审核", rpt_contex),
-        ("originContextAudit", "原始记录内容格式审核", contex),
-        ("rptContextAudit", "报告上下文一致性审核", rpt_context),
+        ("rptContentAudit", "文档内容格式审核", rpt_content),
+        ("originContextAudit", "原始记录内容格式审核", content),
+        ("rptContextAudit", "报告上下文一致性审核", rpt_contentt),
         ("rptCoverAudit", "封面内容审核", rpt_cover),
         ("rptNoAudit", "报告编号编码审核", rpt_no),
         ("NoAudit", "原始记录编号编码审核", no_audit),
@@ -169,9 +169,9 @@ def evidence_guard_node(
     )
 
     return EvidenceGuardOutput(
-        rptContexAudit=guarded.get("rptContexAudit", rpt_contex),
-        originContextAudit=guarded.get("originContextAudit", contex),
-        rptContextAudit=guarded.get("rptContextAudit", rpt_context),
+        rptContentAudit=guarded.get("rptContentAudit", rpt_content),
+        originContextAudit=guarded.get("originContextAudit", content),
+        rptContextAudit=guarded.get("rptContextAudit", rpt_contentt),
         rptCoverAudit=guarded.get("rptCoverAudit", rpt_cover),
         rptNoAudit=guarded.get("rptNoAudit", rpt_no),
         NoAudit=guarded.get("NoAudit", no_audit),

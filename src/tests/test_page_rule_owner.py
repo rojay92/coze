@@ -15,7 +15,7 @@ from graphs.nodes.format_audit_node import (
     _is_page_continuity_item,
     _page_number_items,
     _rule_based_items,
-    _to_contex_payload,
+    _to_content_payload,
 )
 
 BODY_TEMPLATE = "第{p}页正文：检测依据、检测数据与结论说明，各页内容互不相同，编号{p}。"
@@ -121,7 +121,7 @@ def test_payload_keeps_only_rule_conclusion_for_page_continuity() -> None:
             },
         ]
     }
-    payload = _to_contex_payload(model_result, extra_items=_rule_based_items(report), table_fields={})
+    payload = _to_content_payload(model_result, extra_items=_rule_based_items(report), table_fields={})
     items = payload["non_compliant_items"]
     joined = " ".join(str(item.get("summary", "")) for item in items)
     # 模型同源结论被丢弃，只剩规则的一条

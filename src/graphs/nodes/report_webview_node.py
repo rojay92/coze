@@ -116,8 +116,8 @@ _DIM_GROUPS: List[tuple] = [
             ("封面内容审核", ["rptCoverAudit"], ["rptCoverAudit"]),
             (
                 "文档内容格式审核",
-                ["rptContexAudit", "originContextAudit"],
-                ["rptContexAudit", "originContextAudit"],
+                ["rptContentAudit", "originContextAudit"],
+                ["rptContentAudit", "originContextAudit"],
             ),
             ("上下文一致性审核", ["rptContextAudit"], ["rptContextAudit"]),
         ],

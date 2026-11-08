@@ -18,7 +18,7 @@ from graphs.nodes._extract_quality_helper import (
     verify_and_fill_empty_slots,
 )
 from graphs.nodes._input_extract_helper import render_pdf_page_png, _parse_slot_inner
-from graphs.nodes.format_audit_node import _to_contex_payload, _rule_based_items
+from graphs.nodes.format_audit_node import _to_content_payload, _rule_based_items
 
 BASE_LINE = "【第1页】\n万家丽路南侧，全线长度约 9981.918 米（含 ），电力隧道全线沿韶山路布置。"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -102,7 +102,7 @@ def test_unverified_slot_item_suppressed_on_unverified_page():
     """空括号条目所在页被标记「待核实空槽」→ 整页抽取不可靠，抑制该条（不留待确认噪音）"""
     slots = find_empty_slots(BASE_LINE)
     quality = page_quality_report(BASE_LINE, [], slots, 0, slots)
-    payload = _to_contex_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=quality)
+    payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=quality)
     assert payload["non_compliant_items"] == []
     assert payload["status"] == "待确认"
 
@@ -112,7 +112,7 @@ def test_true_missing_still_fails_without_residual_signal():
     clean_quality = page_quality_report(BASE_LINE, [], find_empty_slots(BASE_LINE), 0, None)
     clean_quality["pages"][0]["flags"] = []
     clean_quality["suspect_pages"] = []
-    payload = _to_contex_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=clean_quality)
+    payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=clean_quality)
     items = payload["non_compliant_items"]
     assert len(items) == 1
     assert items[0]["match"] == "不通过"

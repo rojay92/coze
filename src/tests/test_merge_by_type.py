@@ -147,11 +147,11 @@ if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
 
 
-def test_merge_contex_audit_output_shape() -> None:
-    """端到端：_merge_contex_audit 输出按 type 合并后的 rptContexAudit"""
+def test_merge_content_audit_output_shape() -> None:
+    """端到端：_merge_content_audit 输出按 type 合并后的 rptContentAudit"""
     import json as _json
 
-    from graphs.nodes.summary_audit_node import _merge_contex_audit
+    from graphs.nodes.summary_audit_node import _merge_content_audit
 
     format_payload: Dict[str, Any] = {
         "status": "不通过",
@@ -162,7 +162,7 @@ def test_merge_contex_audit_output_shape() -> None:
             {"type": "页码异常", "field": "页码", "summary": "全文未标注页码", "page": ""},
         ],
     }
-    output = _json.loads(_merge_contex_audit(format_payload, ""))
+    output = _json.loads(_merge_content_audit(format_payload, ""))
     items = output["non_compliant_items"]
     assert output["total_count"] == 4
     assert len(items) == 2

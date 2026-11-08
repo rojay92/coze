@@ -2024,7 +2024,7 @@ def strip_cover_page(text: str) -> str:
     return stripped if stripped.strip() else text
 
 
-def _to_contex_payload(
+def _to_content_payload(
     result: Dict[str, Any],
     extra_items: List[Dict[str, str]] | None = None,
     has_cover: bool = False,
@@ -2033,7 +2033,7 @@ def _to_contex_payload(
     report_text: str = "",
     candidates: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    """将大模型审核结果转换为 rptContexAudit 结构化对象（non_compliant_items + status）
+    """将大模型审核结果转换为 rptContentAudit 结构化对象（non_compliant_items + status）
 
     table_fields / extraction_quality 非空时对「字段缺失/空括号空项」类条目做真假缺失交叉校验（E）。
     """
@@ -2146,7 +2146,7 @@ def _build_chunked_payload(
 ) -> Dict[str, Any]:
     """分片模式下的结论组装：规则项优先，与分片项去重合并，同类系统性问题只保留一条
 
-    与整篇模式的差别：分片项已完成归一与同类合并，这里不再调用 `_to_contex_payload`
+    与整篇模式的差别：分片项已完成归一与同类合并，这里不再调用 `_to_content_payload`
     的「页脚标注一律丢弃」过滤，避免把分片扫描发现的页眉页脚内容问题误删。
     """
     items: List[Dict[str, Any]] = []
@@ -2284,7 +2284,7 @@ def _drop_cover_from_result(result: Dict[str, Any], has_cover: bool = False) -> 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContexAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -2303,7 +2303,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         )
         payload: Dict[str, Any] = {"non_compliant_items": [], "status": "无法判定"}
         return FormatAuditOutput(
-            rptContexAudit=json.dumps(payload, ensure_ascii=False),
+            rptContentAudit=json.dumps(payload, ensure_ascii=False),
             InvalidRpt=invalid_flag,
         )
 
@@ -2347,7 +2347,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             len(payload.get("non_compliant_items", [])),
         )
         return FormatAuditOutput(
-            rptContexAudit=json.dumps(payload, ensure_ascii=False),
+            rptContentAudit=json.dumps(payload, ensure_ascii=False),
             InvalidRpt=invalid_flag,
         )
 
@@ -2376,7 +2376,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     table_fields = dict(state.reportTableFields) if isinstance(state.reportTableFields, dict) else {}
     extraction_quality = dict(state.extractionQuality) if isinstance(state.extractionQuality, dict) else {}
     candidates = dict(state.reportCandidates) if isinstance(state.reportCandidates, dict) else {}
-    payload = _to_contex_payload(
+    payload = _to_content_payload(
         _drop_cover_from_result(result, has_cover),
         rule_items,
         has_cover,
@@ -2396,6 +2396,6 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         len(payload.get("non_compliant_items", [])),
     )
     return FormatAuditOutput(
-        rptContexAudit=json.dumps(payload, ensure_ascii=False),
+        rptContentAudit=json.dumps(payload, ensure_ascii=False),
         InvalidRpt=invalid_flag,
     )
