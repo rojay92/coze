@@ -73,7 +73,7 @@ def test_cover_audit_lims_error_is_pending() -> None:
 
 
 def test_rpt_instrument_assemble_from_report_data() -> None:
-    """报告仪器数据组装：编号按出现顺序去重（检测日期由报告标准数据组装节点统一写入），不调用模型/LIMS"""
+    """报告仪器数据组装：日期归一 + 编号按出现顺序去重，不调用模型/LIMS"""
     out = rpt_instrument_assemble_node(
         RptInstrumentAssembleInput(
             reportData={
@@ -89,13 +89,14 @@ def test_rpt_instrument_assemble_from_report_data() -> None:
         None,
         _DummyRuntime(),
     )
+    assert out.checkDate == "2023-07-15"
     assert out.equipmentCodes == ["ZDJC-IV-FJ0368", "ZDJC-III-YL0012"]
-    assert not hasattr(out, "checkDate")
 
 
 def test_rpt_instrument_assemble_empty_report_data() -> None:
-    """报告结构化数据为空：输出空编号，不报错"""
+    """报告结构化数据为空：输出空日期与空编号，不报错"""
     out = rpt_instrument_assemble_node(RptInstrumentAssembleInput(reportData={}), None, _DummyRuntime())
+    assert out.checkDate == ""
     assert out.equipmentCodes == []
 
 

@@ -52,6 +52,28 @@ def _state_classes() -> Dict[str, List[str]]:
     return classes
 
 
+def _reducer_fields() -> Set[str]:
+    """返回 GlobalState 中声明了 reducer（Annotated 元数据）的通道名。
+
+    这类通道由 LangGraph 按 reducer 合并同 superstep 的多次写入，
+    允许多个并行分支同时写入（例如两个报告侧组装节点都产出 checkDate）。
+    """
+    state_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "state.py")
+    with open(state_path, encoding="utf-8") as fd:
+        tree = ast.parse(fd.read())
+    fields: Set[str] = set()
+    for node in tree.body:
+        if not (isinstance(node, ast.ClassDef) and node.name == "GlobalState"):
+            continue
+        for stmt in node.body:
+            if not (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)):
+                continue
+            annotation = stmt.annotation
+            if isinstance(annotation, ast.Subscript) and ast.unparse(annotation.value).endswith("Annotated"):
+                fields.add(stmt.target.id)
+    return fields
+
+
 def _node_functions() -> Dict[str, ast.FunctionDef]:
     pattern = os.path.join(os.path.dirname(__file__), "..", "graphs", "nodes", "*.py")
     functions: Dict[str, ast.FunctionDef] = {}
@@ -123,7 +145,8 @@ def test_parallel_branch_outputs_do_not_conflict() -> None:
         name: ast.unparse(func.returns) for name, func in _node_functions().items()
     }
 
-    state_fields: Set[str] = set(classes.get("GlobalState", []))
+    # 声明了 reducer 的通道允许并行写入，不计入冲突判定
+    state_fields: Set[str] = set(classes.get("GlobalState", [])) - _reducer_fields()
 
     def outputs(node_name: str) -> Set[str]:
         func_name = node_to_func.get(node_name)

@@ -22,6 +22,16 @@ def _coerce_report_file_list(value: Any) -> Any:
 ReportFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
 
 
+def _prefer_non_empty_text(current: str, new: str) -> str:
+    """检测日期（checkDate）通道合并策略：非空优先，空值不覆盖已有值
+
+    报告仪器数据组装与报告标准数据组装是同一分发节点的两个并行分支，都会按
+    reportData.testDate 归一后写入该通道（取值同源同规则），声明 reducer 后可安全并行写入；
+    另外报告侧日期取不到时不会把原始记录侧已写入的检测日期覆盖成空串。
+    """
+    return new if new else (current or "")
+
+
 class TepAuditItem(BaseModel):
     """原始记录环境条件（温度/湿度）审核条目（一份原始记录一条）"""
     file_name: str = Field(default="", description="原始记录文件名")
@@ -55,7 +65,7 @@ class GlobalState(BaseModel):
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
-    checkDate: str = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：原始记录侧由原始记录侧抽取汇聚节点先写，合规性分组由报告标准数据组装节点按 reportData.testDate 归一后覆盖，仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
+    checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
     equipmentList: List[dict] = Field(default=[], description="原始记录仪器清单明细（仅 name/no），由原始记录基础数据抽取节点产出")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
@@ -467,12 +477,13 @@ class DateLogicAuditOutput(BaseModel):
 
 class RptInstrumentAssembleInput(BaseModel):
     """报告仪器数据组装节点输入"""
-    reportData: dict = Field(default={}, description="报告结构化数据（取 equipment 仪器清单组装仪器编号；检测日期由报告标准数据组装节点统一产出）")
+    reportData: dict = Field(default={}, description="报告结构化数据（取 equipment 仪器清单组装仪器编号，取 testDate 提取检测日期）")
 
 
 class RptInstrumentAssembleOutput(BaseModel):
     """报告仪器数据组装节点输出"""
-    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账；检测日期 checkDate 由报告标准数据组装节点统一写入（两节点并行，避免同 superstep 重复写同一状态键）")
+    checkDate: str = Field(default="", description="检测日期（取报告 testDate 归一为 YYYY-MM-DD，无法解析为空串），供仪器获取(LIMS)查询台账；GlobalState.checkDate 声明了 reducer（非空优先），与报告标准数据组装并行写入不冲突")
+    equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账")
 
 
 class RptInstrumentAuditInput(BaseModel):
