@@ -491,7 +491,7 @@ class RptInstrumentAuditOutput(BaseModel):
 
 
 class StandardAuditInput(BaseModel):
-    """标准有效性审核（原始记录侧）节点输入"""
+    """报告标准数据组装（原「标准有效性审核」，原始记录侧）节点输入"""
     limsStandardData: dict = Field(default={}, description="LIMS 标准数据（standards：标准规范及状态），作为原始记录标准审核对象")
     limsStandardStatus: dict = Field(default={}, description="LIMS 标准台账取数状态（status: ok|empty|error），非 ok 时不判现行/废止、结论为待确认")
     reportData: dict = Field(default={}, description="报告结构化数据（取样品编号等检测信息）")
@@ -503,7 +503,7 @@ class StandardAuditInput(BaseModel):
 
 
 class StandardAuditOutput(BaseModel):
-    """标准有效性审核（原始记录侧）节点输出"""
+    """报告标准数据组装（原「标准有效性审核」，原始记录侧）节点输出"""
     rptStdAudit: str = Field(..., description="标准有效性审核结果（JSON 字符串，label=标准有效性审核；字段：file_name、status、standard_review[code,name,valid_date,status]、overall_summary）")
 
 
