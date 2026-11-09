@@ -228,7 +228,6 @@ def test_graph_output_fields_have_producer() -> None:
         "rptCoverAudit",
         "rptNoAudit",
         "originNoAudit",
-        "rptDataAudit",
         "originStdAudit",
         "rptStdAudit",
         "rptDateAudit",

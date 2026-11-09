@@ -1181,20 +1181,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     date_r = _dim_result(sub_details_all, DIM_DATE)
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
-    entrust_r = _dim_result(sub_details_all, DIM_ENTRUST)
-    record_r = _dim_result(sub_details_all, DIM_RECORD)
-
-    # 数据一致性审核（委托单一致性 / 原始记录一致性）：结论文本由两个子维度真实审核结果派生
-    data_text_parts: List[str] = []
-    for data_label, data_result in (("委托单一致性审核", entrust_r), ("原始记录一致性审核", record_r)):
-        if not data_result:
-            continue
-        data_text_parts.append(f"{data_label}：{_dim_text(data_result)}")
-    rpt_data_audit: str = (
-        "；".join(data_text_parts)
-        if data_text_parts
-        else "待确认：委托单一致性与原始记录一致性审核未获取到有效审核结果"
-    )
 
     # 文档内容格式审核结果（同 type 已合并）：先算出来，结论里的「类/处」口径需要用到
     content_final_json = _merge_content_audit(rpt_content_payload, state.rptContextAudit)
@@ -1250,7 +1236,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptNoAudit=_ensure_label(state.rptNoAudit, _OUTPUT_LABELS["rptNoAudit"]),
         originNoAudit=_ensure_label(state.originNoAudit, _OUTPUT_LABELS["originNoAudit"]),
         # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
-        rptDataAudit=rpt_data_audit,
         originStdAudit=_ensure_label(state.originStdAudit, _OUTPUT_LABELS["originStdAudit"]),
         rptStdAudit=str(state.rptStdAudit or ""),
         rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),
