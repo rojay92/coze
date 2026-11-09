@@ -10,6 +10,7 @@ import json
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes.format_audit_node import (
     _blank_duplicate_page_items,
     _is_page_continuity_item,
@@ -122,7 +123,7 @@ def test_payload_keeps_only_rule_conclusion_for_page_continuity() -> None:
         ]
     }
     payload = _to_content_payload(model_result, extra_items=_rule_based_items(report), table_fields={})
-    items = payload["non_compliant_items"]
+    items = read_items(payload)
     joined = " ".join(str(item.get("summary", "")) for item in items)
     # 模型同源结论被丢弃，只剩规则的一条
     assert "第16页缺失" not in joined

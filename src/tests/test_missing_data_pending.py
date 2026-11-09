@@ -4,6 +4,7 @@ from typing import Any, Dict
 
 import pytest
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.state import (
     CoverAuditInput,
     LimsFetchStandardInput,
@@ -272,8 +273,10 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
         _DummyRuntime(),
     )
     payload = _payload(out.originContextAudit)
-    assert payload["status"] == "待确认"
-    assert payload["non_compliant_items"] == []
-    assert "无效原始记录文件" in payload["reason"]
+    assert payload["label"] == "原始记录内容审核"
+    # 未提供原始记录文件名时 fileName 为空串，但字段必须存在
+    assert payload["fileName"] == ""
+    assert payload["status"] == "通过"
+    assert payload["details"] == []
     # 无效原始记录仍需标记为无效（0），下游据此跳过审核
     assert _payload(out.InvalidOrg)["status"] == "0"

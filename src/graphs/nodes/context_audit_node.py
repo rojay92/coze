@@ -14,6 +14,7 @@ from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._anchor_helper import value_occurrence_excerpt
 from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
+from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
     _drop_page_rule_items,
@@ -21,6 +22,9 @@ from graphs.nodes.format_audit_node import (
 )
 
 logger = logging.getLogger(__name__)
+
+# rptContextAudit 对外展示名（画布/汇总按 label 展示）
+CONTEXT_AUDIT_LABEL = "报告上下文一致性审核"
 
 # 问题类型枚举（与提示词约定一致）
 TYPE_ENUM: Tuple[str, ...] = (
@@ -331,17 +335,17 @@ def _merge_items(
 
 
 def _parse_items(result: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """解析模型输出为 non_compliant_items 明细 + 扁平化问题清单。
-    优先读取 non_compliant_items（与系统提示词输出格式一致），兼容旧版 issues。"""
+    """解析模型输出为内部审核明细（aNo/field/type/match/summary）+ 扁平化问题清单。
+    优先读取 details（新结构），兼容历史 non_compliant_items 与旧版 issues。"""
     items: List[Dict[str, Any]] = []
     flat: List[str] = []
-    raw_items = result.get("non_compliant_items", result.get("issues", []))
-    if not isinstance(raw_items, list):
-        return items, flat
+    # 兼容新结构 details[index/reviewContent/reviewValue/subStatus] 与历史 non_compliant_items，
+    # 以及个别模型返回的旧版 issues 清单
+    raw_items = read_items(result)
+    if not raw_items:
+        raw_items = read_items({"details": result.get("issues")})
 
     for idx, raw in enumerate(raw_items, start=1):
-        if not isinstance(raw, dict):
-            continue
         match = _normalize_match(raw.get("match"))
         if match == "通过":
             continue
@@ -372,7 +376,7 @@ def context_audit_node(
 ) -> ContextAuditOutput:
     """
     title: 报告上下文一致性审核
-    desc: 核查报告中抽取的关键数据（编号/单位/名称/日期/数值等）在全文重复出现时取值是否保持一致
+    desc: 核查报告中抽取的关键数据（编号/单位/名称/日期/数值等）在全文重复出现时取值是否保持一致，输出 rptContextAudit（JSON 字符串：{"label":"报告上下文一致性审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -382,13 +386,13 @@ def context_audit_node(
 
     # 报告全文为空：无法审核，收敛为待确认
     if not report_text.strip():
-        payload = {"status": "待确认"}
+        payload = to_payload([], "待确认", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 报告全文为空")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 无抽取到的关键数据：无可审核对象，不阻断
     if not report_data:
-        payload = {"status": "通过"}
+        payload = to_payload([], "通过", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
@@ -476,10 +480,8 @@ def context_audit_node(
     else:
         payload_failed_note = False
 
-    payload: Dict[str, Any] = {"status": status}
-    if items:
-        # 页码等信息已写入 summary，对外仅保留 aNo/field/type/match/summary
-        payload["non_compliant_items"] = slim_audit_items(items)
+    # 页码等信息已写入 summary，对外结构为 label + status(仅通过/不通过) + details
+    payload: Dict[str, Any] = to_payload(slim_audit_items(items), status, CONTEXT_AUDIT_LABEL)
     if payload_failed_note:
         payload["partial_scan"] = True
         payload["error"] = "部分分片未成功扫描，一致性结论可能不完整"

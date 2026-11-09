@@ -1,6 +1,7 @@
 """报告格式审核合并逻辑单元测试：页码/页眉页脚的系统性同类异常只保留一条，禁止逐页罗列"""
 from typing import Any, Dict, List
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes.format_audit_node import (
     _collapse_repeated_items,
     _infer_type,
@@ -104,7 +105,7 @@ def test_to_content_payload_drops_model_footer_items() -> None:
         ],
     }
     payload = _to_content_payload(result, [])
-    page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
+    page_items = [item for item in read_items(payload) if item["type"] == "页码异常"]
     assert page_items == []
     assert payload["status"] == "通过"
 
@@ -126,7 +127,7 @@ def test_to_content_payload_keeps_rule_page_item() -> None:
         }
     ]
     payload = _to_content_payload(result, rule_items)
-    page_items = [item for item in payload["non_compliant_items"] if item["type"] == "页码异常"]
+    page_items = [item for item in read_items(payload) if item["type"] == "页码异常"]
     assert len(page_items) == 1
     assert "页码标注与实际页序不一致" in str(page_items[0]["summary"])
 
@@ -184,7 +185,7 @@ def test_to_content_payload_drops_order_only_items() -> None:
         ],
     }
     payload = _to_content_payload(result)
-    assert payload["non_compliant_items"] == []
+    assert read_items(payload) == []
     assert payload["status"] == "通过"
 
 
@@ -208,7 +209,7 @@ def test_to_content_payload_keeps_real_page_issue_and_drops_order_noise() -> Non
         ],
     }
     payload = _to_content_payload(result)
-    items = payload["non_compliant_items"]
+    items = read_items(payload)
     assert len(items) == 1
     assert items[0]["type"] == "页码异常"
     assert items[0]["aNo"] == 1

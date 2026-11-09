@@ -1,6 +1,7 @@
 """D+E 验证：版式还原、表格结构化抽取、真假缺失分流"""
 import json
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes._layout_extract_helper import (
     extract_table_fields,
     lookup_field_value,
@@ -94,4 +95,4 @@ def test_payload_status_passes_when_only_layout_issue_suppressed() -> None:
     payload = _to_content_payload(result, [], False, {"线路长度": ["5.2公里"]})
     body = json.loads(json.dumps(payload, ensure_ascii=False))
     assert body["status"] == "通过"
-    assert body["non_compliant_items"] == []
+    assert read_items(body) == []

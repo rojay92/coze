@@ -1,5 +1,6 @@
 """报告格式审核：页码类问题必须聚合为一条，避免逐页罗列。"""
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes.format_audit_node import _page_number_items, _to_content_payload
 
 
@@ -47,7 +48,7 @@ def test_merge_layer_collapses_model_per_page_items():
         ],
     }
     result = _to_content_payload(payload)
-    items = result["non_compliant_items"]
+    items = read_items(result)
     assert len(items) == 1
     assert items[0]["field"] == "页码"
     assert items[0]["aNo"] == 1
@@ -64,7 +65,7 @@ def test_merge_layer_keeps_distinct_types():
         ],
     }
     result = _to_content_payload(payload)
-    items = result["non_compliant_items"]
+    items = read_items(result)
     assert len(items) == 2
     assert {item["type"] for item in items} == {"页码异常", "章节缺失"}
     assert [item["aNo"] for item in items] == [1, 2]

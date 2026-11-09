@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
+from graphs.nodes._audit_item_schema import item_is_fail, read_items, to_payload
 from graphs.state import SummaryAuditInput, SummaryAuditOutput, TepAuditItem
 from tools.env_condition_extract import env_audit_parts
 from tools.std_basis import judg_branch
@@ -33,11 +34,13 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "originNoAudit": "原始记录编号合规性审核",
     "originStdAudit": "原始记录检测标准一致性审核",
     "rptDateAudit": "日期逻辑性审核",
-    "originContextAudit": "原始记录上下文一致性审核",
+    "originContextAudit": "原始记录内容审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
     "rptDataAudit": "报告结果一致性审核",
 }
 _TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
+# 合并后的 rptContextAudit 展示名（格式审核 + 上下文一致性审核 → 报告基础信息审核）
+CONTENT_MERGE_LABEL: str = "报告基础信息审核"
 
 
 def _ensure_label(raw: Any, label: str) -> str:
@@ -313,11 +316,8 @@ def _parse_content_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _content_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """取 rptContentAudit 中的非合规项列表"""
-    items = payload.get("non_compliant_items", [])
-    if not isinstance(items, list):
-        return []
-    return [item for item in items if isinstance(item, dict)]
+    """取审核明细列表（兼容新结构 details 与历史 non_compliant_items，条目统一为内部键）"""
+    return read_items(payload)
 
 
 def _item_text(item: Dict[str, Any]) -> str:
@@ -330,10 +330,10 @@ def _item_text(item: Dict[str, Any]) -> str:
 
 
 def _content_issues(payload: Dict[str, Any]) -> List[str]:
-    """文档内容格式审核问题清单（match=不通过 的已确认问题；待确认条目不计入问题数）"""
+    """基础信息类审核问题清单（仅统计 subStatus=不通过 的条目，其余不计入问题数）"""
     issues: List[str] = []
     for item in _content_items(payload):
-        if str(item.get("match", "") or "").strip() == "待确认":
+        if not item_is_fail(item):
             continue
         text = _item_text(item)
         if text:
@@ -342,7 +342,7 @@ def _content_issues(payload: Dict[str, Any]) -> List[str]:
 
 
 def _content_pending(payload: Dict[str, Any]) -> List[str]:
-    """文档内容格式审核待确认清单（如版式/抽取导致的疑似空缺，需人工复核）"""
+    """基础信息类审核待确认清单（历史结构 match=待确认 的条目；新结构已归一为通过/不通过）"""
     pending: List[str] = []
     for item in _content_items(payload):
         if str(item.get("match", "") or "").strip() != "待确认":
@@ -562,11 +562,17 @@ def _slim_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return slim
 
 
-def _merge_content_audit(rpt_content_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:
-    """将报告格式审核结果(rptContentAudit)与上下文一致性审核结果(rptContextAudit)合并，
-    输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContextAudit 变量使用。
-    不添加 _audit_source 等内部标识字段。"""
-    # 1. 取格式审核的 non_compliant_items
+def _merge_content_audit(
+    rpt_content_payload: Dict[str, Any], rpt_context_audit_raw: str
+) -> Tuple[str, int]:
+    """将报告格式审核结果(rptContentAudit)与上下文一致性审核结果(rptContextAudit)合并
+
+    输出 JSON：{"label":"报告基础信息审核","status":"通过/不通过",
+    "details":[{"index","reviewContent","reviewValue","subStatus","summary"}]}，
+    供结束节点 rptContextAudit 变量使用；同时返回合并前的问题处数（用于结论文本口径）。
+    不添加 _audit_source 等内部标识字段。
+    """
+    # 1. 取格式审核的审核明细
     format_items: List[Dict[str, Any]] = _content_items(rpt_content_payload)
 
     # 2. 解析上下文一致性审核 JSON（格式与 rptContentAudit 一致：non_compliant_items + status）
@@ -575,16 +581,17 @@ def _merge_content_audit(rpt_content_payload: Dict[str, Any], rpt_context_audit_
 
     # 3. 合并列表与状态
     merged_items = format_items + context_items
-    # 3.0 待确认条目（如版式/抽取导致的疑似空缺）单列，不计入问题处数
+    # 3.0 结论为通过的条目（如版式/抽取导致的疑似空缺，原「待确认」已归一为通过）
+    #     单列在末尾，不计入问题处数、不参与同 reviewValue 合并
+    passed_items: List[Dict[str, Any]] = [
+        item for item in merged_items if not item_is_fail(item)
+    ]
     confirmed_items: List[Dict[str, Any]] = [
-        item for item in merged_items if str(item.get("match", "") or "").strip() != "待确认"
+        item for item in merged_items if item_is_fail(item)
     ]
-    pending_items: List[Dict[str, Any]] = [
-        item for item in merged_items if str(item.get("match", "") or "").strip() == "待确认"
-    ]
-    # 3.1 相同 type 的问题合并成一条（只保留一个 aNo），summary 汇总合并前全部条目明细
+    # 3.1 相同 reviewValue 的问题合并成一条（只保留一个序号），summary 汇总合并前全部条目明细
     confirmed_items, total_count = _merge_by_type(confirmed_items)
-    merged_items = confirmed_items + pending_items
+    merged_items = confirmed_items + passed_items
     for idx, item in enumerate(merged_items, start=1):
         item["aNo"] = idx
 
@@ -602,12 +609,9 @@ def _merge_content_audit(rpt_content_payload: Dict[str, Any], rpt_context_audit_
     if not merged_items and merged_status in ("不通过", "不合规", "待确认"):
         merged_status = "通过"
 
-    result: Dict[str, Any] = {"status": merged_status, "total_count": total_count}
-    if merged_items:
-        # 页码、处数与明细均已写入 summary，对外仅保留 aNo/field/type/match/summary
-        result["non_compliant_items"] = _slim_items(merged_items)
-
-    return json.dumps(result, ensure_ascii=False)
+    # 页码、处数与明细均已写入 summary，对外只输出 index/reviewContent/reviewValue/subStatus/summary
+    result = to_payload(_slim_items(merged_items), merged_status, CONTENT_MERGE_LABEL)
+    return json.dumps(result, ensure_ascii=False), total_count
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -1112,7 +1116,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，同 type 合并为一条、status 取两侧最差、待确认项单列）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1272,15 +1276,16 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
 
     # 文档内容格式审核结果（同 type 已合并）：先算出来，结论里的「类/处」口径需要用到
-    content_final_json = _merge_content_audit(rpt_content_payload, state.rptContextAudit)
+    content_final_json, content_places = _merge_content_audit(
+        rpt_content_payload, state.rptContextAudit
+    )
     content_final = _as_dict(content_final_json)
-    content_classes = len(_content_items(content_final))
-    content_places = int(content_final.get("total_count") or 0)
+    content_classes = len(_content_issues(content_final))
     if content_places <= 0:
         content_places = content_classes
-    # 合并前的基础信息类条目数（格式审核 + 上下文一致性审核），用于把「其他维度问题」折算成处数
-    content_before = len(_content_items(rpt_content_payload)) + len(
-        _content_items(_parse_content_audit(state.rptContextAudit))
+    # 合并前的基础信息类问题条目数（格式审核 + 上下文一致性审核），用于把「其他维度问题」折算成处数
+    content_before = len(_content_issues(rpt_content_payload)) + len(
+        _content_issues(_parse_content_audit(state.rptContextAudit))
     )
     other_issues = max(0, len(total_issues) - content_before)
     issue_classes = content_classes + other_issues

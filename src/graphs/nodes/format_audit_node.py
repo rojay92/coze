@@ -18,6 +18,10 @@ from graphs.nodes._number_claim_guard import (
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
+from graphs.nodes._audit_item_schema import read_items, to_payload
+
+# rptContentAudit 对外展示名（画布/汇总按 label 展示）
+CONTENT_AUDIT_LABEL = "报告文档内容格式审核"
 from graphs.nodes._evidence_guard_helper import (
     SEMANTIC_TYPES as _SEMANTIC_TYPES,
     detect_extraction_noise as _detect_extraction_noise,
@@ -2033,45 +2037,45 @@ def _to_content_payload(
     report_text: str = "",
     candidates: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    """将大模型审核结果转换为 rptContentAudit 结构化对象（non_compliant_items + status）
+    """将大模型审核结果转换为 rptContentAudit 结构化对象（label + status + details）
 
+    输入兼容：模型可直接按新结构返回 details[index/reviewContent/reviewValue/subStatus/summary]，
+    也可返回历史结构 non_compliant_items[aNo/field/type/match/summary]。
     table_fields / extraction_quality 非空时对「字段缺失/空括号空项」类条目做真假缺失交叉校验（E）。
     """
-    items_raw = result.get("审核内容") or result.get("non_compliant_items") or []
+    raw_items: List[Dict[str, Any]] = read_items(result)
+    if not raw_items:
+        # 兼容个别模型返回中文键「审核内容」
+        raw_items = read_items({"details": result.get("审核内容")})
     owner_flags = _page_owner_flags(list(extra_items or []))
     items: List[Dict[str, Any]] = []
-    if isinstance(items_raw, list):
-        for raw in items_raw:
-            if not isinstance(raw, dict):
-                continue
-            if _normalize_match(raw.get("match")) != "不通过":
-                continue
-            field = str(raw.get("field", "") or "").strip()
-            if not field:
-                field = str(raw.get("审核内容", "") or "").strip()
-            if not field:
-                field = "未命名审核项"
-            field = _mask_internal_names(field)
-            summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
-            if not summary:
-                summary = f"{field}不通过"
-            if _is_footer_label_item(field, summary):
-                # 页脚页码标注类问题由规则统一判定，模型条目丢弃
-                continue
-            if _is_page_continuity_item(field, summary, owner_flags.get("blank", False), owner_flags.get("duplicate", False)):
-                # 页码连续性/缺页/重号/空白页/重复页由规则统一判定（单一 owner），模型条目丢弃
-                continue
-            type_name = str(raw.get("type", "") or "").strip()
-            if type_name not in TYPE_ENUM:
-                type_name = _normalize_page_type(type_name) or _infer_type(field, summary)
-            items.append(
-                {
-                    "field": field,
-                    "match": "不通过",
-                    "summary": summary,
-                    "type": type_name,
-                }
-            )
+    for raw in raw_items:
+        if str(raw.get("match", "") or "") != "不通过":
+            continue
+        field = str(raw.get("field", "") or "").strip()
+        if not field:
+            field = "未命名审核项"
+        field = _mask_internal_names(field)
+        summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
+        if not summary:
+            summary = f"{field}不通过"
+        if _is_footer_label_item(field, summary):
+            # 页脚页码标注类问题由规则统一判定，模型条目丢弃
+            continue
+        if _is_page_continuity_item(field, summary, owner_flags.get("blank", False), owner_flags.get("duplicate", False)):
+            # 页码连续性/缺页/重号/空白页/重复页由规则统一判定（单一 owner），模型条目丢弃
+            continue
+        type_name = str(raw.get("type", "") or "").strip()
+        if type_name not in TYPE_ENUM:
+            type_name = _normalize_page_type(type_name) or _infer_type(field, summary)
+        items.append(
+            {
+                "field": field,
+                "match": "不通过",
+                "summary": summary,
+                "type": type_name,
+            }
+        )
     # 合并确定性规则检查结果，按 field+type+summary 去重，避免模型与规则重复报同一问题
     for raw in extra_items or []:
         items.append(
@@ -2122,11 +2126,8 @@ def _to_content_payload(
     raw_status = str(result.get("status") or "").strip()
     # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
     status = _status_with_pending(raw_status, unique_items)
-    return {
-        # 页码等信息已写入 summary，对外仅保留 aNo/field/type/match/summary
-        "non_compliant_items": slim_audit_items(unique_items),
-        "status": status,
-    }
+    # 对外结构：label + status(仅通过/不通过) + details[index/reviewContent/reviewValue/subStatus/summary]
+    return to_payload(slim_audit_items(unique_items), status, CONTENT_AUDIT_LABEL)
 
 
 def _key_text(value: Any) -> str:
@@ -2236,14 +2237,16 @@ def _build_chunked_payload(
     if fail_count > 0:
         status = "不通过"
     elif items or failed_chunks > 0:
-        # 存在未成功扫描的分片时不得判定通过，降级为待确认
+        # 存在未成功扫描的分片时保留降级信号，出口统一归一为「通过」（对外只允许通过/不通过）
         status = "待确认"
     else:
         status = "通过"
-    return {
-        "non_compliant_items": slim_audit_items(items),
-        "status": status,
-    }
+    payload = to_payload(slim_audit_items(items), status, CONTENT_AUDIT_LABEL)
+    if failed_chunks > 0:
+        # 覆盖不完整的信息以诊断字段留存，不影响 status 取值
+        payload["partial_scan"] = True
+        payload["error"] = f"部分分片未成功扫描（{failed_chunks} 片），内容格式结论可能不完整"
+    return payload
 
 
 # 报告文本有效性的最小长度阈值（防止仅抽到页眉等零星字符被误判为有效报告）
@@ -2271,20 +2274,25 @@ def _report_valid(report_text: str, report_data: Any) -> bool:
 
 
 def _drop_cover_from_result(result: Dict[str, Any], has_cover: bool = False) -> Dict[str, Any]:
-    """从大模型结果中剔除封面类条目（封面由封面审核节点单独审核）"""
+    """从大模型结果中剔除封面类条目（封面由封面审核节点单独审核）
+
+    兼容模型返回新结构 details 与历史结构 non_compliant_items，写回时保留原有键名。
+    """
     if not isinstance(result, dict):
         return result
-    items = result.get("non_compliant_items")
-    if isinstance(items, list):
-        result = dict(result)
-        result["non_compliant_items"] = drop_cover_items(items, has_cover)
+    for key in ("details", "non_compliant_items"):
+        items = result.get(key)
+        if isinstance(items, list):
+            result = dict(result)
+            result[key] = drop_cover_items(items, has_cover)
+            return result
     return result
 
 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：non_compliant_items + status）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1"} 有效 / {"status":"0"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -2301,7 +2309,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             "文档内容格式审核：报告缺失或未解析出有效内容（文本 %d 字符），跳过审核",
             len(report_text.strip()),
         )
-        payload: Dict[str, Any] = {"non_compliant_items": [], "status": "无法判定"}
+        payload: Dict[str, Any] = to_payload([], "通过", CONTENT_AUDIT_LABEL)
         return FormatAuditOutput(
             rptContentAudit=json.dumps(payload, ensure_ascii=False),
             InvalidRpt=invalid_flag,
@@ -2344,7 +2352,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             scanned_chunks,
             scan_coverage.get("total_chunks", ""),
             payload.get("status"),
-            len(payload.get("non_compliant_items", [])),
+            len(payload.get("details", [])),
         )
         return FormatAuditOutput(
             rptContentAudit=json.dumps(payload, ensure_ascii=False),
@@ -2393,7 +2401,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     logger.info(
         "文档内容格式审核完成: status=%s, 非合规项=%d",
         payload.get("status"),
-        len(payload.get("non_compliant_items", [])),
+        len(payload.get("details", [])),
     )
     return FormatAuditOutput(
         rptContentAudit=json.dumps(payload, ensure_ascii=False),

@@ -12,6 +12,7 @@ import os
 import pytest
 
 from utils.file.file import File
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes._extract_quality_helper import (
     find_empty_slots,
     page_quality_report,
@@ -103,8 +104,9 @@ def test_unverified_slot_item_suppressed_on_unverified_page():
     slots = find_empty_slots(BASE_LINE)
     quality = page_quality_report(BASE_LINE, [], slots, 0, slots)
     payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=quality)
-    assert payload["non_compliant_items"] == []
-    assert payload["status"] == "待确认"
+    assert read_items(payload) == []
+    # 待确认态对外归一为通过（status 只允许 通过/不通过）
+    assert payload["status"] == "通过"
 
 
 def test_true_missing_still_fails_without_residual_signal():
@@ -113,7 +115,7 @@ def test_true_missing_still_fails_without_residual_signal():
     clean_quality["pages"][0]["flags"] = []
     clean_quality["suspect_pages"] = []
     payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=clean_quality)
-    items = payload["non_compliant_items"]
+    items = read_items(payload)
     assert len(items) == 1
     assert items[0]["match"] == "不通过"
     assert "空括号" in items[0]["summary"]

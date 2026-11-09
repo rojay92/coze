@@ -1,6 +1,7 @@
 """空括号/空项改判单测（S11：内容空缺属格式异常，不属字段缺失）"""
 from typing import Any, Dict, List
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes.format_audit_node import (
     _empty_slot_items,
     _merge_empty_slot_items,
@@ -86,7 +87,7 @@ def test_payload_reports_format_issue_not_missing_field() -> None:
         ],
     }
     payload = _to_content_payload(result, _empty_slot_items(_TEXT))
-    items = payload["non_compliant_items"]
+    items = read_items(payload)
     assert payload["status"] == "不通过"
     assert len(items) == 1
     assert items[0]["type"] == "格式异常"

@@ -487,10 +487,12 @@ _PAGE_REF_IN_SUMMARY_RE = re.compile(
 
 
 def slim_audit_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """裁剪审核条目字段，仅保留 aNo/field/type/match/summary
+    """裁剪审核条目字段，仅保留内部键 aNo/field/type/match/summary
 
     - 页码（page/pages）若未出现在 summary 中，追加「（第X页）」后输出；
-    - scope/occurrences/count/details 等辅助字段一律丢弃，页码与明细已在 summary 里体现。
+    - scope/occurrences/count/details 等辅助字段一律丢弃，页码与明细已在 summary 里体现；
+    - 对外变量结构（details[index/reviewContent/reviewValue/subStatus/summary]）
+      由 `_audit_item_schema.to_payload()` 在出口统一转换。
     """
     slim: List[Dict[str, Any]] = []
     for raw in items:

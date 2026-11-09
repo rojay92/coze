@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # 参与复核的审核结果来源：（状态字段名, 中文名）
 SOURCES: Tuple[Tuple[str, str], ...] = (
     ("rptContentAudit", "文档内容格式审核"),
-    ("originContextAudit", "原始记录内容格式审核"),
+    ("originContextAudit", "原始记录内容审核"),
     ("rptContextAudit", "报告上下文一致性审核"),
     ("rptCoverAudit", "封面内容审核"),
     ("rptNoAudit", "报告编号编码审核"),
@@ -65,7 +65,7 @@ def _collect_cluster_fields(raw_list: List[Tuple[str, str, str]]) -> List[str]:
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                field = str(item.get("field", "") or "").strip()
+                field = str(item.get("reviewContent") or item.get("field") or "").strip()
                 if not field or field in fields:
                     continue
                 if any(marker in field for marker in CONSISTENT_FIELD_KEYS):
@@ -98,7 +98,7 @@ def evidence_guard_node(
 
     raw_list: List[Tuple[str, str, str]] = [
         ("rptContentAudit", "文档内容格式审核", rpt_content),
-        ("originContextAudit", "原始记录内容格式审核", content),
+        ("originContextAudit", "原始记录内容审核", content),
         ("rptContextAudit", "报告上下文一致性审核", rpt_contentt),
         ("rptCoverAudit", "封面内容审核", rpt_cover),
         ("rptNoAudit", "报告编号编码审核", rpt_no),

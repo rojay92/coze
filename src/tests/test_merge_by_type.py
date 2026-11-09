@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from graphs.nodes._audit_item_schema import read_items
 from graphs.nodes.summary_audit_node import (  # noqa: E402
     MAX_ITEM_CHARS,
     _merge_by_type,
@@ -162,9 +163,18 @@ def test_merge_content_audit_output_shape() -> None:
             {"type": "页码异常", "field": "页码", "summary": "全文未标注页码", "page": ""},
         ],
     }
-    output = _json.loads(_merge_content_audit(format_payload, ""))
-    items = output["non_compliant_items"]
-    assert output["total_count"] == 4
+    merged_json, total_count = _merge_content_audit(format_payload, "")
+    output = _json.loads(merged_json)
+    items = read_items(output)
+    assert total_count == 4
+    assert output["label"] == "报告基础信息审核"
+    assert output["status"] == "不通过"
+    assert "total_count" not in output
+    assert set(output["details"][0]) == {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
+    assert [item["index"] for item in output["details"]] == [1, 2]
+    contents = [detail["reviewContent"] for detail in output["details"]]
+    assert "错别字" in contents
+    assert all(detail["subStatus"] == "不通过" for detail in output["details"])
     assert len(items) == 2
     assert [item["aNo"] for item in items] == [1, 2]
     typo = [item for item in items if item["type"] == "错别字"][0]
