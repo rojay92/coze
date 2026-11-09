@@ -372,7 +372,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 2. 所有节点函数签名为 `(state, config, runtime)`，`runtime` 标注 `Runtime[Context]`，入参/出参为 `state.py` 中的独立类型且互不相同；
 3. 同一父节点下的并行子节点输出字段不冲突（防止 LangGraph 并行写同一状态键）；
 4. `config/*.json` 均含非空 `config.model`/`sp`/`up` 且 `tools` 为数组；
-5. `GraphOutput` 的 22 个业务字段均有节点产出。
+5. `GraphOutput` 的 19 个变量均有节点产出（各维度审核结论变量 + `InvalidQual`/`InvalidOrg`/`InvalidRpt` 标记 + `inputError`；`reportNoData`/`originNoData`/`guardStats` 已收敛为内部状态字段，不再对外输出）。
 
 ### 端到端验证
 - 使用 `test_run` 传入真实报告/原始记录 URL（`assets/mock/` 下文件需先上传对象存储取 URL），确认 `rptResult`、`InvalidQual` 等维度输出均有值；
@@ -658,7 +658,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 |---|---|
 | `nodes/_evidence_guard_helper.py` | 纯函数内核，无 IO、无 LLM，可独立单测 |
 | `nodes/evidence_guard_node.py` | 图节点，串联 8 路审核结果 + `reportText` |
-| `graphs/state.py` | `EvidenceGuardInput` / `EvidenceGuardOutput`；`GlobalState` 新增 `guardReport`(str) / `guardStats`(dict)；`GraphOutput` 暴露 `guardStats` 便于确认闸门是否生效 |
+| `graphs/state.py` | `EvidenceGuardInput` / `EvidenceGuardOutput`；`GlobalState` 新增 `guardReport`(str) / `guardStats`(dict)；`guardStats` 仅为内部状态字段（结束节点已不暴露，需在画布查看 `evidence_guard` 节点输出） |
 
 > **[CRITICAL] 长文本必须解引用**：`GlobalState.reportText` 在文本 ≥ `DOC_TEXT_CACHE_MIN_CHARS`(4000) 时只存 `cache://doc/report/<digest>` 引用。节点内**必须**用 `read_doc_text(state.reportText)` 取全文（与 `context_audit_node` / `date_logic_audit_node` / `rpt_standard_audit_node` 一致），直接 `str(state.reportText)` 会让 R8 占位符核验与 R5 全文聚类**静默失效**（取不到页标记与表格行，不报错、只不生效）。
 > 排查手法：看输出 `guardStats.reportChars` —— 若远小于报告实际字符数、且 `clusterFields=0`，说明拿到的是引用而非全文。
@@ -790,3 +790,9 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
   - **上游零改动**：`format_audit` 仍输出 `rptContentAudit`、`context_audit` 仍输出 `rptContextAudit`、`evidence_guard` 仍两路复核；`SummaryAuditInput` 与 `StageRptBasicLinkInput` 字段保持原样（`rptContentAudit` 仍为内部链路字段）。
 - **对外契约**：结束节点业务变量仍为 17 个，仅 `rptContentAudit` 更名为 `rptContextAudit`；**资源库 `Report_Approval2_R` 按需求保持不动**，下游若按 `rptContentAudit` 取名需改读 `rptContextAudit`（已确认当前无此类消费方）。
 - **验证**：`pytest src/tests` 442 passed；`test_run`（检测报告 + 原始记录）输出中仅存在 `rptContextAudit`（`{"status":"通过","total_count":0}`），无 `rptContentAudit`。
+
+### 结束节点输出变量删除 reportNoData / originNoData / guardStats
+- **需求**：结束节点不再对外输出 `reportNoData`、`originNoData`、`guardStats` 三个变量。
+- **落地**：`GraphOutput` 删除上述 3 个字段（结束节点变量由 22 收敛为 19：审核结论变量口径不变，另含 `InvalidQual`/`InvalidOrg`/`InvalidRpt` 标记与 `inputError`），`test_graph_contract` 的「产出清单」同步移除；**`GlobalState` 与各节点出入参保持原样**——三者仍为内部链路字段：`reportNoData` 由 `number_extract` 产出、被 `coding_audit`/`report_seal_fetch` 消费；`originNoData` 由 `record_origin_no_extract` 产出、被 `coding_audit` 消费；`guardStats` 由 `evidence_guard` 产出（画布可在该节点输出查看复核统计，`guardReport` 明细同样保留）。
+- **影响**：无业务逻辑变更，仅收敛对外契约；`summary_audit`/`evidence_guard` 等节点实现零改动。
+- **验证**：`pytest src/tests` 442 passed；`test_run` 实测结束节点仅输出 19 个变量（`rptResult` … `inputError`），已无 `reportNoData`/`originNoData`/`guardStats`。

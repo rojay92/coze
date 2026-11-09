@@ -184,9 +184,6 @@ class GraphOutput(BaseModel):
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
     inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
-    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
-    guardStats: dict = Field(default={}, description="结论复核统计（total/kept/downgraded/rejected/clusterFields/reportChars）。rejected>0 表示假阳性已被剔除；为 0 且存在疑似矛盾结论时需排查复核是否生效")
 
 
 # ---------------- 节点独立出入参定义 ----------------

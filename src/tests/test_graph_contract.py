@@ -243,10 +243,6 @@ def test_graph_output_fields_have_producer() -> None:
         "InvalidOrg",
         "InvalidRpt",
         "inputError",
-        "reportNoData",
-        "originNoData",
-        # 结论复核闸门产出（假阳性剔除统计，用于判断复核是否生效）
-        "guardStats",
     }
     missing = output_fields - produced
     assert not missing, f"GraphOutput 存在无节点产出的字段: {sorted(missing)}"
