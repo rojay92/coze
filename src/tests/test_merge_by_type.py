@@ -148,7 +148,7 @@ if __name__ == "__main__":
 
 
 def test_merge_content_audit_output_shape() -> None:
-    """端到端：_merge_content_audit 输出按 type 合并后的 rptContentAudit"""
+    """端到端：_merge_content_audit 输出按 type 合并后的结束节点变量 rptContextAudit"""
     import json as _json
 
     from graphs.nodes.summary_audit_node import _merge_content_audit

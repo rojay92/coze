@@ -1,5 +1,5 @@
 """汇总节点：聚合四类审核分组的子维度结果生成最终审核报告，
-并按资源库 Report_Approval2_R 结束节点变量结构输出 18 个审核结果变量"""
+并按结束节点变量结构输出各审核结果变量（报告格式审核 + 上下文一致性审核合并为单一 rptContextAudit 变量）"""
 import json
 import logging
 import re
@@ -533,7 +533,7 @@ def _slim_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _merge_content_audit(rpt_content_payload: Dict[str, Any], rpt_context_audit_raw: str) -> str:
     """将报告格式审核结果(rptContentAudit)与上下文一致性审核结果(rptContextAudit)合并，
-    输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContentAudit 变量使用。
+    输出统一的 JSON（含 non_compliant_items + status），供结束节点 rptContextAudit 变量使用。
     不添加 _audit_source 等内部标识字段。"""
     # 1. 取格式审核的 non_compliant_items
     format_items: List[Dict[str, Any]] = _content_items(rpt_content_payload)
@@ -1081,7 +1081,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；文档内容格式审核输出结构化 JSON（rptContentAudit）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
+    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，同 type 合并为一条、status 取两侧最差、待确认项单列）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1299,7 +1299,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),
         rptDataAudit=_ensure_label(state.rptDataAudit, _OUTPUT_LABELS["rptDataAudit"]),
         DateAudit=_extract_issues(date_r),
-        rptContentAudit=content_final_json,
+        rptContextAudit=content_final_json,
         originContextAudit=_ensure_label(state.originContextAudit, _OUTPUT_LABELS["originContextAudit"]),
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
