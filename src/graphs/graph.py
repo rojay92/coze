@@ -36,6 +36,8 @@ from graphs.nodes.stage_origin_basic_link_node import stage_origin_basic_link_no
 from graphs.nodes.stage_rpt_basic_link_node import stage_rpt_basic_link_node
 from graphs.nodes.stage_origin_basic_sync_node import stage_origin_basic_sync_node
 from graphs.nodes.stage_multi_entrust_sync_node import stage_multi_entrust_sync_node
+from graphs.nodes.stage_multi_data_sync_node import stage_multi_data_sync_node
+from graphs.nodes.rpt_data_audit_node import rpt_data_audit_node
 from graphs.nodes.join_rpt_basic_node import join_rpt_basic_node
 # 多源数据审核分组
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
@@ -143,6 +145,12 @@ builder.add_node("stage_qualification_link", stage_qualification_link_node)
 # ---- 阶段六：分组汇聚 + 汇总 ----
 builder.add_node("stage_origin_basic_sync", stage_origin_basic_sync_node)
 builder.add_node("stage_multi_entrust_sync", stage_multi_entrust_sync_node)
+builder.add_node(
+    "rpt_data_audit",
+    rpt_data_audit_node,
+    metadata={"type": "agent", "llm_cfg": "config/rpt_data_audit_llm_cfg.json"},
+)  # 报告结果一致性审核（报告结果 vs 原始记录结果 / 重新计算结果），输出 rptDataAudit
+builder.add_node("stage_multi_data_sync", stage_multi_data_sync_node)
 builder.add_node("join_rpt_basic", join_rpt_basic_node)
 builder.add_node("join_basic", join_basic_node)
 builder.add_node("join_multi", join_multi_node)
@@ -219,7 +227,7 @@ builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
 builder.add_edge("rpt_cover_audit", "join_rpt_basic")
 builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
-# 多源数据审核分组：stage_multi_split →（日期逻辑审核链 / 委托单一致性审核链 / 仪器+标准一致性链 三支并列）
+# 多源数据审核分组：stage_multi_split →（日期逻辑审核链 / 委托单一致性审核链 / 仪器+标准一致性链 / 报告结果一致性链 四支并列）
 builder.add_edge("stage_multi_split", "date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
 builder.add_edge("stage_multi_split", "rpt_instrument_audit")
@@ -233,6 +241,10 @@ builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
 # 分支 2：委托单审核结果透传（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
+# 分支 4：报告结果一致性审核（入参只有 reportText + reportData + originRecordData，与其它分支无数据依赖，可真正并行）
+builder.add_edge("stage_multi_split", "rpt_data_audit")
+# 末端透传：与其它分支末端保持同一深度（3），供同一条 list 边统一收拢
+builder.add_edge("rpt_data_audit", "stage_multi_data_sync")
 
 # 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点：报告仪器数据组装→LIMS 取数 / 标准 2 节点：报告标准数据组装→LIMS 台账取数）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
@@ -248,8 +260,11 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-# 多源分组：三条分支末尾（温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
-builder.add_edge(["record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"], "join_multi")
+# 多源分组：四条分支末尾（温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性 / 报告结果一致性透传）放进同一条 list 边收拢
+builder.add_edge(
+    ["record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit", "stage_multi_data_sync"],
+    "join_multi",
+)
 # 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）
 builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")

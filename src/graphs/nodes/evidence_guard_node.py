@@ -15,7 +15,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import EvidenceGuardInput, EvidenceGuardOutput
-from graphs.nodes._doc_text_cache import read_doc_text
+from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
+from graphs.nodes._result_guard import guard_result_audit_json
 from graphs.nodes._evidence_guard_helper import (
     CONSISTENT_FIELD_KEYS,
     build_clusters,
@@ -32,6 +33,7 @@ SOURCES: Tuple[Tuple[str, str], ...] = (
     ("rptCoverAudit", "封面内容审核"),
     ("rptNoAudit", "报告编号编码审核"),
     ("originNoAudit", "原始记录编号编码审核"),
+    ("rptDataAudit", "报告结果一致性审核"),
 )
 
 # 聚类字段上限（全文切页成本随字段数线性增长，限制在 4 个以内）
@@ -92,6 +94,7 @@ def evidence_guard_node(
     rpt_cover = str(state.rptCoverAudit or "")
     rpt_no = str(state.rptNoAudit or "")
     no_audit = str(state.originNoAudit or "")
+    rpt_data = str(state.rptDataAudit or "")
 
     raw_list: List[Tuple[str, str, str]] = [
         ("rptContentAudit", "文档内容格式审核", rpt_content),
@@ -100,6 +103,7 @@ def evidence_guard_node(
         ("rptCoverAudit", "封面内容审核", rpt_cover),
         ("rptNoAudit", "报告编号编码审核", rpt_no),
         ("originNoAudit", "原始记录编号编码审核", no_audit),
+        ("rptDataAudit", "报告结果一致性审核", rpt_data),
     ]
 
     # 长文本在状态中只存 cache://doc/report/<digest> 引用，必须解引用后才是全文，
@@ -117,8 +121,13 @@ def evidence_guard_node(
     total_stats = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
     guarded: Dict[str, str] = {}
 
+    # 报告结果一致性审核的 match 是布尔值且契约只允许 通过/不通过，走专用复核器
+    origin_texts: List[str] = read_doc_texts(state.originTextRefs)
     for field_name, label, raw in raw_list:
-        patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters, report_text)
+        if field_name == "rptDataAudit":
+            patched_raw, source_actions, source_stats = guard_result_audit_json(raw, report_text, origin_texts)
+        else:
+            patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters, report_text)
         guarded[field_name] = patched_raw
         for key in total_stats:
             total_stats[key] += int(source_stats.get(key, 0) or 0)
@@ -175,6 +184,7 @@ def evidence_guard_node(
         rptCoverAudit=guarded.get("rptCoverAudit", rpt_cover),
         rptNoAudit=guarded.get("rptNoAudit", rpt_no),
         originNoAudit=guarded.get("originNoAudit", no_audit),
+        rptDataAudit=guarded.get("rptDataAudit", rpt_data),
         guardReport=guard_report,
         guardStats=guard_stats,
     )

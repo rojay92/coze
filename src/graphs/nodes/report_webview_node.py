@@ -132,6 +132,7 @@ _DIM_GROUPS: List[tuple] = [
                 [_ENV_FIELD],
             ),
             ("日期逻辑审核", ["rptDateAudit"], ["DateAudit"]),
+            ("报告结果一致性审核", ["rptDataAudit"], ["rptDataAudit"]),
         ],
     ),
     (
@@ -268,7 +269,11 @@ def _issues_of(raw: Any) -> List[str]:
                 if isinstance(item, str) and item.strip():
                     issues.append(item.strip())
                 continue
-            verdict = str(item.get("status", item.get("match", ""))).strip()
+            raw_verdict: Any = item.get("status", item.get("match", ""))
+            if isinstance(raw_verdict, bool):
+                verdict = "不通过" if raw_verdict is False else "通过"
+            else:
+                verdict = str(raw_verdict).strip()
             if not verdict:
                 verdict = str(item.get("calibration_status", item.get("orgStd_status", ""))).strip()
             if not verdict and str(item.get("adapt", "")).strip() == "不适配":
@@ -279,6 +284,11 @@ def _issues_of(raw: Any) -> List[str]:
                 item.get("summary", item.get("Summary", item.get("value", item.get("note", ""))))
             ).strip()
             name = str(item.get("dimension", item.get("field", ""))).strip()
+            if not name:
+                test_item = str(item.get("testItem", "")).strip()
+                sample = str(item.get("sample", "")).strip()
+                if test_item:
+                    name = f"{test_item}（样品{sample}）" if sample else test_item
             if name and detail:
                 issues.append(f"{name}：{detail}")
             elif detail:
@@ -441,6 +451,7 @@ def _build_view_model(state: ReportWebviewInput) -> Dict[str, Any]:
         "detection_basis": report_detection_basis(state.reportData, state.reportText),
         "env_condition": to_dicts(getattr(state, _ENV_FIELD, [])),
         "judg_audit": judg_payload,
+        "result_compare": _result_compare_items(state.rptDataAudit),
     }
 
 
@@ -451,6 +462,88 @@ def _env_badge(status: str) -> str:
     if status == "不通过":
         return '<span class="badge fail">不通过</span>'
     return '<span class="badge warn">需确认</span>'
+
+
+def _result_compare_items(raw: Any) -> Dict[str, Any]:
+    """解析报告结果一致性审核结果，返回对照明细与是否有原始记录"""
+    payload = _load_json(raw)
+    if not isinstance(payload, dict):
+        return {"items": [], "summary": "", "status": "", "has_origin": False}
+    raw_details = payload.get("details")
+    items: List[Dict[str, Any]] = (
+        [item for item in raw_details if isinstance(item, dict)] if isinstance(raw_details, list) else []
+    )
+    has_origin: bool = any(str(item.get("orgResult", "") or "").strip() for item in items)
+    return {
+        "items": items,
+        "summary": str(payload.get("summary", "") or "").strip(),
+        "status": str(payload.get("status", "") or "").strip(),
+        "has_origin": has_origin,
+    }
+
+
+def _result_badge(match_value: Any) -> str:
+    """结果一致性徽标"""
+    if match_value is True or str(match_value).strip() in ("true", "True", "一致"):
+        return '<span class="badge pass">一致</span>'
+    return '<span class="badge fail">不一致</span>'
+
+
+def _render_result_section(result_payload: Dict[str, Any]) -> str:
+    """渲染「检测结果一致性」明细表（有原始记录做两侧比对，无原始记录做重算符合性）"""
+    items: List[Dict[str, Any]] = [
+        item for item in (result_payload.get("items") or []) if isinstance(item, dict)
+    ]
+    if not items:
+        return (
+            '<section class="overall-issues">'
+            "<h2>检测结果一致性审核</h2>"
+            '<div class="empty">未抽取到可比的检测结果行（按通过处理）</div>'
+            "</section>"
+        )
+
+    has_origin: bool = bool(result_payload.get("has_origin"))
+    rows: List[str] = []
+    for item in items:
+        org_cell = f"<td>{_esc(item.get('orgResult') or '-')}</td>" if has_origin else ""
+        rows.append(
+            "<tr>"
+            f"<td>{_esc(item.get('sample') or '-')}</td>"
+            f"<td>{_esc(item.get('testItem') or '-')}</td>"
+            f"{org_cell}"
+            f"<td>{_esc(item.get('rptResult') or '-')}</td>"
+            f"<td>{_result_badge(item.get('match'))}</td>"
+            f"<td>{_esc(item.get('note') or '-')}</td>"
+            "</tr>"
+        )
+
+    title_suffix: str = "有原始记录：报告 vs 原始记录" if has_origin else "无原始记录：报告结果 vs 重新计算"
+    org_head: str = "<th>原始记录结果</th>" if has_origin else ""
+    summary: str = str(result_payload.get("summary", "") or "").strip()
+    summary_html: str = f'<h4>审核结论</h4><div class="empty">{_esc(summary)}</div>' if summary else ""
+    return f"""
+    <section class="overall-issues">
+      <h2>检测结果一致性审核（{len(items)} 项 · {_esc(title_suffix)}）</h2>
+      <div class="table-wrap">
+        <table class="env-table">
+          <thead>
+            <tr>
+              <th>样品编号</th>
+              <th>检测项目</th>
+              {org_head}
+              <th>报告结果</th>
+              <th>是否一致</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {"".join(rows)}
+          </tbody>
+        </table>
+      </div>
+      {summary_html}
+    </section>
+    """
 
 
 def _render_env_section(env_items: List[Dict[str, Any]]) -> str:
@@ -629,6 +722,11 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     env_items: List[Dict[str, Any]] = [item for item in raw_env if isinstance(item, dict)] if isinstance(raw_env, list) else []
     env_html = _render_env_section(env_items)
 
+    # 检测结果一致性审核明细（有原始记录做两侧比对，无原始记录做重算符合性）
+    raw_result_payload = _safe_get(final_report, "result_compare", {})
+    result_payload: Dict[str, Any] = raw_result_payload if isinstance(raw_result_payload, dict) else {}
+    results_html = _render_result_section(result_payload)
+
     # 判定依据审核（有原始记录做一致性比对，无原始记录做适配性/有效性判定）
     raw_judg_payload = _safe_get(final_report, "judg_audit", {})
     judg_payload: Dict[str, Any] = raw_judg_payload if isinstance(raw_judg_payload, dict) else {}
@@ -791,6 +889,8 @@ def _render_html(final_report: Dict[str, Any]) -> str:
     {basis_html}
 
     {judg_html}
+
+    {results_html}
 
     {env_html}
 

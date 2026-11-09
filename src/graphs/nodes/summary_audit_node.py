@@ -20,6 +20,7 @@ DIM_CONTEXT = "上下文一致性审核"
 DIM_ENTRUST = "委托单一致性审核"
 DIM_RECORD = "原始记录一致性审核"
 DIM_DATE = "日期逻辑审核"
+DIM_RESULT = "报告结果一致性审核"
 DIM_INSTRUMENT = "仪器适配与超期审核"
 DIM_STANDARD = "标准适配及废止审核"
 DIM_CODING = "编码合规审核"
@@ -34,6 +35,7 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "rptDateAudit": "日期逻辑性审核",
     "originContextAudit": "原始记录上下文一致性审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
+    "rptDataAudit": "报告结果一致性审核",
 }
 _TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
 
@@ -855,6 +857,61 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     }
 
 
+def _parse_result_audit(raw: Any) -> Dict[str, Any]:
+    """解析报告结果一致性审核 JSON（status + summary + details），转为审核维度结果
+
+    details 中 `match` 为布尔：`match=false` 视为一条已确认问题（不一致/缺失）。
+    """
+    if isinstance(raw, dict):
+        payload: Dict[str, Any] = raw
+    else:
+        payload = {}
+        text: str = str(raw or "").strip()
+        if text:
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (ValueError, TypeError):
+                logger.warning("报告结果一致性审核结果解析失败，按空结果处理: %s", text[:200])
+    if not payload:
+        return {}
+
+    raw_details: Any = payload.get("details")
+    items: List[Dict[str, Any]] = (
+        [item for item in raw_details if isinstance(item, dict)] if isinstance(raw_details, list) else []
+    )
+
+    issues: List[str] = []
+    for item in items:
+        match_value: Any = item.get("match")
+        if isinstance(match_value, str):
+            match_value = match_value.strip() in ("true", "True", "一致", "通过")
+        if match_value is not False:
+            continue
+        sample: str = str(item.get("sample", "") or "").strip()
+        test_item: str = str(item.get("testItem", "") or "").strip() or "检测结果"
+        note: str = str(item.get("note", "") or "").strip()
+        prefix: str = f"{test_item}（样品{sample}）" if sample else test_item
+        issues.append(f"{prefix}：{note}" if note else f"{prefix}：检测结果不一致")
+
+    status_text: str = str(payload.get("status", "") or "").strip()
+    if status_text not in ("通过", "不通过", "待确认", "不合规"):
+        status_text = "不通过" if issues else "通过"
+    if issues and status_text == "通过":
+        status_text = "不通过"
+
+    overall: str = str(payload.get("summary", "") or "").strip()
+    if not issues and status_text in ("不通过", "不合规") and overall:
+        issues.append(overall)
+    return {
+        "passed": not issues and status_text == "通过",
+        "status": status_text,
+        "issues": issues,
+        "overall_summary": overall,
+    }
+
+
 def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[str, Any]:
     """解析三方交叉比对审核 JSON（status + matched + summary + comparisons），转为审核维度结果"""
     if isinstance(raw, dict):
@@ -1120,6 +1177,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit)),
         ("多源数据审核", DIM_RECORD, record_dim),
         ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
+        ("多源数据审核", DIM_RESULT, _parse_result_audit(state.rptDataAudit)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),
@@ -1239,6 +1297,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         originStdAudit=_ensure_label(state.originStdAudit, _OUTPUT_LABELS["originStdAudit"]),
         rptStdAudit=str(state.rptStdAudit or ""),
         rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),
+        rptDataAudit=_ensure_label(state.rptDataAudit, _OUTPUT_LABELS["rptDataAudit"]),
         DateAudit=_extract_issues(date_r),
         rptContentAudit=content_final_json,
         originContextAudit=_ensure_label(state.originContextAudit, _OUTPUT_LABELS["originContextAudit"]),
