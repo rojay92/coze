@@ -189,7 +189,7 @@ def test_stage_pass_output_not_in_global_state() -> None:
     passthrough = {
         "stage_source_split", "stage_basic_split", "stage_multi_split", "stage_compliance_split",
         "stage_qualification_link", "stage_origin_basic_link", "stage_rpt_basic_link",
-        "stage_origin_basic_sync", "stage_qualification_sync",
+        "stage_origin_basic_sync",
         "join_basic", "join_multi", "join_compliance", "join_rpt_basic",
     }
     registered = {name for name, _ in node_funcs}

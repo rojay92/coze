@@ -51,7 +51,6 @@
 | stage_multi_entrust_sync | `nodes/stage_multi_entrust_sync_node.py` | task | 「多源数据审核」-委托单审核结果透传（占位透传，画布标题「委托单审核结果透传」）：位于 `entrust_consistency` 之后，委托单一致性审核结果（`entrustAudit`）不经本节点加工、由全局状态原样透传给 `join_multi` / `summary_audit`；不读取/修改任何审核数据，仅作等待汇聚（令委托单分支末尾不是 `stage_multi_split` 的直接子节点，满足平台「并行节点汇聚」校验） | - | - |
 | join_multi | `nodes/join_multi_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待四条分支末尾 `record_crosscheck`（温湿度逻辑审核）、`stage_multi_entrust_sync`（委托单审核结果透传）、`rpt_standard_audit`（仪器→标准一致性链末端）、`stage_multi_data_sync`（报告结果一致性审核透传）全部完成后汇聚，不写任何状态字段 | - | - |
 | join_compliance | `nodes/join_compliance_node.py` | task | 「合规性审核」分组汇聚透传节点：等待 `coding_audit`（编码）与 `lims_fetch_instrument`（仪器台账取数）、`lims_fetch_standard`（标准台账取数）三条分支完成后汇聚（`rpt_instrument_audit`、`rpt_standard_audit` 均已迁至多源分组，本节点不再等待），不写任何状态字段 | - | - |
-| stage_qualification_sync | `nodes/stage_qualification_sync_node.py` | task | 「资质审核」分组汇聚透传节点：等待 qualification_audit 完成后汇聚，不写任何状态字段 | - | - |
 | evidence_guard | `nodes/evidence_guard_node.py`（逻辑在 `nodes/_evidence_guard_helper.py`（`rptDataAudit` 由 `nodes/_result_guard.py` 专用复核：无原文证据的不一致条目剔除、数值实际一致的条目纠正；match 为布尔，契约只允许 通过/不通过）） | task | 审核结论复核闸门（纯代码，零 LLM 调用）：消费 8 路审核结果 JSON + `reportText`，执行三项最小改动——**① 空 diff 熔断**：把条目的对比对解析出来（`将X误写为Y`/`X应为Y`/`cover vs system`/`value`），两侧归一化后完全相同即判「差异不存在」，一律驳回；**② 结论—依据一致性复核**：R1 摘要含「与其他页一致/无格式错误」等肯定语义却判不通过 → 驳回；R2 依据方向与结论相反 → 驳回；R3 命中能力边界词（无法判定/手写/图片/文本层无法）→ 降级「待确认」并改归类 `人工复核`；R4 错别字解析不出对照对 → 降级；R5 字段缺失无定位信息 → 降级；**③ 全文聚类替代基准值比对**：对页眉/报告编号/页脚按「页 → 值」做频次聚类，单簇即证明全文一致并驳回该字段的「不一致/错别字」类不通过项（附「N 页一致」证据），多簇则以最大簇为主流值、输出离群页清单与 diff。动作三态 `keep/downgrade/reject` 全量留痕到 `guardReport`，统计到 `guardStats`；修正后的各审核结果同名覆盖写回，供 `summary_audit` 直接消费 | - | - |
 | summary_audit | `nodes/summary_audit_node.py` | task | 汇总 11 个子维度审核结果，直接输出各结束节点变量（**不再输出 `finalReport`**）；若入参 `reportNoConflict=True`，在最前面直接返回「报告编号不唯一」阻断结论（`rptResult`/`rptNoAudit`/`InvalidRpt`），不再聚合 11 个维度；文档内容格式审核合并原始记录侧 `originContextAudit` 与报告侧 `rptContentAudit` 的问题清单（状态取最差）；`originTepAudit`（环境条件温湿度审核，原 `tepAudit`）由 `record_crosscheck` 输出、此处**原样透传**，并通过 `_merge_env_dim` 直接构成「原始记录一致性审核」子维度的问题数与待确认项（`originRecordAudit` 三方比对结果已删除，该子维度现只反映温湿度结论；不再派生语言类结论）；**报告内容格式审核结果（`rptContentAudit`）与报告上下文一致性审核结果（`rptContextAudit`）合并后统一由 `rptContextAudit` 输出**（`summary_audit` 内 `_merge_content_audit` 实现：同 `type` 合并为一条、`status` 取两侧最差、待确认单列，不添加内部标识字段；`rptContentAudit` 不再作为结束节点变量） | - | - |
 
@@ -89,7 +88,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 - stage_multi_split → [date_logic_audit → record_crosscheck, entrust_consistency → stage_multi_entrust_sync, rpt_instrument_audit → rpt_standard_audit, rpt_data_audit → stage_multi_data_sync]（四条并列分支，各支单出边；末尾由单条 list 边汇聚到 join_multi，结论由 summary 汇总进 `rptResult`）
 - stage_compliance_split → [coding_rule_fetch→coding_audit, rpt_instrument_assemble→lims_fetch_instrument, standard_audit→lims_fetch_standard]
 - stage_qualification_link → report_seal_fetch → qualif_scope_fetch → [qualification_audit]
-→ 11 个子维度审核结果先按分组汇聚到 4 个透传收集器（join_basic / join_multi / join_compliance / stage_qualification_sync）→ 4 个收集器以单条 list 边单次汇聚 → evidence_guard(审核结论复核闸门) → summary_audit → END（**原「审核结果网页展示」节点已删除，工作流以 summary 为终节点**）
+→ 11 个子维度审核结果先按分组收拢：基础信息→join_basic、多源数据→join_multi、合规性→join_compliance，资质分组为单链故直接取链尾 qualification_audit → 四者以单条 list 边单次汇聚 → evidence_guard(审核结论复核闸门) → summary_audit → END（**「审核结果网页展示」节点、资质分组对齐占位节点 stage_qualification_sync 均已删除，工作流以 summary 为终节点**）
 - **统一编号变量**：number_extract 节点从编号抽取结果中取首个非空值，分别输出 `reportNo`（报告编号）/`entrustNo`（委托编号）/`taskNo`（任务编号）/`sampleNo`（样品编号）四个统一变量；需要报告编号的节点（structured_extract / entrust_fetch / cover_lims_fetch）统一使用 `reportNo`，不再各自解析编号明细
 - **抽取链路成本优化（本轮）**：
   - `number_extract` 改为**候选表优先**：读 `reportCandidates.fields` 中确定性解析的编号候选，「候选已命中 + 原文无该类标签行（真实未标注）」视为已定论，四类全部定论时**跳过模型调用（0 token）**；只有存在标签但候选缺失/需补抽时才调用模型，且候选值恒被并入结果并参与冲突判定（提升页眉/封面多值冲突召回）。输出新增 `numberExtractStatus{status,message,source(candidates/llm/mixed),numberCount}`
@@ -129,7 +128,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 |---|---|---|---|---|
 | `stage_*_split` | 一对多**分发**（扇出） | 否 | 4 | stage_source_split / stage_basic_split / stage_multi_split / stage_compliance_split |
 | `stage_*_link` | 单进单出**阶段占位**，链路上的画布锚点 | 否 | 3 | stage_origin_basic_link / stage_rpt_basic_link / stage_qualification_link |
-| `stage_*_sync` | **超级步对齐占位**，让不同深度的分支同层汇合 | 否 | 3 | stage_origin_basic_sync / stage_qualification_sync / stage_multi_entrust_sync |
+| `stage_*_sync` | **超级步对齐占位**，让不同深度的分支同层汇合 | 否 | 2 | stage_origin_basic_sync / stage_multi_entrust_sync（资质分组单链，原 stage_qualification_sync 已删除） |
 | `join_*` | **真汇聚**，等待全部分支完成，防止并行分支重复执行 | 否 | 4 | join_basic / join_multi / join_compliance / join_rpt_basic |
 
 > `join_*` 与 `stage_*` 的本质区别：`join_*` 承担**执行语义**（LangGraph 只在"同一超级步"合并分支，跨深度分支若各自连边会让下游重复执行），不能当空节点删除；`stage_*` 只承担**画布可读性**。
@@ -153,8 +152,8 @@ entrust_fetch
 │       └─ cover_lims_fetch → rpt_cover_audit ───────────┘
 ├─ stage_multi_split → (date_logic_audit → record_crosscheck) ∥ (entrust_consistency → stage_multi_entrust_sync) ∥ (rpt_instrument_audit → rpt_standard_audit) → join_multi
 ├─ stage_compliance_split → (coding_rule_fetch→coding_audit) ∥ (rpt_instrument_assemble→lims_fetch_instrument) ∥ (standard_audit→lims_fetch_standard) → join_compliance
-└─ stage_qualification_link → report_seal_fetch → qualif_scope_fetch → qualification_audit → stage_qualification_sync
-join_basic ∥ join_multi ∥ join_compliance ∥ stage_qualification_sync → evidence_guard → summary_audit → END
+└─ stage_qualification_link → report_seal_fetch → qualif_scope_fetch → qualification_audit（单链，链尾直接参与汇聚）
+join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → evidence_guard → summary_audit → END
 ```
 
 **为什么保留这些透传节点**（成本已量化）：

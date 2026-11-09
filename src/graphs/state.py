@@ -793,11 +793,6 @@ class JoinComplianceInput(BaseModel):
 
 
 
-class StageQualificationSyncInput(BaseModel):
-    """资质审核分组汇聚节点输入（透传，不消费字段）"""
-
-
-
 class EntrustFetchInput(BaseModel):
     """委托单获取节点输入（LIMS type=5）"""
     reportNo: str = Field(default="", description="报告编号，用于 LIMS 查询委托单")

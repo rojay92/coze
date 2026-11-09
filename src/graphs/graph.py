@@ -66,7 +66,6 @@ from graphs.nodes.evidence_guard_node import evidence_guard_node
 from graphs.nodes.join_basic_node import join_basic_node
 from graphs.nodes.join_multi_node import join_multi_node
 from graphs.nodes.join_compliance_node import join_compliance_node
-from graphs.nodes.stage_qualification_sync_node import stage_qualification_sync_node
 
 
 def route_after_input_validate(state: InputValidateOutput) -> str:
@@ -155,7 +154,6 @@ builder.add_node("join_rpt_basic", join_rpt_basic_node)
 builder.add_node("join_basic", join_basic_node)
 builder.add_node("join_multi", join_multi_node)
 builder.add_node("join_compliance", join_compliance_node)
-builder.add_node("stage_qualification_sync", stage_qualification_sync_node)
 builder.add_node("evidence_guard", evidence_guard_node)  # 证据复核（结论-依据一致性校验，不改动各审核节点实现）
 builder.add_node("summary", summary_audit_node)
 
@@ -264,9 +262,9 @@ builder.add_edge(
 )
 # 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）
 builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"], "join_compliance")
-builder.add_edge(["qualification_audit"], "stage_qualification_sync")
-# 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary 只执行一次）
-builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")
+# 资质分组为单链（末尾即 qualification_audit），直接作为汇聚边入参，无需额外透传占位节点
+# 3 个分组收集器 + 资质分支末尾单次汇聚 → 证据复核 → 汇总（保证 summary 只执行一次）
+builder.add_edge(["join_basic", "join_multi", "join_compliance", "qualification_audit"], "evidence_guard")
 builder.add_edge("evidence_guard", "summary")
 # 汇总为工作流最后一个节点（审核结果网页展示节点已移除）
 builder.add_edge("summary", END)
