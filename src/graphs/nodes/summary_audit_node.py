@@ -30,7 +30,7 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "rptCoverAudit": "报告封面审核",
     "rptNoAudit": "报告编号合规性审核",
     "originNoAudit": "原始记录编号合规性审核",
-    "originStdAudit": "原始记录标准一致性审核",
+    "originStdAudit": "原始记录检测标准一致性审核",
     "rptDateAudit": "日期逻辑性审核",
     "originContextAudit": "原始记录上下文一致性审核",
     "originJudgAudit": "原始记录判定标准一致性审核",

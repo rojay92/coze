@@ -30,7 +30,7 @@ _JUDG_PASS: str = "通过"
 _JUDG_FAIL: str = "不通过"
 _JUDG_UNKNOWN: str = "无法判定"
 
-_LABEL_STD: str = "原始记录标准一致性审核"
+_LABEL_STD: str = "原始记录检测标准一致性审核"
 _LABEL_JUDG: str = "原始记录判定标准一致性审核"
 _MATCHED_SAME: str = "一致"
 _MATCHED_DIFF: str = "不一致"
