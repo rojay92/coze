@@ -1,19 +1,20 @@
 """原始记录环境条件（温湿度）审核：区间解析、判定口径与最差口径"""
+import json
 from typing import Any, Dict, List
 
 import pytest
 
 from graphs.state import OriginRecordText, RecordCrosscheckInput
 from graphs.nodes import record_crosscheck_node as rcc_module
-from graphs.nodes._env_source import ENV_FILE_NAMES_KEY, ENV_TEXT_REFS_KEY
+from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
+from graphs.nodes._env_audit import build_tep_details, env_audit_parts
 from tools.env_condition_extract import (
     MATCH_BAD,
     MATCH_OK,
     STATUS_FAIL,
     STATUS_PASS,
     STATUS_PENDING,
-    env_audit_parts,
     finalize_item,
     parse_limits,
 )
@@ -105,28 +106,44 @@ def test_finalize_item_missing_value_or_requirement_is_pending() -> None:
 
 
 def test_env_audit_parts_aggregation() -> None:
-    """问题清单/待确认清单/维度状态聚合"""
-    items: List[Dict[str, Any]] = [
-        finalize_item(
+    """问题清单/待确认清单/维度状态聚合（fileItem 分组形态）"""
+    fail_item: Dict[str, Any] = finalize_item(
+        {
+            "file_name": "A.pdf",
+            "temp_required": "20±2℃",
+            "humidity_required": "50±10%RH",
+            "records": [{"temp_actual": 30.0, "humidity_actual": 50}],
+        },
+        "A.pdf",
+    )
+    pending_item: Dict[str, Any] = finalize_item({"file_name": "B.pdf", "records": []}, "B.pdf")
+    payload: str = build_grouped_result(
+        "温湿度逻辑性审核",
+        [
             {
-                "file_name": "A.pdf",
-                "temp_required": "20±2℃",
-                "humidity_required": "50±10%RH",
-                "records": [{"temp_actual": 30.0, "humidity_actual": 50}],
+                "fileIndex": 1,
+                "fileName": "A.pdf",
+                "itemStatus": fail_item["status"],
+                "details": build_tep_details(fail_item),
             },
-            "A.pdf",
-        ),
-        finalize_item({"file_name": "B.pdf", "records": []}, "B.pdf"),
-    ]
-    issues, pending, status = env_audit_parts(items)
+            {
+                "fileIndex": 2,
+                "fileName": "B.pdf",
+                "itemStatus": pending_item["status"],
+                "details": build_tep_details(pending_item),
+            },
+        ],
+    )
+    issues, pending, status = env_audit_parts(payload)
     assert status == STATUS_FAIL
     assert any("温度" in item and "A.pdf" in item for item in issues)
     assert any("B.pdf" in item for item in pending)
     assert env_audit_parts([]) == ([], [], "")
+    assert env_audit_parts("") == ([], [], "")
 
 
 def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """温湿度逻辑审核节点只输出 originTepAudit，原文经 originRecordData 的文本引用下发"""
+    """温湿度逻辑审核节点只输出 originTepAudit（fileItem 分组 JSON），原文经 originTexts 下发"""
     extracted: List[Dict[str, Any]] = [
         finalize_item(
             {
@@ -160,7 +177,25 @@ def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPa
         None,
         _DummyRuntime(),
     )
-    assert len(out.originTepAudit) == 1
-    assert out.originTepAudit[0].fileName == "原始记录A.pdf"
-    assert out.originTepAudit[0].status == STATUS_PASS
-    assert out.originTepAudit[0].temp_match == MATCH_OK
+    payload: Dict[str, Any] = json.loads(out.originTepAudit)
+    assert payload["label"] == "温湿度逻辑性审核"
+    assert payload["status"] == STATUS_PASS
+    file_items: List[Dict[str, Any]] = payload["fileItem"]
+    assert len(file_items) == 1
+    assert file_items[0]["fileIndex"] == 1
+    assert file_items[0]["fileName"] == "原始记录A.pdf"
+    assert file_items[0]["itemStatus"] == STATUS_PASS
+    details: List[Dict[str, Any]] = file_items[0]["details"]
+    assert len(details) == 2
+    # 温度项
+    assert details[0]["index"] == 1
+    assert details[0]["subStatus"] == STATUS_PASS
+    assert "21" in str(details[0]["tempActual"])
+    assert details[0]["tempRequired"] == "20±2℃"
+    assert "温度" in str(details[0]["summary"])
+    # 湿度项
+    assert details[1]["index"] == 2
+    assert details[1]["subStatus"] == STATUS_PASS
+    assert "55" in str(details[1]["tempActual"])
+    assert details[1]["tempRequired"] == "50±10%RH"
+    assert "湿度" in str(details[1]["summary"])

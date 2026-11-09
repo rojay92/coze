@@ -40,16 +40,19 @@ def _payload(raw: str) -> Dict[str, Any]:
 
 
 def test_env_audit_without_env_source_is_empty() -> None:
-    """原始记录结构化数据未携带温湿度原文：不产出任何温湿度条目（不判断）"""
+    """无有效原始记录原文：不产出任何温湿度文件明细（不判断）"""
     out = record_crosscheck_node(
         RecordCrosscheckInput(
             reportData={"reportNo": "BG20230710001", "testStandards": ["GB 50204-2015"]},
-            originRecordData={},
+            originTexts=[],
         ),
         None,
         _DummyRuntime(),
     )
-    assert out.originTepAudit == []
+    payload = json.loads(out.originTepAudit)
+    assert payload["label"] == "温湿度逻辑性审核"
+    assert payload["fileItem"] == []
+    assert payload["status"] == ""
 
 
 def test_cover_audit_lims_error_is_pending() -> None:

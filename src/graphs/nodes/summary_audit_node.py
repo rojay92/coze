@@ -8,9 +8,13 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.nodes._audit_item_schema import item_is_fail, read_items, to_payload
-from graphs.nodes._file_item import collapse_grouped_payload
-from graphs.state import SummaryAuditInput, SummaryAuditOutput, TepAuditItem
-from tools.env_condition_extract import env_audit_parts
+from graphs.nodes._file_item import (
+    build_grouped_result,
+    collapse_grouped_payload,
+    flatten_grouped_items,
+)
+from graphs.state import SummaryAuditInput, SummaryAuditOutput
+from graphs.nodes._env_audit import env_audit_parts
 from tools.std_basis import judg_branch
 
 logger = logging.getLogger(__name__)
@@ -60,14 +64,6 @@ def _ensure_label(raw: Any, label: str) -> str:
         return json.dumps(payload, ensure_ascii=False)
     except (TypeError, ValueError):
         return text
-
-
-def _ensure_tep_label(items: List[TepAuditItem]) -> List[TepAuditItem]:
-    """确保温湿度审核条目带 label 属性（输出变量 originTepAudit 的 label）"""
-    result: List[TepAuditItem] = []
-    for item in items or []:
-        result.append(item.model_copy(update={"label": _TEP_OUTPUT_LABEL}))
-    return result
 
 
 def _qualification_dim(raw: Any) -> Dict[str, Any]:
@@ -1203,11 +1199,13 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     std_dim = _parse_std_audit(state.rptStdAudit, origin_std_raw)
     dev_dim = _parse_dev_audit(state.rptDevAudit, origin_dev_raw)
     # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
+    # originTepAudit 为 fileItem 分组 JSON；无有效文件明细时不参与汇总
     env_issues, env_pending, env_status = env_audit_parts(state.originTepAudit)
-    env_items: List[TepAuditItem] = _ensure_tep_label(list(state.originTepAudit or []))
+    env_has_items: bool = bool(flatten_grouped_items(state.originTepAudit))
     record_dim: Dict[str, Any] = (
-        _merge_env_dim({}, env_issues, env_pending, env_status) if env_items else {}
+        _merge_env_dim({}, env_issues, env_pending, env_status) if env_has_items else {}
     )
+    tep_payload: str = state.originTepAudit or build_grouped_result(_TEP_OUTPUT_LABEL, [])
     # 判定依据审核（原始记录标准一致性审核节点输出）：有原始记录计入「原始记录一致性审核」，无原始记录计入「标准适配及废止审核」
     judg_payload: Dict[str, Any] = _parse_judg_audit(origin_judg_raw)
     judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
@@ -1351,7 +1349,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
         originJudgAudit=_ensure_label(state.originJudgAudit, _OUTPUT_LABELS["originJudgAudit"]),
-        originTepAudit=env_items,
+        originTepAudit=tep_payload,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),

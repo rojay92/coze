@@ -62,27 +62,6 @@ class OriginNoDataItem(BaseModel):
     fileDataNo: Dict[str, Any] = Field(default={}, description="该文件抽取出的编号数据（originNo/reportNo/entrustNo/taskNo/sampleNo）")
 
 
-class TepAuditItem(BaseModel):
-    """原始记录环境条件（温度/湿度）审核条目（一份原始记录一条）"""
-    label: str = Field(default="温湿度逻辑性审核", description="审核结果标签（输出变量属性，固定为温湿度逻辑性审核）")
-    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
-    fileName: str = Field(default="", description="原始记录文件名")
-    status: Literal["通过", "不通过", "需确认"] = Field(default="需确认", description="环境条件审核结论：通过/不通过/需确认")
-    temp_required: str = Field(default="", description="标准温度要求（原文）")
-    temp_actual: Optional[float] = Field(default=None, description="实际温度（数值，单位℃；未取到为 null）")
-    temp_match: Optional[Literal["符合", "不符合"]] = Field(default=None, description="温度判定：符合/不符合；实际值或标准区间取不到时为 null（不进行判断）")
-    temp_lower_limit: Optional[float] = Field(default=None, description="标准温度下限值（数值，未解析出为 null）")
-    temp_upper_limit: Optional[float] = Field(default=None, description="标准温度上限值（数值，未解析出为 null）")
-    humidity_required: str = Field(default="", description="标准湿度要求（原文；无要求时标注未获取到）")
-    humidity_actual: Optional[float] = Field(default=None, description="实际湿度（数值，单位%RH；未取到为 null）")
-    humidity_match: Optional[Literal["符合", "不符合"]] = Field(default=None, description="湿度判定：符合/不符合；实际值或标准区间取不到时为 null（不进行判断）")
-    humidity_lower_limit: Optional[float] = Field(default=None, description="标准湿度下限值（数值，未解析出为 null）")
-    humidity_upper_limit: Optional[float] = Field(default=None, description="标准湿度上限值（数值，未解析出为 null）")
-    temp_summary: Optional[str] = Field(default=None, description="温度不通过或需确认的具体原因；判定符合时为 null")
-    humidity_summary: Optional[str] = Field(default=None, description="湿度不通过或需确认的具体原因；判定符合时为 null")
-    standard_source: str = Field(default="", description="温湿度要求所在的标准章节/条款位置（原文可回溯；未获取到标注未获取到标准依据）")
-
-
 class GlobalState(BaseModel):
     """工作流全局过程状态（LangGraph 自动合并各节点输出）"""
     # ---- 输入原始数据 ----
@@ -178,7 +157,7 @@ class GlobalState(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出；每条含 label=温湿度逻辑性审核）")
+    originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
@@ -209,7 +188,7 @@ class GraphOutput(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出；每条含 label=温湿度逻辑性审核）")
+    originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
@@ -479,7 +458,7 @@ class RecordCrosscheckInput(BaseModel):
 
 class RecordCrosscheckOutput(BaseModel):
     """温湿度逻辑审核节点输出"""
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组：判断原始记录中的实际温湿度是否符合其检测依据条款给出的允许区间，实际值或标准要求取不到时不做判断（status=需确认），多时段记录取最差")
+    originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
 
 
 class DateLogicAuditInput(BaseModel):
@@ -680,7 +659,7 @@ class SummaryAuditInput(BaseModel):
     rptContextAudit: str = Field(default="", description='报告上下文一致性审核结果（JSON 字符串：{"label":"报告上下文一致性审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
     # 多源数据审核（4 个子维度）
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（由温湿度逻辑审核节点输出，汇总节点原样透传；每条含 label=温湿度逻辑性审核）")
+    originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     # 合规性审核（3 个子维度）
@@ -716,7 +695,7 @@ class SummaryAuditOutput(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（由温湿度逻辑审核节点输出，汇总节点透传）")
+    originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
