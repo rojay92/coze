@@ -334,8 +334,8 @@ def test_rpt_instrument_audit_same_devices_is_pass() -> None:
     assert rows[0]["summary"]
 
 
-def test_rpt_standard_audit_no_standard_is_pending() -> None:
-    """报告与原始记录两侧均无标准编号：待确认，不再判不合规"""
+def test_rpt_standard_audit_no_standard_is_pass() -> None:
+    """无原始记录文件：结论二值化为通过，fileItem 为空且不再输出 reason"""
     out = rpt_standard_audit_node(
         RptStandardAuditInput(
             reportData={"reportNo": "BG20230710001"},
@@ -345,9 +345,12 @@ def test_rpt_standard_audit_no_standard_is_pending() -> None:
         _DummyRuntime(),
     )
     payload = _payload(out.originStdAudit)
-    assert payload["status"] == "待确认"
+    assert payload["status"] == "通过"
     assert payload["fileItem"] == []
-    assert payload["reason"]
+    assert "reason" not in payload
+    judg_payload = _payload(out.originJudgAudit)
+    assert judg_payload["status"] == "通过"
+    assert "reason" not in judg_payload
 
 
 def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyPatch) -> None:

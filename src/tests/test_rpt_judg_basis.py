@@ -2,8 +2,10 @@
 
 覆盖：
 1. 判定依据提取（结构化优先 / 文本标签行兜底 / 不误取检测依据）；
-2. 一致性比对三态：两侧一致 → 通过+一致；不一致 → 不通过+不一致；任一侧缺失或两侧均缺失 → 无法判定；
-3. 汇总节点：原样透传，并按分支计入「原始记录一致性审核」的问题数/待确认数。
+2. 一致性比对二值化：两侧一致 → 通过+一致；不一致 → 不通过+不一致；
+   任一侧缺失或两侧均缺失 → 按一致处理（原「无法判定」归一）；
+3. details 契约：两侧多个判定依据逐条生成明细，rptReviewValue/originReviewValue 承载两侧文本；
+4. 汇总节点：原样透传，并按分支计入「原始记录一致性审核」的问题数。
 """
 
 import json
@@ -17,7 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from graphs.nodes.rpt_standard_audit_node import _judg_payload
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.state import SummaryAuditInput
-from tools.std_basis import basis_equal, detection_basis, judg_basis, judg_branch
+from tools.std_basis import basis_equal, detection_basis, judg_basis
 
 ORG_JUDG = "混凝土强度检验评定标准(GB/T 50107-2010)"
 RPT_JUDG = "混凝土强度检验评定标准(GB/T 50107-2010)"
@@ -49,20 +51,26 @@ def test_detection_basis_still_renders_report_section() -> None:
     assert detection_basis({"detectionStandards": ["兜底值"]}, "无相关章节") == "兜底值"
 
 
-# ---------------- 判定依据：一致性比对 ----------------
+# ---------------- 判定依据：一致性比对（details 契约） ----------------
 def test_judg_same_basis_passes() -> None:
     payload = _judg_payload(RPT_JUDG, ORG_JUDG)
-    assert payload["status"] == "通过"
-    assert payload["matched"] == "一致"
-    assert payload["orgJudg"] == ORG_JUDG
-    assert judg_branch(payload) == "origin"
+    assert payload["itemStatus"] == "通过"
+    assert "matched" not in payload
+    assert "orgJudg" not in payload
+    rows = payload["details"]
+    assert len(rows) == 1
+    assert rows[0]["subStatus"] == "一致"
+    assert rows[0]["rptReviewValue"] == RPT_JUDG
+    assert rows[0]["originReviewValue"] == ORG_JUDG
+    assert rows[0]["summary"]
 
 
 def test_judg_different_basis_fails() -> None:
     payload = _judg_payload("GB 50026-2020", ORG_JUDG)
-    assert payload["status"] == "不通过"
-    assert payload["matched"] == "不一致"
-    assert "不一致" in payload["summary"]
+    assert payload["itemStatus"] == "不通过"
+    rows = payload["details"]
+    assert all(row["subStatus"] == "不一致" for row in rows)
+    assert any("未引用" in row["summary"] for row in rows)
 
 
 def test_judg_version_diff_is_inconsistent() -> None:
@@ -71,22 +79,38 @@ def test_judg_version_diff_is_inconsistent() -> None:
     assert "版本" in note
 
 
-def test_judg_missing_side_is_unknown() -> None:
+def test_judg_multi_values_expand_to_details() -> None:
+    """两侧多个判定依据逐条生成 details 明细"""
+    payload = _judg_payload("GB 50026-2020；GB/T 50107-2010", "GB/T 50107-2010；GB 50204-2015")
+    rows = payload["details"]
+    assert len(rows) == 3
+    assert [row["index"] for row in rows] == [1, 2, 3]
+    sub_status = sorted(row["subStatus"] for row in rows)
+    assert sub_status == ["一致", "不一致", "不一致"]
+    assert payload["itemStatus"] == "不通过"
+
+
+def test_judg_missing_side_is_consistent() -> None:
+    """任一侧未解析出判定依据：归并为一致（原「无法判定」→一致），结论通过"""
     payload = _judg_payload("", ORG_JUDG)
-    assert payload["status"] == "无法判定"
-    assert payload["matched"] == "无法判定"
-    assert "报告未解析出判定依据标准" in payload["summary"]
+    assert payload["itemStatus"] == "通过"
+    rows = payload["details"]
+    assert rows[0]["subStatus"] == "一致"
+    assert rows[0]["originReviewValue"] == ORG_JUDG
+    assert rows[0]["rptReviewValue"] == ""
+    assert "报告未解析出判定依据标准文本" in rows[0]["summary"]
 
     payload2 = _judg_payload(RPT_JUDG, "")
-    assert payload2["status"] == "无法判定"
-    assert "原始记录未解析出判定依据标准" in payload2["summary"]
+    assert payload2["itemStatus"] == "通过"
+    assert payload2["details"][0]["subStatus"] == "一致"
+    assert "该份原始记录未解析出判定依据标准文本" in payload2["details"][0]["summary"]
 
 
-def test_judg_both_missing_is_unknown() -> None:
+def test_judg_both_missing_is_consistent() -> None:
     payload = _judg_payload("", "")
-    assert payload["status"] == "无法判定"
-    assert payload["orgJudg"] == ""
-    assert "均未解析出判定依据标准" in payload["summary"]
+    assert payload["itemStatus"] == "通过"
+    assert payload["details"][0]["subStatus"] == "一致"
+    assert "均未解析出判定依据标准文本" in payload["details"][0]["summary"]
 
 
 # ---------------- 汇总节点：透传 + 计入问题数 ----------------
@@ -95,13 +119,15 @@ def test_summary_passthrough_and_counts_issue() -> None:
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
     # 汇总节点输出前会补齐全输出变量的 label 属性（其余字段原样透传）
     assert json.loads(out.originJudgAudit) == {**json.loads(judg), "label": "原始记录判定标准一致性审核"}
-    assert "共 1 类问题" in out.rptResult
+    assert "共 2 类问题" in out.rptResult
     detail: Dict[str, Any] = json.loads(out.originJudgAudit)
-    assert detail["matched"] == "不一致"
+    assert detail["itemStatus"] == "不通过"
     assert detail["label"] == "原始记录判定标准一致性审核"
 
 
-def test_summary_counts_pending_when_unknown() -> None:
+def test_summary_no_pending_when_side_missing() -> None:
+    """结论二值化后，任一侧缺失不再计入待确认，也不计问题"""
     judg = _dump(_judg_payload("", ORG_JUDG))
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
-    assert "1 项待确认" in out.rptResult
+    assert "待确认" not in out.rptResult
+    assert "共 0 类问题" in out.rptResult

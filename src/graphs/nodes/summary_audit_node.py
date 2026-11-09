@@ -660,23 +660,26 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
             logger.warning("originStdAudit（原始记录检测标准一致性审核）非合法 JSON，忽略该维度结果")
 
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
-    if rpt_status == "不通过":
-        rpt_details = rpt_obj.get("details")
-        added = False
-        if isinstance(rpt_details, list):
-            for item in rpt_details:
-                if not isinstance(item, dict) or item.get("match") is True:
-                    continue
-                note = str(item.get("note", "") or "").strip()
-                label = str(item.get("testItem", "") or "").strip()
-                if note:
-                    issues.append(f"{label}：{note}" if label else note)
-                    added = True
-        if not added:
-            summary = str(rpt_obj.get("summary", "") or "").strip()
-            issues.append(summary or "原始记录检测标准与报告不一致")
-    elif rpt_status in ("无法判定", "需确认", "待确认"):
-        pending = True
+    rpt_details = rpt_obj.get("details")
+    added_origin_issue = False
+    if isinstance(rpt_details, list):
+        for row in rpt_details:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("subStatus", "") or "").strip() != "不一致":
+                continue
+            note = str(row.get("summary", "") or "").strip()
+            rpt_value = str(row.get("rptReviewValue", "") or "").strip()
+            org_value = str(row.get("originReviewValue", "") or "").strip()
+            file_name = str(row.get("fileName", "") or "").strip()
+            body = note or f"报告「{rpt_value}」与原始记录「{org_value}」检测依据标准不一致"
+            if file_name:
+                body = f"{file_name}｜{body}"
+            issues.append(body)
+            added_origin_issue = True
+    if not added_origin_issue and rpt_status == "不通过":
+        issues.append("原始记录检测依据标准与报告不一致")
+    # 结论二值化后不再存在「待确认」：无法比对的条目已归并为一致，无需计入待确认
 
     if issues:
         status_text = "不通过"
@@ -1042,16 +1045,28 @@ def _parse_judg_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _judg_dim_parts(payload: Dict[str, Any]) -> Tuple[List[str], List[str], str]:
-    """判定依据审核派生：问题清单 / 待确认项 / 子维度状态"""
+    """判定依据审核派生：问题清单 / 待确认项 / 子维度状态（结论已二值化，无待确认）"""
     if not payload:
         return [], [], ""
     status: str = str(payload.get("status", "") or "").strip()
-    matched: str = str(payload.get("matched", "") or "").strip()
-    summary: str = str(payload.get("summary", "") or "").strip()
-    if status == "不通过":
-        return [f"判定依据：{summary or matched or '不通过'}"], [], "不通过"
-    if status == "无法判定":
-        return [], [f"判定依据：{summary or '无法判定，需人工确认'}"], "待确认"
+    issues: List[str] = []
+    details = payload.get("details")
+    if isinstance(details, list):
+        for row in details:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("subStatus", "") or "").strip() != "不一致":
+                continue
+            summary = str(row.get("summary", "") or "").strip()
+            rpt_value = str(row.get("rptReviewValue", "") or "").strip()
+            org_value = str(row.get("originReviewValue", "") or "").strip()
+            file_name = str(row.get("fileName", "") or "").strip()
+            body = summary or f"报告「{rpt_value}」与原始记录「{org_value}」判定依据标准不一致"
+            if file_name:
+                body = f"{file_name}｜{body}"
+            issues.append(f"判定依据：{body}")
+    if issues or status == "不通过":
+        return issues or ["判定依据：原始记录判定依据标准与报告不一致"], [], "不通过"
     if status == "通过":
         return [], [], "通过"
     return [], [], ""
