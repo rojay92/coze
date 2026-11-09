@@ -234,12 +234,12 @@ def test_lims_fetch_instrument_success_keeps_pending(monkeypatch) -> None:
     assert payload["lims_status"] == "success"
 
 
-def test_rpt_instrument_audit_lims_error_is_pending() -> None:
-    """报告侧仪器：LIMS 台账取不到时不判超期/不适配，输出待确认"""
+def test_rpt_instrument_audit_no_origin_is_pass() -> None:
+    """无原始记录结构化数据：结论归一为通过，fileItem 为空（不再输出待确认/reason）"""
     out = rpt_instrument_audit_node(
         RptInstrumentAuditInput(
             reportData={
-                "equipment": [{"equipmentCode": "YQ-0012", "equipmentName": "混凝土回弹仪"}],
+                "equipment": [{"no": "YQ-0012", "name": "混凝土回弹仪"}],
                 "testDate": "2023-07-15",
             },
             originRecordData={},
@@ -251,8 +251,87 @@ def test_rpt_instrument_audit_lims_error_is_pending() -> None:
     )
     payload = _payload(out.originDevAudit)
     assert payload["label"] == "原始记录仪器一致性审核"
-    assert payload["status"] == "待确认"
-    assert payload["reason"]
+    assert payload["status"] == "通过"
+    assert payload["fileItem"] == []
+    assert "reason" not in payload
+
+
+def test_rpt_instrument_audit_details_contract() -> None:
+    """新契约：fileItem.details 逐台给 rptReviewValue/originReviewValue/subStatus/summary"""
+    out = rpt_instrument_audit_node(
+        RptInstrumentAuditInput(
+            reportData={
+                "equipment": [
+                    {"no": "YQ-0012", "name": "混凝土回弹仪 HT-225"},
+                    {"no": "YQ-0035", "name": "钢筋保护层测定仪"},
+                ],
+                "testDate": "2023-07-15",
+            },
+            originBaseData=[
+                OriginBaseDataItem(
+                    fileIndex=1,
+                    fileName="原始记录.docx",
+                    fileData={"equipment": [{"no": "YQ-0012", "name": "混凝土回弹仪"}]},
+                )
+            ],
+            limsEquipmentData={"equipment": []},
+            limsEquipmentStatus={"status": "ok", "message": ""},
+        ),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.originDevAudit)
+    assert payload["status"] == "不通过"
+    assert "matched" not in payload
+    assert "reason" not in payload
+
+    item = payload["fileItem"][0]
+    assert item["fileIndex"] == 1
+    assert item["fileName"] == "原始记录.docx"
+    assert item["itemStatus"] == "不通过"
+    assert "status" not in item
+
+    rows = item["details"]
+    assert [row["index"] for row in rows] == [1, 2]
+    assert all(row["subStatus"] == "不一致" for row in rows)
+    assert all(row["summary"] for row in rows)
+    by_report = {row["rptReviewValue"]: row for row in rows}
+    assert "混凝土回弹仪 HT-225（YQ-0012）" in by_report
+    assert by_report["钢筋保护层测定仪（YQ-0035）"]["originReviewValue"] == ""
+    assert "未登记" in by_report["钢筋保护层测定仪（YQ-0035）"]["summary"]
+
+
+def test_rpt_instrument_audit_same_devices_is_pass() -> None:
+    """两侧仪器编号+名称一致：itemStatus/status 通过，明细一条一致"""
+    out = rpt_instrument_audit_node(
+        RptInstrumentAuditInput(
+            reportData={
+                "equipment": [{"no": "YQ-0012", "name": "混凝土回弹仪"}],
+                "testDate": "2023-07-15",
+            },
+            originBaseData=[
+                OriginBaseDataItem(
+                    fileIndex=1,
+                    fileName="原始记录.docx",
+                    fileData={"equipment": [{"no": "YQ-0012", "name": "混凝土回弹仪"}]},
+                )
+            ],
+            limsEquipmentData={"equipment": []},
+            limsEquipmentStatus={"status": "ok", "message": ""},
+        ),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.originDevAudit)
+    assert payload["status"] == "通过"
+    item = payload["fileItem"][0]
+    assert item["itemStatus"] == "通过"
+    rows = item["details"]
+    assert len(rows) == 1
+    assert rows[0]["subStatus"] == "一致"
+    assert rows[0]["rptReviewValue"] == "混凝土回弹仪（YQ-0012）"
+    assert rows[0]["originReviewValue"] == "混凝土回弹仪（YQ-0012）"
+    assert rows[0]["summary"]
 
 
 def test_rpt_standard_audit_no_standard_is_pending() -> None:

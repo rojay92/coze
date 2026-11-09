@@ -154,7 +154,7 @@ class GlobalState(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     rptContentAudit: str = Field(default="", description='报告文档内容格式审核结果（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
     originContextAudit: str = Field(default="", description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
@@ -185,7 +185,7 @@ class GraphOutput(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
     originContextAudit: str = Field(default="", description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
@@ -504,7 +504,7 @@ class RptInstrumentAuditInput(BaseModel):
 
 class RptInstrumentAuditOutput(BaseModel):
     """原始记录仪器一致性审核（报告侧）节点输出"""
-    originDevAudit: str = Field(..., description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
+    originDevAudit: str = Field(..., description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
 
 
 class StandardAuditInput(BaseModel):
@@ -604,7 +604,7 @@ class StageMultiSplitInput(BaseModel):
 class StageComplianceSplitInput(BaseModel):
     """合规性审核分组节点输入"""
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核）")
@@ -664,7 +664,7 @@ class SummaryAuditInput(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     # 合规性审核（3 个子维度）
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
@@ -692,7 +692,7 @@ class SummaryAuditOutput(BaseModel):
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
     originContextAudit: str = Field(default="", description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')

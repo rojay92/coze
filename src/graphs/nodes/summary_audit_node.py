@@ -752,17 +752,34 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
     rpt_tag = str(rpt_obj.get("label", "") or "原始记录仪器一致性审核").strip()
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
-    if rpt_status == "不通过":
-        summary = str(rpt_obj.get("summary", "") or "").strip()
-        matched = str(rpt_obj.get("matched", "") or "").strip()
-        if summary:
-            issues.append(f"{rpt_tag}｜{summary}")
-        elif matched:
-            issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致（{matched}）")
-        else:
-            issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致")
-    elif rpt_status in ("无法判定", "待确认", "需确认"):
-        pending = True
+    # 新契约：fileItem.details[{index,rptReviewValue,originReviewValue,subStatus,summary}]
+    # 已按文件折叠，明细按 fileIndex 顺序拼接并携带 fileName
+    raw_details: Any = rpt_obj.get("details")
+    detail_rows: List[Dict[str, Any]] = (
+        [row for row in raw_details if isinstance(row, dict)]
+        if isinstance(raw_details, list)
+        else []
+    )
+    diff_rows: List[Dict[str, Any]] = [
+        row for row in detail_rows if str(row.get("subStatus", "") or "").strip() == "不一致"
+    ]
+    rpt_pass_summary: str = ""
+    for row in diff_rows:
+        summary_text: str = str(row.get("summary", "") or "").strip()
+        rpt_value: str = str(row.get("rptReviewValue", "") or "").strip()
+        origin_value: str = str(row.get("originReviewValue", "") or "").strip()
+        file_name: str = str(row.get("fileName", "") or "").strip()
+        body: str = summary_text or (
+            f"报告「{rpt_value or '未登记'}」与原始记录「{origin_value or '未登记'}」仪器不一致"
+        )
+        if file_name:
+            body = f"{file_name}｜{body}"
+        issues.append(f"{rpt_tag}｜{body}")
+    if not diff_rows and rpt_status == "不通过":
+        issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致")
+    elif not diff_rows and detail_rows:
+        first_summary: str = str(detail_rows[0].get("summary", "") or "").strip()
+        rpt_pass_summary = first_summary or f"报告与原始记录仪器设备一致（共核对 {len(detail_rows)} 项）"
 
     if issues:
         status_text = "不通过"
@@ -780,7 +797,7 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
     else:
         status_text = "通过"
         overall = (
-            str(rpt_obj.get("summary", "") or "").strip()
+            rpt_pass_summary
             or str(dev_obj.get("overall_summary", "") or "").strip()
             or "报告与原始记录仪器设备一致"
         )
