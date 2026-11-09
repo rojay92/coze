@@ -14,7 +14,7 @@ from graphs.state import (
     RecordCrosscheckOutput,
 )
 from graphs.nodes._env_audit import build_tep_details
-from tools.env_condition_extract import STATUS_PENDING, extract_env_items
+from tools.env_condition_extract import STATUS_FAIL, STATUS_PASS, extract_env_items
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def record_crosscheck_node(
 ) -> RecordCrosscheckOutput:
     """
     title: 温湿度逻辑审核
-    desc: 只审核温湿度是否符合要求：对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一个 fileItem，不跨文件合并），抽取该份的实际温度/湿度记录，并与该记录检测依据条款中的温湿度要求原文比对，判断实际值是否落在标准允许区间内；实际值或标准要求取不到时不进行判断（该份结论为需确认），同一份内多时段记录取最差；结果按文件分组输出到 originTepAudit（JSON 字符串：label + status（各份最差）+ fileItem[fileIndex,fileName,itemStatus,details[index,tempActual,tempRequired,subStatus,summary]]，温度与湿度各一条 detail）
+    desc: 只审核温湿度是否符合要求：对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一个 fileItem，不跨文件合并），抽取该份的实际温度/湿度记录，并与该记录检测依据条款中的温湿度要求原文比对，判断实际值是否落在标准允许区间内；同一份内多时段记录取最差；实测值或标准要求取不到时按通过处理（summary 说明原因）；结果按文件分组输出到 originTepAudit（JSON 字符串：label + status（各份最差，仅 通过/不通过）+ fileItem[fileIndex,fileName,itemStatus,details[index,tempActual,tempRequired,subStatus,summary]]，温度与湿度各一条 detail，tempActual/tempRequired 只放带单位的数值，subStatus 仅 通过/不通过）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -57,13 +57,19 @@ def record_crosscheck_node(
             record: OriginRecordText = name_map.get(legacy_name) or (
                 records[position] if position < len(records) else records[-1]
             )
-            item_status: str = str(finalized.get("status", "") or "").strip() or STATUS_PENDING
+            details: List[Dict[str, Any]] = build_tep_details(finalized)
+            # 文件项结论二值化：任一条 detail 不通过即该份不通过，否则通过（取不到数据按通过处理）
+            item_status: str = (
+                STATUS_FAIL
+                if any(str(detail.get("subStatus", "") or "").strip() == STATUS_FAIL for detail in details)
+                else STATUS_PASS
+            )
             file_items.append(
                 {
                     "fileIndex": record.fileIndex,
                     "fileName": record.fileName or legacy_name,
                     "itemStatus": item_status,
-                    "details": build_tep_details(finalized),
+                    "details": details,
                 }
             )
         except Exception as exc:  # 单份异常不影响整体审核

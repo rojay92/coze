@@ -7,7 +7,7 @@
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
-from tools.env_condition_extract import MATCH_BAD, MATCH_OK, STATUS_FAIL, STATUS_PASS, STATUS_PENDING
+from tools.env_condition_extract import MATCH_BAD, STATUS_FAIL, STATUS_PASS
 from tools.env_condition_extract import to_float
 
 
@@ -19,12 +19,13 @@ def _fmt_actual(value: Optional[float], unit: str) -> str:
 
 
 def _match_to_sub_status(match: Optional[str]) -> str:
-    """单项判定（符合/不符合/None）→ 子项结论（通过/不通过/需确认）"""
-    if match == MATCH_OK:
-        return STATUS_PASS
+    """单项判定（符合/不符合/None）→ 子项结论（仅 通过/不通过）
+
+    None 表示实测值或标准要求取不到：按业务口径"取不到即为通过"处理。
+    """
     if match == MATCH_BAD:
         return STATUS_FAIL
-    return STATUS_PENDING
+    return STATUS_PASS
 
 
 def build_tep_details(item: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -42,24 +43,25 @@ def build_tep_details(item: Dict[str, Any]) -> List[Dict[str, Any]]:
     for offset, (label, actual_key, required_key, match_key, summary_key, unit) in enumerate(specs, start=1):
         actual: Optional[float] = to_float(item.get(actual_key))
         required: str = str(item.get(required_key) or "").strip()
+        actual_text: str = _fmt_actual(actual, unit)
         raw_match: Any = item.get(match_key)
         match: Optional[str] = raw_match if isinstance(raw_match, str) else None
         sub_status: str = _match_to_sub_status(match)
-        summary_text: str = str(item.get(summary_key) or "").strip()
-        if not summary_text:
-            if sub_status == STATUS_PASS:
-                summary_text = "实际值符合标准允许区间"
-            elif sub_status == STATUS_FAIL:
-                summary_text = "实际值超出标准允许区间"
-            else:
-                summary_text = "未获取到实际记录值或标准要求，本次不判断"
-        if label not in summary_text:
-            summary_text = f"{label}：{summary_text}"
+        if match is None:
+            # 实测值或标准要求取不到：按通过处理，并说明原因
+            summary_text: str = f"未获取到{label}实测值或标准要求的数值，按通过处理"
+        else:
+            summary_text = str(item.get(summary_key) or "").strip()
+            if not summary_text:
+                if sub_status == STATUS_FAIL:
+                    summary_text = f"实测{label} {actual_text} 超出标准要求 {required}，不符合要求"
+                else:
+                    summary_text = f"实测{label} {actual_text} 符合标准要求 {required}"
         details.append(
             {
                 "index": offset,
-                "tempActual": _fmt_actual(actual, unit),
-                "tempRequired": required or f"未获取到标准{label}要求",
+                "tempActual": actual_text,
+                "tempRequired": required,
                 "subStatus": sub_status,
                 "summary": summary_text,
             }
@@ -85,7 +87,10 @@ def payload_file_items(payload: Any) -> List[Dict[str, Any]]:
 
 
 def env_audit_parts(payload: Any) -> Tuple[List[str], List[str], str]:
-    """把 originTepAudit（fileItem 分组结果）汇总为 (问题清单, 需确认清单, 维度状态)"""
+    """把 originTepAudit（fileItem 分组结果）汇总为 (问题清单, 待确认清单, 维度状态)
+
+    结论只有 通过/不通过（取不到数据按通过处理），故待确认清单恒为空，仅作汇总接口占位。
+    """
     issues: List[str] = []
     pending: List[str] = []
     statuses: List[str] = []
@@ -106,19 +111,9 @@ def env_audit_parts(payload: Any) -> Tuple[List[str], List[str], str]:
                 if str(detail.get("subStatus", "") or "").strip() != STATUS_FAIL:
                     continue
                 text: str = str(detail.get("summary", "") or "").strip()
-                issues.append(f"环境条件（{file_name}）：{text or '实测值超出标准允许区间'}")
-        elif item_status == STATUS_PENDING:
-            reasons: List[str] = []
-            for detail in details:
-                text = str(detail.get("summary", "") or "").strip()
-                if text and text not in reasons:
-                    reasons.append(text)
-            detail_text: str = "；".join(reasons) or "未获取到实际温湿度值或标准要求，未进行判断"
-            pending.append(f"环境条件（{file_name}）：{detail_text}")
+                issues.append(f"环境条件（{file_name}）：{text or '实测值超出标准要求'}")
     if STATUS_FAIL in statuses:
         status: str = STATUS_FAIL
-    elif STATUS_PENDING in statuses:
-        status = STATUS_PENDING
     elif statuses:
         status = STATUS_PASS
     else:

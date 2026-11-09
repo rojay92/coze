@@ -116,30 +116,45 @@ def test_env_audit_parts_aggregation() -> None:
         },
         "A.pdf",
     )
-    pending_item: Dict[str, Any] = finalize_item({"file_name": "B.pdf", "records": []}, "B.pdf")
+    no_data_item: Dict[str, Any] = finalize_item({"file_name": "B.pdf", "records": []}, "B.pdf")
     payload: str = build_grouped_result(
         "温湿度逻辑性审核",
         [
             {
                 "fileIndex": 1,
                 "fileName": "A.pdf",
-                "itemStatus": fail_item["status"],
+                "itemStatus": STATUS_FAIL,
                 "details": build_tep_details(fail_item),
             },
             {
                 "fileIndex": 2,
                 "fileName": "B.pdf",
-                "itemStatus": pending_item["status"],
-                "details": build_tep_details(pending_item),
+                # 取不到实测值/标准要求：按通过处理
+                "itemStatus": STATUS_PASS,
+                "details": build_tep_details(no_data_item),
             },
         ],
     )
     issues, pending, status = env_audit_parts(payload)
     assert status == STATUS_FAIL
     assert any("温度" in item and "A.pdf" in item for item in issues)
-    assert any("B.pdf" in item for item in pending)
+    # 结论只有 通过/不通过，待确认清单恒为空
+    assert pending == []
     assert env_audit_parts([]) == ([], [], "")
     assert env_audit_parts("") == ([], [], "")
+    # 全部文件取不到数据 → 维度状态为通过
+    pass_payload: str = build_grouped_result(
+        "温湿度逻辑性审核",
+        [
+            {
+                "fileIndex": 1,
+                "fileName": "B.pdf",
+                "itemStatus": STATUS_PASS,
+                "details": build_tep_details(no_data_item),
+            }
+        ],
+    )
+    assert env_audit_parts(pass_payload) == ([], [], STATUS_PASS)
 
 
 def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,3 +214,35 @@ def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPa
     assert "55" in str(details[1]["tempActual"])
     assert details[1]["tempRequired"] == "50±10%RH"
     assert "湿度" in str(details[1]["summary"])
+
+
+def test_build_tep_details_no_data_is_pass() -> None:
+    """取不到实测值或标准要求：subStatus=通过，tempActual/tempRequired 为空串，summary 说明原因"""
+    item: Dict[str, Any] = finalize_item({"file_name": "B.pdf", "records": []}, "B.pdf")
+    details: List[Dict[str, Any]] = build_tep_details(item)
+    assert len(details) == 2
+    for detail in details:
+        assert detail["subStatus"] == STATUS_PASS
+        assert detail["tempActual"] == ""
+        assert detail["tempRequired"] == ""
+        assert "通过" in str(detail["summary"])
+
+
+def test_build_tep_details_value_carries_unit() -> None:
+    """tempActual/tempRequired 只放带单位的数值，不放其它文字"""
+    item: Dict[str, Any] = finalize_item(
+        {
+            "file_name": "A.pdf",
+            "temp_required": "20±2℃",
+            "humidity_required": "50±10%RH",
+            "records": [{"temp_actual": 21.0, "humidity_actual": 55}],
+        },
+        "A.pdf",
+    )
+    details: List[Dict[str, Any]] = build_tep_details(item)
+    assert details[0]["tempActual"] == "21℃"
+    assert details[0]["tempRequired"] == "20±2℃"
+    assert details[0]["subStatus"] == STATUS_PASS
+    assert details[1]["tempActual"] == "55%RH"
+    assert details[1]["tempRequired"] == "50±10%RH"
+    assert details[1]["subStatus"] == STATUS_PASS
