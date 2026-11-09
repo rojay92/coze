@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 # 模型可能输出的编号类型近义词 → 标准类型
 CANONICAL_TYPES = ("报告编号", "委托编号", "任务编号", "样品编号", "原始记录编号")
+
+# 输出变量固定标签（输出变量属性）
+_LABEL_RPT: str = "报告编号合规性审核"
+_LABEL_ORIGIN: str = "原始记录编号合规性审核"
 _MATCH_PASS_VALUES = ("通过", "符合", "合格", "一致", "是")
 _MATCH_FAIL_KEYWORDS = ("不通过", "不符合", "不合格", "不一致")
 
@@ -109,8 +113,9 @@ def _side_payload(items: List[Dict[str, str]], pending: bool = False, reason: st
     return {"details": items, "status": "不通过" if items else "通过"}
 
 
-def _to_json(payload: Dict[str, Any]) -> str:
-    """序列化为 JSON 字符串（中文不转义）"""
+def _to_json(payload: Dict[str, Any], label: str) -> str:
+    """序列化为 JSON 字符串（中文不转义），并注入该输出变量的 label 属性"""
+    payload.setdefault("label", label)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -151,7 +156,7 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 NoAudit；每侧独立调用 LLM，无规则时该侧待确认，无编号时该侧通过；没有原始记录或原始记录全部无效时原始记录侧不审核、NoAudit 输出空
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 originNoAudit；每侧独立调用 LLM，无规则时该侧待确认，无编号时该侧通过；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -175,8 +180,8 @@ def coding_audit_node(
         logger.warning(f"编码规则审核跳过: {reason}")
         pending: Dict[str, Any] = _side_payload([], pending=True, reason=reason)
         return CodingAuditOutput(
-            rptNoAudit=_to_json(pending),
-            NoAudit=_to_json(pending) if origin_available else "",
+            rptNoAudit=_to_json(pending, _LABEL_RPT),
+            originNoAudit=_to_json(pending, _LABEL_ORIGIN) if origin_available else "",
         )
 
     # 分别审核两侧（原始记录侧仅在存在有效原始记录时审核）
@@ -187,8 +192,8 @@ def coding_audit_node(
     if not origin_available:
         logger.info("未提供有效原始记录，不输出原始记录编号审核结果")
         return CodingAuditOutput(
-            rptNoAudit=_to_json(report_payload),
-            NoAudit="",
+            rptNoAudit=_to_json(report_payload, _LABEL_RPT),
+            originNoAudit="",
         )
 
     origin_payload = _audit_side(ctx, config, rule_text, state.originNoData, "原始记录侧")
@@ -196,6 +201,6 @@ def coding_audit_node(
         f"编码规则审核完成: 原始记录侧 {len(origin_payload['details'])} 项不通过（{origin_payload['status']}）"
     )
     return CodingAuditOutput(
-        rptNoAudit=_to_json(report_payload),
-        NoAudit=_to_json(origin_payload),
+        rptNoAudit=_to_json(report_payload, _LABEL_RPT),
+        originNoAudit=_to_json(origin_payload, _LABEL_ORIGIN),
     )

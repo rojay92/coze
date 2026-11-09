@@ -95,10 +95,12 @@ def test_judg_both_missing_is_unknown() -> None:
 def test_summary_passthrough_and_counts_issue() -> None:
     judg = _dump(_judg_payload("GB 50026-2020", ORG_JUDG))
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
-    assert out.originJudgAudit == judg
+    # 汇总节点输出前会补齐全输出变量的 label 属性（其余字段原样透传）
+    assert json.loads(out.originJudgAudit) == {**json.loads(judg), "label": "原始记录判定标准一致性审核"}
     assert "共 1 类问题" in out.rptResult
     detail: Dict[str, Any] = json.loads(out.originJudgAudit)
     assert detail["matched"] == "不一致"
+    assert detail["label"] == "原始记录判定标准一致性审核"
 
 
 def test_summary_counts_pending_when_unknown() -> None:

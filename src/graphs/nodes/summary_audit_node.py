@@ -25,6 +25,44 @@ DIM_STANDARD = "标准适配及废止审核"
 DIM_CODING = "编码合规审核"
 DIM_QUALIFICATION = "检测项目与参数资质范围审核"
 
+# 输出变量固定标签（输出变量属性，汇总出口统一补齐，避免上游缺省导致契约不一致）
+_OUTPUT_LABELS: Dict[str, str] = {
+    "rptCoverAudit": "报告封面审核",
+    "rptNoAudit": "报告编号合规性审核",
+    "originNoAudit": "原始记录编号合规性审核",
+    "originStdAudit": "原始记录标准一致性审核",
+    "rptDateAudit": "日期逻辑性审核",
+    "originContextAudit": "原始记录上下文一致性审核",
+    "originJudgAudit": "原始记录判定标准一致性审核",
+}
+_TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
+
+
+def _ensure_label(raw: Any, label: str) -> str:
+    """确保 JSON 对象形式的审核结果带 label 属性（空值返回空串，非 JSON 原样返回）"""
+    text: str = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        payload: Any = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    if not isinstance(payload, dict):
+        return text
+    payload["label"] = label
+    try:
+        return json.dumps(payload, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return text
+
+
+def _ensure_tep_label(items: List[TepAuditItem]) -> List[TepAuditItem]:
+    """确保温湿度审核条目带 label 属性（输出变量 originTepAudit 的 label）"""
+    result: List[TepAuditItem] = []
+    for item in items or []:
+        result.append(item.model_copy(update={"label": _TEP_OUTPUT_LABEL}))
+    return result
+
 
 def _extract_issues(result: Dict[str, Any]) -> list:
     """从审核结果中提取 issues 列表"""
@@ -1004,13 +1042,13 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 编码规则审核结果（两侧 JSON）：派生问题清单
     coding_payloads: List[Dict[str, Any]] = [
         _parse_coding_audit(state.rptNoAudit),
-        _parse_coding_audit(state.NoAudit),
+        _parse_coding_audit(state.originNoAudit),
     ]
     coding_issues: List[str] = _coding_issues(coding_payloads)
     coding_status: str = _coding_status(coding_payloads)
     coding_dim: Dict[str, Any] = (
         {"passed": coding_status == "通过", "status": coding_status, "issues": coding_issues}
-        if (str(state.rptNoAudit or "").strip() or str(state.NoAudit or "").strip())
+        if (str(state.rptNoAudit or "").strip() or str(state.originNoAudit or "").strip())
         else {}
     )
 
@@ -1063,7 +1101,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     dev_dim = _parse_dev_audit(state.rptDevAudit, state.originDevAudit)
     # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
     env_issues, env_pending, env_status = env_audit_parts(state.originTepAudit)
-    env_items: List[TepAuditItem] = list(state.originTepAudit or [])
+    env_items: List[TepAuditItem] = _ensure_tep_label(list(state.originTepAudit or []))
     record_dim: Dict[str, Any] = (
         _merge_env_dim({}, env_issues, env_pending, env_status) if env_items else {}
     )
@@ -1208,20 +1246,20 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     )
     return SummaryAuditOutput(
         rptResult=rpt_result,
-        rptCoverAudit=str(state.rptCoverAudit or ""),
-        rptNoAudit=str(state.rptNoAudit or ""),
-        NoAudit=str(state.NoAudit or ""),
+        rptCoverAudit=_ensure_label(state.rptCoverAudit, _OUTPUT_LABELS["rptCoverAudit"]),
+        rptNoAudit=_ensure_label(state.rptNoAudit, _OUTPUT_LABELS["rptNoAudit"]),
+        originNoAudit=_ensure_label(state.originNoAudit, _OUTPUT_LABELS["originNoAudit"]),
         # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
         rptDataAudit=rpt_data_audit,
-        originStdAudit=str(state.originStdAudit or ""),
+        originStdAudit=_ensure_label(state.originStdAudit, _OUTPUT_LABELS["originStdAudit"]),
         rptStdAudit=str(state.rptStdAudit or ""),
-        rptDateAudit=str(state.rptDateAudit or ""),
+        rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),
         DateAudit=_extract_issues(date_r),
         rptContentAudit=content_final_json,
-        originContextAudit=str(state.originContextAudit or ""),
+        originContextAudit=_ensure_label(state.originContextAudit, _OUTPUT_LABELS["originContextAudit"]),
         originDevAudit=str(state.originDevAudit or ""),
         rptDevAudit=str(state.rptDevAudit or ""),
-        originJudgAudit=state.originJudgAudit,
+        originJudgAudit=_ensure_label(state.originJudgAudit, _OUTPUT_LABELS["originJudgAudit"]),
         originTepAudit=env_items,
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

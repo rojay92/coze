@@ -12,6 +12,9 @@ from tools.env_condition_extract import extract_env_items
 
 logger = logging.getLogger(__name__)
 
+# 输出变量 originTepAudit 的固定标签（每条结果的输出变量属性）
+_OUTPUT_LABEL: str = "温湿度逻辑性审核"
+
 
 def record_crosscheck_node(
     state: RecordCrosscheckInput,
@@ -37,7 +40,10 @@ def record_crosscheck_node(
     items: List[TepAuditItem] = []
     for raw in raw_items:
         try:
-            items.append(TepAuditItem(**raw))
+            # 固定注入输出变量标签（输出变量属性 label=温湿度逻辑性审核）
+            item_data: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+            item_data["label"] = _OUTPUT_LABEL
+            items.append(TepAuditItem(**item_data))
         except Exception as exc:  # 单条异常不影响整体审核
             logger.warning("温湿度审核条目构造失败: %s", exc)
             continue

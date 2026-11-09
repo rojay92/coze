@@ -38,6 +38,9 @@ _STATUS_ALIASES: Tuple[Tuple[str, str], ...] = (
 MAX_TEXT_CHARS = 20000
 MAX_DATA_CHARS = 4000
 
+# 输出变量 originContextAudit 的固定标签（输出变量属性）
+_LABEL: str = "原始记录上下文一致性审核"
+
 
 def _file_names(urls: List[str]) -> str:
     """从文件 URL 列表提取文件名（用于回填 file_name）"""
@@ -104,6 +107,7 @@ def _payload(
 ) -> str:
     """组装输出 JSON 字符串（待确认时额外给出 reason 说明未审核原因）"""
     data: Dict[str, Any] = {
+        "label": _LABEL,
         "file_name": file_name,
         "status": status,
         "non_compliant_items": items,

@@ -36,6 +36,9 @@ _DATE_PATTERN = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2
 # 封面必填字段：报告侧为空即属「字段缺失」，属确定性问题（不降级为待确认）
 _REQUIRED_COVER_FIELDS: Tuple[str, ...] = ("报告编号", "工程名称")
 
+# 输出变量 rptCoverAudit 的固定标签（输出变量属性）
+_LABEL: str = "报告封面审核"
+
 
 def _normalize_key(key: str) -> str:
     """归一化字段名：去空白/下划线/连字符并转小写"""
@@ -310,7 +313,7 @@ def _payload(
     reason: str = "",
 ) -> Dict[str, Any]:
     """按提示词规定的结构组装输出（待确认时额外给出 reason 说明未审核原因）"""
-    data: Dict[str, Any] = {"status": status, "comparisons": comparisons}
+    data: Dict[str, Any] = {"label": _LABEL, "status": status, "comparisons": comparisons}
     if reason:
         data["reason"] = reason
     return data

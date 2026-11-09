@@ -34,6 +34,7 @@ def _prefer_non_empty_text(current: str, new: str) -> str:
 
 class TepAuditItem(BaseModel):
     """原始记录环境条件（温度/湿度）审核条目（一份原始记录一条）"""
+    label: str = Field(default="温湿度逻辑性审核", description="审核结果标签（输出变量属性，固定为温湿度逻辑性审核）")
     file_name: str = Field(default="", description="原始记录文件名")
     status: Literal["通过", "不通过", "需确认"] = Field(default="需确认", description="环境条件审核结论：通过/不通过/需确认")
     temp_required: str = Field(default="", description="标准温度要求（原文）")
@@ -107,7 +108,7 @@ class GlobalState(BaseModel):
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # ---- 多源数据审核 ----
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果(JSON字符串：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary)")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串，label=日期逻辑性审核；字段：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary）")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
@@ -136,19 +137,19 @@ class GlobalState(BaseModel):
     reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
-    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status + comparisons[field,cover,system,matched]）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details[Summary,match,type,value] + status）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
     DateAudit: List[str] = Field(default=[], description="报告日期逻辑审核问题清单（由 rptDateAudit.rules 中未通过项派生）")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：file_name + status + non_compliant_items + overall_summary）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出）")
+    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出；每条含 label=温湿度逻辑性审核）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
@@ -166,20 +167,20 @@ class GraphInput(BaseModel):
 class GraphOutput(BaseModel):
     """工作流输出（结束节点变量名称与类型与资源库报告审核工作流 Report_Approval2_R 保持一致）"""
     rptResult: str = Field(default="", description="审核结果总述")
-    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status + comparisons[field,cover,system,matched]）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details[Summary,match,type,value] + status）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：file_name + status + non_compliant_items + overall_summary）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出）")
+    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（一份原始记录一条，由温湿度逻辑审核节点输出；每条含 label=温湿度逻辑性审核）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
@@ -509,7 +510,7 @@ class RptStandardAuditInput(BaseModel):
 
 class RptStandardAuditOutput(BaseModel):
     """原始记录标准一致性审核节点输出"""
-    originStdAudit: str = Field(..., description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(..., description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
 
 
@@ -534,8 +535,8 @@ class CodingAuditInput(BaseModel):
 
 class CodingAuditOutput(BaseModel):
     """编码合规审核节点输出"""
-    rptNoAudit: str = Field(..., description="报告侧编号（报告/委托/任务/样品编号）编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
-    NoAudit: str = Field(..., description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    rptNoAudit: str = Field(..., description="报告侧编号（报告/委托/任务/样品编号）编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details[Summary,match,type,value] + status）")
+    originNoAudit: str = Field(..., description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details[Summary,match,type,value] + status）")
 
 
 class QualifScopeFetchInput(BaseModel):
@@ -579,7 +580,7 @@ class StageBasicSplitInput(BaseModel):
 class StageMultiSplitInput(BaseModel):
     """多源数据审核分组节点输入"""
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串，label=日期逻辑性审核）")
 
 
 
@@ -588,9 +589,9 @@ class StageComplianceSplitInput(BaseModel):
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核）")
 
 
 
@@ -604,21 +605,21 @@ class EvidenceGuardInput(BaseModel):
     """审核结论证据复核节点输入"""
     reportText: str = Field(default="", description="检测报告全文（用于页眉/页脚/报告编号的全文聚类与离群页定位）")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：non_compliant_items + status）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：non_compliant_items + status）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：non_compliant_items + status）")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details + status）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details + status）")
 
 
 class EvidenceGuardOutput(BaseModel):
     """审核结论证据复核节点输出（同名覆盖，下游汇总读到的是复核后的结果）"""
     rptContentAudit: str = Field(default="", description="复核后的文档内容格式审核结果（假阳性已剔除、能力边界已降级）")
-    originContextAudit: str = Field(default="", description="复核后的原始记录内容格式审核结果")
+    originContextAudit: str = Field(default="", description="复核后的原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核）")
     rptContextAudit: str = Field(default="", description="复核后的报告上下文一致性审核结果")
     rptCoverAudit: str = Field(default="", description="复核后的封面内容审核结果")
     rptNoAudit: str = Field(default="", description="复核后的报告侧编号编码审核结果")
-    NoAudit: str = Field(default="", description="复核后的原始记录编号编码审核结果")
+    originNoAudit: str = Field(default="", description="复核后的原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核）")
     guardReport: str = Field(default="", description="复核留痕（JSON 字符串：stats + actions[action=keep/downgrade/reject, rule, reason] + clusters）")
     guardStats: dict = Field(default={}, description="复核统计（total/kept/downgraded/rejected/clusterFields/reportChars）")
 
@@ -630,24 +631,24 @@ class SummaryAuditInput(BaseModel):
     reportNoCandidates: List[str] = Field(default=[], description="报告编号候选值列表（归一化去重后保留原文）")
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明")
     # 基础信息审核（3 个子维度）
-    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status + comparisons[field,cover,system,matched]）")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：file_name + status + non_compliant_items + overall_summary）")
     reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 检测依据、judgStandards 判定依据，均为对象数组；判定依据优先取结构化、缺失时回落 reportText 标签行）")
     reportText: str = Field(default="", description="报告全文文本（用于按「检测依据」章节原文抽取标准清单）")
     rptContextAudit: str = Field(default="", description="报告上下文一致性审核结果（JSON 字符串：status + non_compliant_items[aNo,field,match,type,summary]）")
     # 多源数据审核（4 个子维度）
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：status + matched + summary + comparisons[dimension,matched,orgValue,rptValue,entrustValue,status,summary]）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（由温湿度逻辑审核节点输出，汇总节点原样透传）")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串：rules + status + suggestions + tsummary）")
+    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（由温湿度逻辑审核节点输出，汇总节点原样透传；每条含 label=温湿度逻辑性审核）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑审核结果（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
     # 合规性审核（3 个子维度）
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details + status）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details + status）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details + status）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details + status）")
     # 资质审核（1 个子维度）
     qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
     # 报告有效性标记（由报告文档内容格式审核输出）
@@ -660,16 +661,16 @@ class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
-    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串：status + comparisons[field,cover,system,matched]）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串：details[Summary,match,type,value] + status）")
+    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status + comparisons[field,cover,system,matched]）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details[Summary,match,type,value] + status）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details[Summary,match,type,value] + status）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串：non_compliant_items + status）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：file_name + status + non_compliant_items + overall_summary）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status + matched + orgDev + rptDev + summary + reason）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + file_name + status + test_date + instrument_review + overall_summary）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
@@ -684,20 +685,20 @@ class ReportWebviewInput(BaseModel):
     reportId: str = Field(default="", description="报告业务ID（用于回填 report_records.reportUrl）")
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串）")
-    NoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串）")
+    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核）")
+    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核）")
     rptDataAudit: str = Field(default="", description="数据一致性审核结论文本(委托单/原始记录)")
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串）")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
+    originStdAudit: str = Field(default="", description="原始记录标准一致性审核结果（JSON 字符串，label=原始记录标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
     rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    rptDateAudit: str = Field(default="", description="日期逻辑审核结论文本")
+    rptDateAudit: str = Field(default="", description="日期逻辑审核结论（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核）")
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组")
+    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（每条含 label=温湿度逻辑性审核）")
     reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 对象数组，用于渲染「检测依据」区块的兜底）")
     reportText: str = Field(default="", description="报告全文文本（用于渲染「检测依据」区块的正文抽取）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
@@ -771,7 +772,7 @@ class RecordOriginNoExtractOutput(BaseModel):
 
 class StageOriginBasicLinkInput(BaseModel):
     """原始记录基础信息审核分组节点输入"""
-    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（JSON 字符串：file_name + status + non_compliant_items + overall_summary）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核；字段：file_name + status + non_compliant_items + overall_summary）")
 
 
 

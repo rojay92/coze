@@ -31,7 +31,7 @@ SOURCES: Tuple[Tuple[str, str], ...] = (
     ("rptContextAudit", "报告上下文一致性审核"),
     ("rptCoverAudit", "封面内容审核"),
     ("rptNoAudit", "报告编号编码审核"),
-    ("NoAudit", "原始记录编号编码审核"),
+    ("originNoAudit", "原始记录编号编码审核"),
 )
 
 # 聚类字段上限（全文切页成本随字段数线性增长，限制在 4 个以内）
@@ -91,7 +91,7 @@ def evidence_guard_node(
     rpt_contentt = str(state.rptContextAudit or "")
     rpt_cover = str(state.rptCoverAudit or "")
     rpt_no = str(state.rptNoAudit or "")
-    no_audit = str(state.NoAudit or "")
+    no_audit = str(state.originNoAudit or "")
 
     raw_list: List[Tuple[str, str, str]] = [
         ("rptContentAudit", "文档内容格式审核", rpt_content),
@@ -99,7 +99,7 @@ def evidence_guard_node(
         ("rptContextAudit", "报告上下文一致性审核", rpt_contentt),
         ("rptCoverAudit", "封面内容审核", rpt_cover),
         ("rptNoAudit", "报告编号编码审核", rpt_no),
-        ("NoAudit", "原始记录编号编码审核", no_audit),
+        ("originNoAudit", "原始记录编号编码审核", no_audit),
     ]
 
     # 长文本在状态中只存 cache://doc/report/<digest> 引用，必须解引用后才是全文，
@@ -174,7 +174,7 @@ def evidence_guard_node(
         rptContextAudit=guarded.get("rptContextAudit", rpt_contentt),
         rptCoverAudit=guarded.get("rptCoverAudit", rpt_cover),
         rptNoAudit=guarded.get("rptNoAudit", rpt_no),
-        NoAudit=guarded.get("NoAudit", no_audit),
+        originNoAudit=guarded.get("originNoAudit", no_audit),
         guardReport=guard_report,
         guardStats=guard_stats,
     )

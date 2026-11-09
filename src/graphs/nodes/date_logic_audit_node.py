@@ -38,6 +38,9 @@ _LABEL: Dict[str, str] = {
     "reportDate": "报告日期",
 }
 
+# 输出变量 rptDateAudit 的固定标签（输出变量属性）
+_OUTPUT_LABEL: str = "日期逻辑性审核"
+
 _STATUS_ORDER: Dict[str, int] = {"通过": 0, "无法判定": 1, "不通过": 2}
 
 
@@ -193,6 +196,7 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         if item not in unique_suggestions:
             unique_suggestions.append(item)
     payload: Dict[str, Any] = {
+        "label": _OUTPUT_LABEL,
         "status": overall,
         "audited_dates": audited_dates,
         "date_sources": date_sources,
