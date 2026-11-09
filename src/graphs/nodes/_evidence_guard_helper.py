@@ -15,7 +15,13 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from graphs.nodes._audit_item_schema import item_is_fail, to_details, to_legacy_item
+from graphs.nodes._audit_item_schema import (
+    MATCH_DIFF,
+    MATCH_SAME,
+    item_is_fail,
+    to_details,
+    to_legacy_item,
+)
 
 # ---------------- 结论取值归一 ----------------
 
@@ -1048,8 +1054,13 @@ def guard_payload(
             if patched:
                 kept.append(patched)
         if new_style:
-            # 写回新结构：index 连续重排、subStatus 归一为 通过/不通过
-            result[key] = to_details(kept)
+            # 写回新结构：index 连续重排；子项结论按原契约归一
+            # （比对型审核=一致/不一致，如封面审核；其余=通过/不通过）
+            match_style = any(
+                str(item.get("subStatus", "") or "").strip() in (MATCH_SAME, MATCH_DIFF)
+                for item in items
+            )
+            result[key] = to_details(kept, match_style=match_style)
             continue
         # 重新编号，保持 aNo 连续
         for index, item in enumerate(kept):

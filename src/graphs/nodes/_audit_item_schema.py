@@ -20,9 +20,25 @@ from typing import Any, Dict, List
 
 SUB_PASS = "通过"
 SUB_FAIL = "不通过"
+# 比对型审核（封面审核）的子项取值：一致 / 不一致
+MATCH_SAME = "一致"
+MATCH_DIFF = "不一致"
+
+# 新结构 / 历史结构已知键，其余键视为扩展字段（如封面审核的 rptReviewValue），转换时原样保留
+_NEW_KEYS = {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
+_OLD_KEYS = {"aNo", "field", "type", "match", "Summary"}
 
 # 失败语义关键词（同时覆盖 不通过/不合规/不一致/不符合 等旧写法）
 _FAIL_MARKERS = ("不通过", "未通过", "不符合", "不合格", "不一致", "不合规")
+
+
+def _extra_fields(item: Dict[str, Any]) -> Dict[str, Any]:
+    """取扩展字段（非新/旧结构已知键），保证转换往返不丢字段"""
+    return {
+        key: value
+        for key, value in item.items()
+        if key not in _NEW_KEYS and key not in _OLD_KEYS
+    }
 
 
 def normalize_sub_status(value: Any, default: str = SUB_FAIL) -> str:
@@ -57,8 +73,25 @@ def _text(item: Dict[str, Any], *keys: str) -> str:
 
 
 def item_is_fail(item: Dict[str, Any]) -> bool:
-    """条目是否为不通过（兼容 subStatus / match 两种写法）"""
+    """条目是否为不通过/不一致（兼容 subStatus / match 两种写法）"""
     return normalize_sub_status(_text(item, "subStatus", "match")) == SUB_FAIL
+
+
+def is_match_style(payload: Any) -> bool:
+    """条目子项取值是否为「一致 / 不一致」风格（封面审核），用于回写时保持原契约"""
+    if not isinstance(payload, dict):
+        return False
+    raw = payload.get("details")
+    if not isinstance(raw, list):
+        raw = payload.get("comparisons")
+    if not isinstance(raw, list):
+        return False
+    for entry in raw:
+        if isinstance(entry, dict):
+            text = _text(entry, "subStatus", "match")
+            if text in (MATCH_SAME, MATCH_DIFF):
+                return True
+    return False
 
 
 def read_items(payload: Any) -> List[Dict[str, Any]]:
@@ -74,6 +107,8 @@ def read_items(payload: Any) -> List[Dict[str, Any]]:
     raw = payload.get("details")
     if not isinstance(raw, list):
         raw = payload.get("non_compliant_items")
+    if not isinstance(raw, list):
+        raw = payload.get("comparisons")
     if not isinstance(raw, list):
         return []
 
@@ -95,30 +130,41 @@ def read_items(payload: Any) -> List[Dict[str, Any]]:
 
 def to_legacy_item(item: Dict[str, Any]) -> Dict[str, Any]:
     """单条对外条目 → 内部历史条目（供规则/复核逻辑复用，match 保留原始文本）"""
-    return {
+    legacy: Dict[str, Any] = {
         "aNo": 0,
         "field": _text(item, "reviewContent", "field"),
         "type": _text(item, "reviewValue", "type"),
         "match": _text(item, "subStatus", "match"),
         "summary": _text(item, "summary", "Summary"),
     }
+    legacy.update(_extra_fields(item))
+    return legacy
 
 
-def to_details(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """内部条目 → 对外 details（键名转换、index 连续重排、结论归一）"""
+def to_details(items: List[Dict[str, Any]], match_style: bool = False) -> List[Dict[str, Any]]:
+    """内部条目 → 对外 details（键名转换、index 连续重排、结论归一）
+
+    match_style=True 时子项结论按「一致 / 不一致」输出并保留扩展字段
+    （封面审核契约），否则按「通过 / 不通过」输出。
+    """
     details: List[Dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        details.append(
-            {
-                "index": len(details) + 1,
-                "reviewContent": _text(item, "reviewContent", "field"),
-                "reviewValue": _text(item, "reviewValue", "type"),
-                "subStatus": normalize_sub_status(_text(item, "subStatus", "match")),
-                "summary": _text(item, "summary", "Summary"),
-            }
-        )
+        failed: bool = normalize_sub_status(_text(item, "subStatus", "match")) == SUB_FAIL
+        entry: Dict[str, Any] = {
+            "index": len(details) + 1,
+            "reviewContent": _text(item, "reviewContent", "field"),
+            "reviewValue": _text(item, "reviewValue", "type"),
+        }
+        if match_style:
+            # 比对型契约（封面审核）需保留 rptReviewValue 等扩展字段
+            entry.update(_extra_fields(item))
+            entry["subStatus"] = MATCH_DIFF if failed else MATCH_SAME
+        else:
+            entry["subStatus"] = SUB_FAIL if failed else SUB_PASS
+        entry["summary"] = _text(item, "summary", "Summary")
+        details.append(entry)
     return details
 
 

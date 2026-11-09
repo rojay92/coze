@@ -215,8 +215,6 @@ def _coding_status(payloads: List[Dict[str, Any]]) -> str:
 
 
 _COVER_OK_MATCHED = {"一致", "匹配", "通过", "相同", "符合"}
-# 未核实的比对项归入「待确认」，不计入问题清单
-_COVER_PENDING_MATCHED = {"", "待确认", "无法判定", "未标注", "无", "未获取"}
 # 非终态结论：既不算通过，也不计入问题数，需人工复核
 PENDING_STATUSES = {"待确认", "需确认", "无法判定", "跳过"}
 
@@ -237,64 +235,30 @@ def _parse_cover_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _cover_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """取 rptCoverAudit 中的比对明细"""
-    items = payload.get("comparisons", [])
-    if not isinstance(items, list):
-        return []
-    return [item for item in items if isinstance(item, dict)]
+    """取 rptCoverAudit 中的审核明细（新结构 details，兼容历史 comparisons）"""
+    return read_items(payload)
 
 
 def _cover_issues(payload: Dict[str, Any]) -> List[str]:
-    """封面内容审核问题清单：只统计已确认不一致的比对项（未核实项归入待确认）"""
+    """封面内容审核问题清单：只统计 subStatus=不一致 的条目（一致项不计入问题）"""
     issues: List[str] = []
     for item in _cover_items(payload):
-        field_name = str(item.get("field", "") or "").strip()
-        if not field_name or field_name.startswith("未执行") or field_name == "无封面":
+        if not item_is_fail(item):
             continue
-        matched = str(item.get("matched", "") or "").strip()
-        if matched in _COVER_OK_MATCHED or matched in _COVER_PENDING_MATCHED:
-            continue
-        # 封面必填字段缺失等场景由封面审核直接给出可读说明，优先透出
-        detail = str(item.get("summary", "") or "").strip()
-        if detail:
-            issues.append(detail)
-            continue
-        cover = str(item.get("cover", "") or "").strip()
-        system = str(item.get("system", "") or "").strip()
-        issues.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]不一致（{matched or '未标注'}）")
+        text = _item_text(item)
+        if text:
+            issues.append(text)
     return issues
 
 
-def _cover_pending(payload: Dict[str, Any]) -> List[str]:
-    """封面内容审核待确认清单：LIMS 无对应值或无法判定，需人工核对"""
-    pending: List[str] = []
-    items = _cover_items(payload)
-    reason = str(payload.get("reason", "") or "").strip()
-    # 未执行/无法比对（LIMS 取数失败、报告无封面等）：整维度原因直接透出
-    if reason and not items:
-        pending.append(reason)
-        return pending
-    for item in items:
-        field_name = str(item.get("field", "") or "").strip()
-        if not field_name or field_name.startswith("未执行") or field_name == "无封面":
-            continue
-        matched = str(item.get("matched", "") or "").strip()
-        if matched in _COVER_OK_MATCHED or matched not in _COVER_PENDING_MATCHED:
-            continue
-        cover = str(item.get("cover", "") or "").strip()
-        system = str(item.get("system", "") or "").strip()
-        pending.append(f"「{field_name}」报告值[{cover}]与LIMS值[{system}]需人工核对（{matched or '未标注'}）")
-    return pending
-
-
 def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
-    """封面内容审核状态：通过 / 不通过 / 待确认 / 跳过（入参声明无封面时按跳过）"""
+    """封面内容审核状态：只有 通过 / 不通过（原待确认/跳过统一按通过处理，无待确认态）"""
+    if issues:
+        return "不通过"
     status = str(payload.get("status", "") or "").strip()
-    if status == "跳过" and payload.get("skipped") is True:
-        return "跳过"
-    if status in ("通过", "不通过", "待确认"):
-        return status
-    return "不通过" if issues else "通过"
+    if status in ("不通过", "不合规", "不合格", "不符合", "失败", "不一致"):
+        return "不通过"
+    return "通过"
 
 
 def _parse_content_audit(raw: Any) -> Dict[str, Any]:
@@ -1151,11 +1115,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else {}
     )
 
-    # 封面内容审核结果（结构化 JSON）：派生问题清单
+    # 封面内容审核结果（结构化 JSON）：派生问题清单（结论只有通过/不通过，无待确认态）
     cover_payload = _parse_cover_audit(state.rptCoverAudit)
-    cover_skipped: bool = cover_payload.get("skipped") is True
     cover_issues = _cover_issues(cover_payload)
-    cover_pending = _cover_pending(cover_payload)
     cover_status = _cover_status(cover_payload, cover_issues)
     cover_dim: Dict[str, Any] = {}
     if str(state.rptCoverAudit or "").strip():
@@ -1163,13 +1125,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             "passed": cover_status == "通过",
             "status": cover_status,
             "issues": cover_issues,
-            "pending": cover_pending,
+            "pending": [],
         }
-        # 入参声明无封面：标记 skipped + 原因，汇总侧展示「跳过」且不计入待确认
-        if cover_skipped:
-            cover_dim["skipped"] = True
-            cover_dim["pending"] = []
-            cover_dim["reason"] = str(cover_payload.get("reason", "") or "").strip()
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
     origin_content_payload = _parse_content_audit(origin_context_raw)

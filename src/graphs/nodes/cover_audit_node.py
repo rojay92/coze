@@ -1,4 +1,16 @@
-"""审核节点：封面内容审核"""
+"""审核节点：封面内容审核
+
+对外输出契约（rptCoverAudit）：
+    {"label": "报告封面审核", "status": "通过 | 不通过",
+     "details": [{"index": 1,
+                  "reviewContent": "审核内容",
+                  "reviewValue": "审核内容的值（LIMS 系统侧）",
+                  "rptReviewValue": "审核内容的值（报告中/封面侧）",
+                  "subStatus": "一致 | 不一致",
+                  "summary": "说明"}]}
+结论只有 通过/不通过、子项只有 一致/不一致：原「待确认/无法判定/跳过」一律归一为 通过/一致，
+不再输出 reason/skipped 字段，未执行的原因写入 details 的 summary。
+"""
 import json
 import logging
 import re
@@ -9,8 +21,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CoverAuditInput, CoverAuditOutput
-from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._anchor_helper import cover_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._cover_flag import cover_enabled
@@ -33,11 +44,27 @@ _COMPARE_FIELDS: List[Tuple[str, Tuple[str, ...]]] = [
 _PUNCT_PATTERN = re.compile(r"[\s\u3000,，。.;；:：、/\\|\-_—－()（）\[\]【】<>《》\"'“”‘’]+")
 _DATE_PATTERN = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
 
-# 封面必填字段：报告侧为空即属「字段缺失」，属确定性问题（不降级为待确认）
+# 封面必填字段：报告侧为空即属「字段缺失」，属确定性问题（不降级为一致）
 _REQUIRED_COVER_FIELDS: Tuple[str, ...] = ("报告编号", "工程名称")
 
 # 输出变量 rptCoverAudit 的固定标签（输出变量属性）
 _LABEL: str = "报告封面审核"
+# 未执行/无法比对时占用的审核内容名（结论按通过处理，原因写 summary）
+_EXEC_CONTENT: str = "封面审核执行情况"
+
+_SUB_SAME: str = "一致"
+_SUB_DIFF: str = "不一致"
+_STATUS_PASS: str = "通过"
+_STATUS_FAIL: str = "不通过"
+
+# 子项不一致的取值形态（同时覆盖模型给的 matched/subStatus 写法）
+_MATCHED_BAD_VALUES: Tuple[str, ...] = (
+    "不一致", "不同", "不符", "不符合", "不合规", "不合格", "否", "false", "失败", "不通过",
+)
+# 外壳不通过的取值形态
+_STATUS_FAIL_VALUES: Tuple[str, ...] = (
+    "不通过", "不合规", "不合格", "不符合", "失败", "不一致", "错误",
+)
 
 
 def _normalize_key(key: str) -> str:
@@ -142,53 +169,27 @@ def _diff_summary(diff: List[Dict[str, Any]]) -> Dict[str, int]:
     return summary
 
 
-_MATCHED_OK_VALUES: Tuple[str, ...] = ("一致", "匹配", "true", "是", "通过", "相同", "符合", "已一致")
-_MATCHED_BAD_VALUES: Tuple[str, ...] = ("不一致", "不同", "不符", "不符合", "否", "false", "失败", "不通过")
-
-_STATUS_MAP: Dict[str, str] = {
-    "通过": "通过",
-    "一致": "通过",
-    "合格": "通过",
-    "符合": "通过",
-    "不通过": "不通过",
-    "不一致": "不通过",
-    "不合格": "不通过",
-    "不符合": "不通过",
-    "失败": "不通过",
-    "待确认": "待确认",
-    "无法判定": "待确认",
-    "部分一致": "待确认",
-    "跳过": "待确认",
-    "": "",
-}
-
-
-def _normalize_matched(value: Any) -> str:
-    """matched 归一：一致 / 不一致 / 待确认"""
+def _normalize_sub_status(value: Any) -> str:
+    """子项结论归一：只有 一致 / 不一致（原「待确认/无法判定/跳过」一律按一致处理）"""
     text: str = str(value or "").strip()
     lowered: str = text.lower()
-    if text in _MATCHED_OK_VALUES or lowered in _MATCHED_OK_VALUES:
-        return "一致"
     if text in _MATCHED_BAD_VALUES or lowered in _MATCHED_BAD_VALUES:
-        return "不一致"
-    return "待确认"
+        return _SUB_DIFF
+    return _SUB_SAME
 
 
-def _normalize_status(value: Any, comparisons: List[Dict[str, Any]]) -> str:
-    """status 归一：通过 / 不通过 / 待确认，并与比对结论保持一致"""
+def _normalize_status(value: Any, details: List[Dict[str, Any]]) -> str:
+    """外壳结论归一：只有 通过 / 不通过
+
+    任一条 detail 子项不一致即整维度不通过；模型显式给「不通过」同样判不通过；
+    其余（原「待确认/无法判定/跳过」）一律按通过处理。
+    """
+    if any(str(item.get("subStatus", "") or "").strip() == _SUB_DIFF for item in details):
+        return _STATUS_FAIL
     text: str = str(value or "").strip()
-    status: str = _STATUS_MAP.get(text, "")
-    if not status:
-        status = "通过"
-    has_mismatch: bool = any(item.get("matched") == "不一致" for item in comparisons)
-    has_pending: bool = any(item.get("matched") == "待确认" for item in comparisons)
-    if has_mismatch:
-        return "不通过"
-    if status == "不通过":
-        return "不通过"
-    if status == "待确认" or has_pending:
-        return "待确认"
-    return "通过"
+    if text in _STATUS_FAIL_VALUES:
+        return _STATUS_FAIL
+    return _STATUS_PASS
 
 
 def _field_diff_index(field_diff: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -201,56 +202,113 @@ def _field_diff_index(field_diff: List[Dict[str, Any]]) -> Dict[str, Dict[str, A
     return index
 
 
-def _assemble_comparisons(raw: Dict[str, Any], field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """按提示词结构组装 comparisons：只保留 field/cover/system/matched，空值用 field_diff 回填"""
-    index: Dict[str, Dict[str, Any]] = _field_diff_index(field_diff)
-    raw_items: Any = raw.get("comparisons")
+def _detail_summary(content: str, cover: str, system: str, sub_status: str) -> str:
+    """生成子项说明：解释本次判定为一致 / 不一致的具体原因"""
+    if sub_status == _SUB_DIFF:
+        if not cover and system:
+            return f"封面「{content}」字段为空（字段缺失），LIMS 为「{system}」"
+        if cover and not system:
+            return f"封面「{content}」为「{cover}」，LIMS 未取到对应值，无法核对"
+        if not cover and not system:
+            return f"封面与 LIMS 均未取到「{content}」的值，无法比对，按一致处理"
+        return f"封面「{cover}」与 LIMS「{system}」不一致"
+    if cover and system:
+        return f"封面「{cover}」与 LIMS「{system}」一致"
+    if cover:
+        return f"封面「{cover}」，LIMS 未取到对应值，按一致处理"
+    if system:
+        return f"LIMS 为「{system}」，封面未填写，按一致处理"
+    return f"封面与 LIMS 均未取到「{content}」的值，按一致处理"
+
+
+# 摘要方向冲突词：模型摘要与归一后的子项结论方向相反时以代码摘要为准
+_NEGATIVE_WORDS: Tuple[str, ...] = ("不一致", "不符合", "不一致", "不相符", "不同")
+
+
+def _pick_summary(model_summary: Any, generated: str, sub_status: str) -> str:
+    """优先使用模型给出的说明，方向与判定冲突时回退代码生成的说明"""
+    text: str = str(model_summary or "").strip()
+    if not text:
+        return generated
+    negative: bool = any(word in text for word in _NEGATIVE_WORDS)
+    if sub_status == _SUB_DIFF and not negative:
+        return generated
+    if sub_status == _SUB_SAME and negative:
+        return generated
+    return text
+
+
+def _with_index(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """统一 details 结构：index 从 1 连续编号，字段固定为 index/reviewContent/reviewValue/rptReviewValue/subStatus/summary"""
     items: List[Dict[str, Any]] = []
+    for offset, row in enumerate(rows, start=1):
+        items.append({
+            "index": offset,
+            "reviewContent": str(row.get("reviewContent") or "").strip(),
+            "reviewValue": str(row.get("reviewValue") or "").strip(),
+            "rptReviewValue": str(row.get("rptReviewValue") or "").strip(),
+            "subStatus": str(row.get("subStatus") or "").strip() or _SUB_SAME,
+            "summary": str(row.get("summary") or "").strip(),
+        })
+    return items
+
+
+def _assemble_details(raw: Dict[str, Any], field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把模型输出转成对外 details 结构
+
+    模型条目兼容两种写法：新契约（reviewContent/reviewValue/rptReviewValue/subStatus）与
+    历史写法（field/cover/system/matched）。空值一律用代码字段级比对结果回填。
+    """
+    index: Dict[str, Dict[str, Any]] = _field_diff_index(field_diff)
+    raw_items: Any = raw.get("details")
     if not isinstance(raw_items, list):
-        return items
+        raw_items = raw.get("comparisons")
+    rows: List[Dict[str, Any]] = []
+    if not isinstance(raw_items, list):
+        return rows
     for item in raw_items:
         if not isinstance(item, dict):
             continue
-        field_name: str = str(item.get("field") or "").strip()
-        if not field_name:
+        content: str = str(item.get("reviewContent") or item.get("field") or "").strip()
+        if not content:
             continue
-        cover: str = str(item.get("cover") or "").strip()
-        system: str = str(item.get("system") or "").strip()
-        diff_item: Dict[str, Any] = index.get(field_name, {})
+        cover: str = str(item.get("rptReviewValue") or item.get("cover") or "").strip()
+        system: str = str(item.get("reviewValue") or item.get("system") or "").strip()
+        diff_item: Dict[str, Any] = index.get(content, {})
         if not cover:
             cover = str(diff_item.get("report") or "").strip()
         if not system:
             system = str(diff_item.get("lims") or "").strip()
-        items.append({
-            "field": field_name,
-            "cover": cover,
-            "system": system,
-            "matched": _normalize_matched(item.get("matched")),
+        sub_status: str = _normalize_sub_status(item.get("subStatus") or item.get("matched"))
+        generated: str = _detail_summary(content, cover, system, sub_status)
+        rows.append({
+            "reviewContent": content,
+            "reviewValue": system,
+            "rptReviewValue": cover,
+            "subStatus": sub_status,
+            "summary": _pick_summary(item.get("summary"), generated, sub_status),
         })
-    return items
+    return _with_index(rows)
 
 
-def _fallback_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """模型输出非法时的兜底：直接用代码字段级比对结论组装 comparisons"""
-    items: List[Dict[str, Any]] = []
+def _fallback_details(field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """模型输出非法时的兜底：直接用代码字段级比对结论组装 details"""
+    rows: List[Dict[str, Any]] = []
     for item in field_diff:
-        result_text: str = str(item.get("result") or "")
-        if result_text == "一致":
-            matched: str = "一致"
-        elif result_text == "不一致":
-            matched = "不一致"
-        else:
-            matched = "待确认"
-        field_name: str = str(item.get("field") or "").strip()
-        if not field_name:
+        content: str = str(item.get("field") or "").strip()
+        if not content:
             continue
-        items.append({
-            "field": field_name,
-            "cover": str(item.get("report") or "").strip(),
-            "system": str(item.get("lims") or "").strip(),
-            "matched": matched,
+        cover: str = str(item.get("report") or "").strip()
+        system: str = str(item.get("lims") or "").strip()
+        sub_status: str = _SUB_DIFF if str(item.get("result") or "") == "不一致" else _SUB_SAME
+        rows.append({
+            "reviewContent": content,
+            "reviewValue": system,
+            "rptReviewValue": cover,
+            "subStatus": sub_status,
+            "summary": _detail_summary(content, cover, system, sub_status),
         })
-    return items
+    return _with_index(rows)
 
 
 def _cover_field_count(cover_data: Dict[str, Any]) -> int:
@@ -258,14 +316,13 @@ def _cover_field_count(cover_data: Dict[str, Any]) -> int:
     return len([key for key in cover_data.keys() if key not in ("isCover", "coverMessage")])
 
 
-def _required_missing_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _required_missing_details(field_diff: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """封面必填字段（报告编号/工程名称）报告侧为空 → 字段缺失，判定为不一致
 
-    「报告缺失」原本一律归入待确认，导致封面空字段无人判定（此前散落在格式审核里）。
     封面必填字段为空是确定性问题，由封面审核直接判不通过；LIMS 侧同样为空时
-    result 为「双方缺失」，仍按待确认处理，不在此处产出条目。
+    result 为「双方缺失」，仍按一致处理，不在此处产出条目。
     """
-    items: List[Dict[str, Any]] = []
+    rows: List[Dict[str, Any]] = []
     for item in field_diff:
         field_name: str = str(item.get("field") or "").strip()
         if field_name not in _REQUIRED_COVER_FIELDS:
@@ -276,47 +333,40 @@ def _required_missing_comparisons(field_diff: List[Dict[str, Any]]) -> List[Dict
         summary: str = f"报告封面「{field_name}」字段为空（字段缺失）"
         if system_value:
             summary = f"{summary}，LIMS：{system_value}"
-        items.append({
-            "field": field_name,
-            "cover": "",
-            "system": system_value,
-            "matched": "不一致",
+        rows.append({
+            "reviewContent": field_name,
+            "reviewValue": system_value,
+            "rptReviewValue": "",
+            "subStatus": _SUB_DIFF,
             "summary": summary,
         })
-    return items
+    return rows
 
 
-def _merge_required_comparisons(
-    comparisons: List[Dict[str, Any]],
-    required_items: List[Dict[str, Any]],
+def _merge_required_details(
+    details: List[Dict[str, Any]],
+    required_rows: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """把必填字段缺失项并入 comparisons：同字段以确定性结论覆盖模型结论"""
-    if not required_items:
-        return comparisons
+    """把必填字段缺失项并入 details：同字段以确定性结论覆盖模型结论"""
+    if not required_rows:
+        return details
     required_index: Dict[str, Dict[str, Any]] = {
-        str(item.get("field") or "").strip(): item for item in required_items
+        str(item.get("reviewContent") or "").strip(): item for item in required_rows
     }
     merged: List[Dict[str, Any]] = []
-    for item in comparisons:
-        field_name: str = str(item.get("field") or "").strip()
-        if field_name in required_index:
-            merged.append(required_index.pop(field_name))
+    for item in details:
+        content: str = str(item.get("reviewContent") or "").strip()
+        if content in required_index:
+            merged.append(required_index.pop(content))
         else:
             merged.append(item)
     merged.extend(required_index.values())
-    return merged
+    return _with_index(merged)
 
 
-def _payload(
-    status: str,
-    comparisons: List[Dict[str, Any]],
-    reason: str = "",
-) -> Dict[str, Any]:
-    """按提示词规定的结构组装输出（待确认时额外给出 reason 说明未审核原因）"""
-    data: Dict[str, Any] = {"label": _LABEL, "status": status, "comparisons": comparisons}
-    if reason:
-        data["reason"] = reason
-    return data
+def _payload(status: str, details: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """按约定结构组装输出：label + status + details（不再输出 reason/skipped）"""
+    return {"label": _LABEL, "status": status, "details": _with_index(details)}
 
 
 def _to_json_text(payload: Dict[str, Any]) -> str:
@@ -324,16 +374,20 @@ def _to_json_text(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _pending_payload(reason: str) -> Dict[str, Any]:
-    """跳过/无法比对场景：status=待确认，comparisons 置空，原因写入 reason"""
-    return _payload("待确认", [], reason)
+def _exec_details(summary: str) -> List[Dict[str, Any]]:
+    """未执行/无法比对场景：给出一条说明性 detail（结论按一致、外壳按通过）"""
+    return [{
+        "reviewContent": _EXEC_CONTENT,
+        "reviewValue": "",
+        "rptReviewValue": "",
+        "subStatus": _SUB_SAME,
+        "summary": str(summary or "").strip(),
+    }]
 
 
-def _skipped_payload(reason: str) -> Dict[str, Any]:
-    """入参声明无封面场景：status=跳过 + skipped 标记，供汇总侧识别为「跳过」而非「通过/待确认」"""
-    data: Dict[str, Any] = _payload("跳过", [], reason)
-    data["skipped"] = True
-    return data
+def _exec_payload(summary: str) -> Dict[str, Any]:
+    """跳过/无法比对场景：status=通过 + details 说明原因"""
+    return _payload(_STATUS_PASS, _exec_details(summary))
 
 
 def cover_audit_node(
@@ -343,16 +397,16 @@ def cover_audit_node(
 ) -> CoverAuditOutput:
     """
     title: 报告封面内容审核
-    desc: 读取报告全文与 LIMS 封面数据（由「报告封面获取(LIMS)」节点提供），先用代码做字段级一致性比对（编号/工程名称/委托单位/检测单位/样品/检测项目/日期等），并对封面必填字段（报告编号、工程名称）做完整性判定：报告封面上该字段为空即判「字段缺失」不通过（LIMS 侧也为空时按待确认）；再把比对结果与原文交给大模型给出审核结论；输出 rptCoverAudit（JSON 字符串：status + comparisons[field,cover,system,matched]，缺失项附 summary），LIMS 无数据或接口异常时输出待确认并记录原因。
+    desc: 读取报告全文与 LIMS 封面数据（由「报告封面获取(LIMS)」节点提供），先用代码做字段级一致性比对（编号/工程名称/委托单位/检测单位/样品/检测项目/日期等），并对封面必填字段（报告编号、工程名称）做完整性判定：报告封面上该字段为空即判「字段缺失」不通过；再把比对结果与原文交给大模型给出审核结论。输出 rptCoverAudit（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）。LIMS 无数据、接口异常、报告无封面等无法比对场景统一判「通过」，原因写入 details 的 summary。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 入参声明无封面：不读取报告全文、不做字段比对、不调用大模型，直接输出跳过结论
+    # 入参声明无封面：不读取报告全文、不做字段比对、不调用大模型，直接给通过结论并说明
     if not cover_enabled(state.hasCover):
-        reason: str = "工作流入参 hasCover=false，按声明无封面，未执行封面抽取与封面审核（未调用 LIMS 封面接口）"
+        reason: str = "工作流入参 hasCover=false，按声明无封面，未执行封面抽取与封面审核（未调用 LIMS 封面接口），按通过处理"
         logger.info(f"封面审核按入参跳过: hasCover={state.hasCover}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_skipped_payload(reason)))
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_exec_payload(reason)))
 
     report_text: str = resolve_document_text(
         ctx,
@@ -362,35 +416,35 @@ def cover_audit_node(
     )
 
     if not report_text or not report_text.strip():
-        logger.warning("封面审核跳过: 报告文本为空")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload("报告文本为空，无法进行封面比对")))
+        logger.warning("封面审核无法比对: 报告文本为空")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_exec_payload("报告文本为空，无法进行封面比对，按通过处理")))
 
-    # LIMS 取数状态：非 ok 一律不判定，输出待确认并记录原因
+    # LIMS 取数状态：非 ok 一律不做判定，按通过处理并把原因写入 summary
     server_status: str = str(state.coverLimsStatus.get("status") or "")
     server_message: str = str(state.coverLimsStatus.get("message") or "")
     if server_status != "ok":
         reason: str = server_message or "LIMS 封面数据不可用"
         if server_status == "empty":
             reason = server_message or "LIMS 未返回封面数据"
-        elif server_status == "error":
+        elif server_status == "error" and "调用失败" not in server_message:
             reason = f"LIMS 封面接口调用失败（{server_message or '未知错误'}）"
-        logger.warning(f"封面审核跳过: {reason}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(reason)))
+        logger.warning(f"封面审核无法比对: {reason}")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_exec_payload(f"{reason}，未完成封面比对，按通过处理")))
 
     cover_data: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
     lims_cover: Dict[str, Any] = state.limsCoverData if isinstance(state.limsCoverData, dict) else {}
 
-    # 报告侧未识别到封面：输出待确认并给出原因，不消耗模型
+    # 报告侧未识别到封面：不做判定，按通过处理并给出原因，不消耗模型
     if not bool(cover_data.get("isCover")):
         reason = str(cover_data.get("coverMessage") or "报告未识别到封面内容")
-        logger.warning(f"封面审核跳过: {reason}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(f"未识别到报告封面：{reason}")))
+        logger.warning(f"封面审核无法比对: {reason}")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_exec_payload(f"未识别到报告封面：{reason}，未完成封面比对，按通过处理")))
 
     # 识别到封面但一个字段都没抽到：属抽取失败，不得据此判字段缺失
     if _cover_field_count(cover_data) == 0:
         reason = "封面已识别但未抽取到任何字段，无法判定字段是否为空"
-        logger.warning(f"封面审核跳过: {reason}")
-        return CoverAuditOutput(rptCoverAudit=_to_json_text(_pending_payload(reason)))
+        logger.warning(f"封面审核无法比对: {reason}")
+        return CoverAuditOutput(rptCoverAudit=_to_json_text(_exec_payload(f"{reason}，按通过处理")))
 
     field_diff: List[Dict[str, Any]] = _build_field_diff(cover_data, lims_cover)
     diff_summary: Dict[str, int] = _diff_summary(field_diff)
@@ -415,22 +469,27 @@ def cover_audit_node(
         logger.error("封面审核调用大模型失败，使用代码字段比对兜底: %s", llm_error)
 
     raw_dict: Dict[str, Any] = llm_raw if isinstance(llm_raw, dict) else {}
-    comparisons: List[Dict[str, Any]] = []
+    details: List[Dict[str, Any]] = []
     status: str = ""
-    if isinstance(raw_dict.get("comparisons"), list):
-        comparisons = _assemble_comparisons(raw_dict, field_diff)
-        status = _normalize_status(raw_dict.get("status"), comparisons)
+    if isinstance(raw_dict.get("details"), list) or isinstance(raw_dict.get("comparisons"), list):
+        details = _assemble_details(raw_dict, field_diff)
+        status = _normalize_status(raw_dict.get("status"), details)
     else:
         logger.warning(f"封面审核模型输出非法 JSON，使用代码兜底: {str(raw_dict)[:200]}")
-        comparisons = _fallback_comparisons(field_diff)
-        status = _normalize_status("", comparisons)
+        details = _fallback_details(field_diff)
+        status = _normalize_status("", details)
 
-    # 封面必填字段（报告编号/工程名称）为空：确定性判不通过，不被模型/兜底口径降级为待确认
-    required_items: List[Dict[str, Any]] = _required_missing_comparisons(field_diff)
-    if required_items:
-        comparisons = _merge_required_comparisons(comparisons, required_items)
-        status = _normalize_status("不通过", comparisons)
+    # 封面必填字段（报告编号/工程名称）为空：确定性判不通过，不被模型/兜底口径降级为一致
+    required_rows: List[Dict[str, Any]] = _required_missing_details(field_diff)
+    if required_rows:
+        details = _merge_required_details(details, required_rows)
+        status = _normalize_status(_STATUS_FAIL, details)
 
-    payload: Dict[str, Any] = _payload(status, comparisons)
-    logger.info(f"封面审核完成: status={status} comparisons={len(comparisons)} requiredMissing={len(required_items)}")
+    if not details:
+        # 模型与兜底都没给出条目：补一条说明，保证 details 结构稳定
+        details = _exec_details("未产出可比对的封面字段，按一致处理")
+        status = _STATUS_PASS
+
+    payload: Dict[str, Any] = _payload(status, details)
+    logger.info(f"封面审核完成: status={status} details={len(details)} requiredMissing={len(required_rows)}")
     return CoverAuditOutput(rptCoverAudit=_to_json_text(payload))
