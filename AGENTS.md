@@ -41,7 +41,7 @@
 | report_seal_fetch | `nodes/report_seal_fetch_node.py` | task | 报告印章获取(LIMS)：按报告编号（`reportNoData.reportNo`，全角转半角/去噪前缀/去空白）以 `{"reportCode": 值}` 调用测试环境工作流 `dzm_lims_http_request_test`（type=6，reportCode 由 reportNo 映射）获取报告印章文本列表，输出 `limsSealData`（List[str]，形如 `["CNAS检验","湘SJC材乙2019-002","CMA"]`）与取数状态 `limsSealStatus`（ok/empty/error + message + count + elapsedMs）；输入仅 `reportNoData`，失败重试 1 次且不阻断；位于 stage_qualification_link → **report_seal_fetch** → qualif_scope_fetch | - | - |
 | qualif_scope_fetch | `nodes/qualif_scope_fetch_node.py` | task | 资质范围获取：按报告印章 `limsSealData` 分类（CMA/CNAS/检测报告章/领域专用章，**不含公章**）并输出 `sealInfo`（`comboRule=R1/R2/R3a/R3b/M27`）；领域映射：交检桥隧/交检公甲→公路工程、湘SJC结乙/湘SJC材乙→水运工程、CNAS→CNAS实验室、CMA→CMA资质认定；通用章「检验检测报告专用章/检测报告专用章」经 `dzm_lyName_mapping`（`7699753218885156899`）判定建设/水利，判定不出回退 `lyName`；**建设/水利无领域专用章，统一按检测报告章处理**。取数：印章领域 + **固定追加 CMA/CNAS 参考领域**（用于范围外参数覆盖判断），逐个调用 `dzm_qualification_search`（`7698428027038056498`，入参 `{"domain": 领域}`），输出 `domainSource`/`referenceSource`/`referenceStatus`；单领域失败降级 `partial`，不阻断 | - | - |
 | qualification_audit | `nodes/qualification_audit_node.py` | task | 资质范围审核（纯代码比对）：按 `sealInfo.comboRule` 识别 **R1（CMA/CNAS）/R2（检测报告章）/R3a（领域专用章）/R3b（领域专用章+CMA/CNAS）/M27（无章）**；逐参数判定 参数关系（IN/OUT/UNAPPLIED）、CMA/CNAS 覆盖、标准一致性（仅 R1/R3b）、有效期（有效期起/止，`_row_*` 兼容中英文键，**日期缺失按超资质**）；建设/水利按 `_effective_combo` 固定 R2（无 CMA/CNAS）或 R1（有 CMA/CNAS）；输出统一审核项结构 `rptQualificationAudit = {label, status, details:[{index, reviewContent(领域/检测项目/检测参数), reviewValue(LIMS 印章值), subStatus(通过/不通过), summary}]}`，**仅超资质判不通过**，数据缺失/无法判定（印章取数失败、M27、资质范围无数据、参数未抽取、待确认、规则未定义）一律按通过处理并留痕，任一子项不通过即整体不通过 | - | - |
-| stage_basic_split | `nodes/stage_basic_split_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到原始记录侧（stage_origin_basic_link → origin_format_audit → stage_origin_basic_sync）与报告侧（stage_rpt_basic_link → …）两个子分组 | - | - |
+| stage_basic_split | `nodes/stage_basic_split_node.py` | task | 「基础信息审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到原始记录侧（origin_format_audit → stage_origin_basic_sync）与报告侧（doc_slice → …）两条分支；原 `stage_origin_basic_link`（原始记录基础信息审核）/`stage_rpt_basic_link`（报告基础信息审核）两个单线占位节点已删除 | - | - |
 | stage_multi_split | `nodes/stage_multi_split_node.py` | task | 「多源数据审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 个并列分支（各链均单出边、无二次汇聚）：① `date_logic_audit`（日期逻辑审核）→ `record_crosscheck`（温湿度逻辑审核）；② `entrust_consistency` → `stage_multi_entrust_sync`（委托单审核结果透传）；③ `rpt_instrument_audit`（原始记录仪器一致性审核）→ `rpt_standard_audit`（原始记录标准一致性审核）；④ `rpt_data_audit`（报告结果一致性审核）→ `stage_multi_data_sync`（结果审核结果透传）。**温湿度逻辑审核移动时，仪器/标准两个一致性节点不跟随**，自成第 3 支；第 4 支入参只有 `reportText`/`reportData`/`originTexts`，与其它三支无数据依赖，可真正并行 | - | - |
 | stage_compliance_split | `nodes/stage_compliance_split_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / rpt_instrument_assemble→lims_fetch_instrument / standard_audit→lims_fetch_standard） | - | - |
 | stage_qualification_link | `nodes/stage_qualification_link_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（report_seal_fetch → qualif_scope_fetch → qualification_audit） | - | - |
@@ -57,7 +57,7 @@
 
 **类型说明**: task(task节点) / agent(大模型) / condition(条件分支) / looparray(列表循环) / loopcond(条件循环)
 
-**注意**：9 个审核节点（rpt_cover_audit（报告封面） / origin_format_audit（原始记录内容格式，含错别字与语言逻辑审核） / rpt_format_audit（报告内容格式，含错别字与语言逻辑审核） / rpt_context_audit（报告上下文一致性） / entrust_consistency / record_crosscheck / date_logic_audit / coding_audit / qualification_audit；`standard_audit` 已改为纯数据组装节点，不计入审核节点）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；**13 个透传节点**（4 个分发 `stage_*_split`、3 个单线占位 `stage_*_link`、2 个超级步对齐 `stage_*_sync`、4 个真汇聚 `join_*`）不做任何数据加工，命名与保留理由见「节点命名约定与透传节点说明」。
+**注意**：9 个审核节点（rpt_cover_audit（报告封面） / origin_format_audit（原始记录内容格式，含错别字与语言逻辑审核） / rpt_format_audit（报告内容格式，含错别字与语言逻辑审核） / rpt_context_audit（报告上下文一致性） / entrust_consistency / record_crosscheck / date_logic_audit / coding_audit / qualification_audit；`standard_audit` 已改为纯数据组装节点，不计入审核节点）及其前置取数节点（coding_rule_fetch / lims_fetch_instrument / lims_fetch_standard / qualif_scope_fetch / cover_lims_fetch）全部在主图注册，画布上可见；**11 个透传节点**（4 个分发 `stage_*_split`、1 个单线占位 `stage_*_link`、2 个超级步对齐 `stage_*_sync`、4 个真汇聚 `join_*`）不做任何数据加工，命名与保留理由见「节点命名约定与透传节点说明」。
 
 ### 子图清单
 | 子图名 | 文件位置 | 功能描述 | 被调用节点 |
@@ -84,7 +84,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[stage_basic_split]、[stage_multi_split]、[stage_compliance_split]、[stage_qualification_link] →
 各分组向下分发到子维度审核分支：
-- entrust_fetch → 四类分组并行：① [stage_basic_split → [stage_origin_basic_link → origin_format_audit → stage_origin_basic_sync, stage_rpt_basic_link → doc_slice → {cover_lims_fetch → rpt_cover_audit ∥ (chunk_scan → issue_reduce → {rpt_format_audit ∥ rpt_context_audit})} → join_rpt_basic] → join_basic]；② stage_multi_split / ③ stage_compliance_split / ④ stage_qualification_link 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者互不消费对方结果、**同层并行**，省掉一次串行整篇大模型调用；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
+- entrust_fetch → 四类分组并行：① [stage_basic_split → [origin_format_audit → stage_origin_basic_sync, doc_slice → {cover_lims_fetch → rpt_cover_audit ∥ (chunk_scan → issue_reduce → {rpt_format_audit ∥ rpt_context_audit})} → join_rpt_basic] → join_basic]；② stage_multi_split / ③ stage_compliance_split / ④ stage_qualification_link 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者互不消费对方结果、**同层并行**，省掉一次串行整篇大模型调用；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
 - stage_multi_split → [date_logic_audit → record_crosscheck, entrust_consistency → stage_multi_entrust_sync, rpt_instrument_audit → rpt_standard_audit, rpt_data_audit → stage_multi_data_sync]（四条并列分支，各支单出边；末尾由单条 list 边汇聚到 join_multi，结论由 summary 汇总进 `rptResult`）
 - stage_compliance_split → [coding_rule_fetch→coding_audit, rpt_instrument_assemble→lims_fetch_instrument, standard_audit→lims_fetch_standard]
 - stage_qualification_link → report_seal_fetch → qualif_scope_fetch → [qualification_audit]
@@ -113,7 +113,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 - **无封面短路（hasCover=否）**：入参声明无封面时，`cover_extract` 不调模型（`coverStatus=no_cover`）、`cover_lims_fetch` 不调 LIMS（`coverLimsStatus.status=skipped`）、`cover_audit` 直接输出 `rptCoverAudit={"status":"跳过","skipped":true,"comparisons":[],"reason":...}`；`summary_audit` 对 `skipped=true` 的封面维度展示「跳过」且**不计入 pending**（`_cover_status`/`_pending_list`/`cover_dim` 三处已适配）；因此「基础信息审核」不会因封面被拉成「需确认」。编排（`graph.py` 边）保持不变
 - **并行写键归属（原始记录侧）**：`aux_structured_extract` **单节点写** `originBaseData`（正则先验与模型输出已在节点内合并；`equipmentCodes` 已移交「报告仪器数据组装」节点，`equipmentList` 已删除，均不再写出，避免与合规性分组同名键重复赋值）；`record_origin_no_extract` 只写 `originNo`/`originNoData`。两者**同层并行**，写键互不重叠，严禁同时写同一个全局键（会触发 `InvalidUpdateError`）。**`originRecordData` 合并视图已删除**：`record_extract_group` 改为纯透传四个分组字段 + 派生 `checkDate`/`standardCodes`，保证并行安全且下游读取键稳定。仪器一致性比对在 `rpt_instrument_audit` 逐份进行（各份 `fileData.equipment` vs 报告 `reportData.equipment`）
 - **原始记录细项抽取设计（逐份化）**：`record_origin_no_extract` 与 `aux_structured_extract` 并行且互不依赖——aux 对每份 fileText 单独抽取基础数据填 `originBaseData`（分组），编号节点对每份 fileText 单独抽取五类编号填 `originNoData`（分组），**结果均不跨文件合并**。两者均基于按文件分组的 `originTexts`（`List[OriginRecordText]`）独立抽取，读取统一走 `nodes/_origin_texts.py` 的 `join_origin_text` / `read_origin_texts`（内部解 `cache://` 引用），知识库兜底按 fileIndex 精确取对应 libraryId；编号结果按文件分组接入 `coding_audit` 逐份审核，与报告编号同规则（编码规则中未含该类规则时不审）
-- 四类审核分组为**透传节点**：4 个一级分组节点（stage_basic_split/stage_multi_split/stage_compliance_split/stage_qualification_link）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；其中 `stage_basic_split` 再拆为 `stage_origin_basic_link`（原始记录侧）与 `stage_rpt_basic_link`（报告侧）两个子分组，各自经审核后再由 `stage_origin_basic_sync`/`join_rpt_basic` 汇聚到 `join_basic`；11 个子维度审核节点全部在主图注册，画布上可见
+- 四类审核分组为**透传节点**：4 个一级分组节点（stage_basic_split/stage_multi_split/stage_compliance_split/stage_qualification_link）不做聚合，仅作为 entrust_fetch 的子节点向下分发到各自的子维度审核分支；其中 `stage_basic_split` 直接扇出原始记录侧（`origin_format_audit`）与报告侧（`doc_slice` 起始链路）两条分支，各自经审核后由 `stage_origin_basic_sync`/`join_rpt_basic` 汇聚到 `join_basic`（原 `stage_origin_basic_link`/`stage_rpt_basic_link` 两个子分组占位节点已删除，减少 2 个节点与 2 条边）；11 个子维度审核节点全部在主图注册，画布上可见
 - 合规性审核分组内为三条并行分支：① coding_rule_fetch → coding_audit；② rpt_instrument_assemble（报告仪器数据组装，报告仪器编号）→ lims_fetch_instrument（仪器台账取数，输出 `rptDevAudit`，status 恒为待确认）；**仪器超期/适配判定已不再由主图执行**，报告侧仪器一致性仍在多源分组的 `rpt_instrument_audit`；③ standard_audit（报告标准数据组装，报告 `testDate`/标准编号）→ lims_fetch_standard（标准台账取数，输出 `rptStdAudit`，status 恒为待确认）；三者汇聚到 join_compliance。**平台 DAG 校验器要求同一汇聚点的并行分支长度一致**，调整分支长度时需同步其他分支
 - 多源数据审核分组为**三支并列**（各支均为单出边，不存在二次汇聚）：① `date_logic_audit`（日期逻辑审核）→ `record_crosscheck`（温湿度逻辑审核）；② `entrust_consistency` → `stage_multi_entrust_sync`（委托单审核结果透传）；③ `rpt_instrument_audit`（原始记录仪器一致性审核）→ `rpt_standard_audit`（原始记录标准一致性审核）。两支的**末尾节点**（`record_crosscheck` / `stage_multi_entrust_sync` / `rpt_standard_audit`）必须放进**同一条 list 边**汇聚到 join_multi——平台校验器不允许「同一分发节点的直接子节点与更深层节点混在同一条汇聚边」，也不允许某节点存在两条最终再次汇聚的分支；因此 `date_logic_audit` 需串温湿度逻辑审核、`entrust_consistency` 需串占位节点后才能汇聚
 - LIMS 仪器/标准数据分别由 `lims_fetch_instrument` / `lims_fetch_standard` 获取：仪器侧输出 **`rptDevAudit`**（仅取数、待确认），标准侧输出 **`rptStdAudit`**（仅取数、待确认），两者「取数即结论」，异常/空数据一律降级为待确认而非跳过；`checkDate` 由两个报告侧组装节点并行写入（`GlobalState.checkDate` 为 `Annotated[str, _prefer_non_empty_text]`，非空优先：报告侧取不到日期时保留原始记录侧已写入的检测日期，避免 LIMS 取数丢日期）
@@ -144,7 +144,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 | 命名 | 含义 | 产生数据 | 数量 | 清单 |
 |---|---|---|---|---|
 | `stage_*_split` | 一对多**分发**（扇出） | 否 | 4 | stage_source_split / stage_basic_split / stage_multi_split / stage_compliance_split |
-| `stage_*_link` | 单进单出**阶段占位**，链路上的画布锚点 | 否 | 3 | stage_origin_basic_link / stage_rpt_basic_link / stage_qualification_link |
+| `stage_*_link` | 单进单出**阶段占位**，链路上的画布锚点 | 否 | 1 | stage_qualification_link（原 stage_origin_basic_link / stage_rpt_basic_link 已删除） |
 | `stage_*_sync` | **超级步对齐占位**，让不同深度的分支同层汇合 | 否 | 2 | stage_origin_basic_sync / stage_multi_entrust_sync（资质分组单链，原 stage_qualification_sync 已删除） |
 | `join_*` | **真汇聚**，等待全部分支完成，防止并行分支重复执行 | 否 | 4 | join_basic / join_multi / join_compliance / join_rpt_basic |
 
@@ -162,8 +162,8 @@ input_validate
                             └─ record_origin_no_extract ──┴─ record_extract_group ─┴─ entrust_fetch
 entrust_fetch
 ├─ stage_basic_split
-│  ├─ stage_origin_basic_link → origin_format_audit → stage_origin_basic_sync ──────┐
-│  └─ stage_rpt_basic_link → doc_slice                                              │
+│  ├─ origin_format_audit → stage_origin_basic_sync ────────────────────────────────┐
+│  └─ doc_slice                                                                     │
 │       ├─ chunk_scan → issue_reduce → rpt_format_audit ─┐                          │
 │       │                            └→ rpt_context_audit┼─ join_rpt_basic ─────────┴─ join_basic
 │       └─ cover_lims_fetch → rpt_cover_audit ───────────┘
@@ -846,3 +846,10 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **消费端改造**：`aux_structured_extract` / `record_origin_no_extract` 改用 `join_origin_text`；`origin_format_audit` 的 `fileName` 直接取自分组（删除从 `orginfiles` 二次推断的 `_file_names`，`OriginFormatAuditInput.orginfiles` 字段删除），`origin_text_available` 入参改为分组列表；`record_extract_group` 删除自建 names 逻辑，`_env_source.attach_env_sources(data, origin_texts)` 直接从同一分组记录取引用与文件名（**修复原「空文本过滤导致文本与文件名错位」隐患**）；`EvidenceGuardInput.originTextRefs` 死字段删除，`evidence_guard` 改读 `originTexts`；`_audit_utils.origin_text_available` 内部改用 `read_origin_texts`。
 - **不兼容旧格式**（项目未上线）：不做 `List[str]` 兼容分支；3 处测试（`test_audit_schema_contract` ×2、`test_missing_data_pending` ×1）已改为传 `OriginRecordText` 对象。
 - **验证**：`pytest src/tests` 455 项全通过；`test_run` 传 2 份原始记录（`origin_1_08e36615.docx`、`origin_2_bf58a3af.docx`）通过，日志确认「共 2 份文件…文件清单 ['origin_1_08e36615.docx','origin_2_bf58a3af.docx']」，`originContextAudit.fileName` 为两份文件名「、」拼接，`originTepAudit` 每条 `file_name` 与文件一一对应。
+
+## 删除两个单线占位节点（原始记录/报告基础信息审核）
+
+- **删除对象**：`stage_origin_basic_link`（画布标题「原始记录基础信息审核」）与 `stage_rpt_basic_link`（画布标题「报告基础信息审核」）。两者均为 `StagePassOutput` 透传占位，**零业务逻辑、不写任何状态字段**，仅作画布分组标签；其下挂的 `origin_format_audit`（原始记录内容格式审核，输出 `originContextAudit`/`InvalidOrg`）与 `doc_slice`（报告长文档切片）均为真实节点，保留不动。
+- **图结构变化**：`stage_basic_split` 由「分发到两个 link 子分组」改为**直接扇出** `origin_format_audit`（原始记录侧）与 `doc_slice`（报告侧）；`stage_origin_basic_sync` → `join_rpt_basic` → `join_basic` 的汇聚边保持不变。**`stage_origin_basic_sync` 必须保留**——它是 `join_basic` 那条跨深度汇聚 list 边 `["stage_origin_basic_sync", "join_rpt_basic"]` 的成员，删掉会改变汇聚边形态（原始记录侧深度 2 / 报告侧深度 7），触发下游重复执行与画布校验风险。
+- **改动清单**：`graph.py` 删 2 个 import、2 个 `add_node`，4 条边收敛为 2 条（`stage_basic_split → origin_format_audit`、`stage_basic_split → doc_slice`），`cover_lims_fetch` 后的 `doc_slice → chunk_scan` 等边不变；删除 `nodes/stage_origin_basic_link_node.py`、`nodes/stage_rpt_basic_link_node.py`；`tests/test_graph_contract.py` 透传白名单同步移除两个名字。主图节点数 50→48、边数 51→49。
+- **验证**：`pytest src/tests` 455 项全通过；`test_run`（2 份原始记录 + 1 份报告）端到端输出结构与改动前一致（`originContextAudit` 2 条 fileItem、`rptDataAudit` 通过、`join_basic` 单次执行）。

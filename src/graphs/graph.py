@@ -33,8 +33,6 @@ from graphs.nodes.doc_slice_node import doc_slice_node
 from graphs.nodes.chunk_scan_node import chunk_scan_node
 from graphs.nodes.issue_reduce_node import issue_reduce_node
 from graphs.nodes.stage_basic_split_node import stage_basic_split_node
-from graphs.nodes.stage_origin_basic_link_node import stage_origin_basic_link_node
-from graphs.nodes.stage_rpt_basic_link_node import stage_rpt_basic_link_node
 from graphs.nodes.stage_origin_basic_sync_node import stage_origin_basic_sync_node
 from graphs.nodes.stage_multi_entrust_sync_node import stage_multi_entrust_sync_node
 from graphs.nodes.stage_multi_data_sync_node import stage_multi_data_sync_node
@@ -114,8 +112,6 @@ builder.add_node("doc_slice", doc_slice_node)
 builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "llm_cfg": "config/chunk_scan_llm_cfg.json", "prescreen_llm_cfg": "config/chunk_prescreen_llm_cfg.json"})
 builder.add_node("issue_reduce", issue_reduce_node)
 builder.add_node("stage_basic_split", stage_basic_split_node)
-builder.add_node("stage_origin_basic_link", stage_origin_basic_link_node)
-builder.add_node("stage_rpt_basic_link", stage_rpt_basic_link_node)
 # 多源数据审核分组
 builder.add_node("date_logic_audit", date_logic_audit_node)
 builder.add_node("entrust_consistency", entrust_consistency_node)
@@ -198,20 +194,18 @@ builder.add_edge("entrust_fetch", "stage_multi_split")
 builder.add_edge("entrust_fetch", "stage_compliance_split")
 builder.add_edge("entrust_fetch", "stage_qualification_link")
 
-# 基础信息审核分组：stage_basic_split 分发到原始记录侧 / 报告侧两个子分组
-builder.add_edge("stage_basic_split", "stage_origin_basic_link")
-builder.add_edge("stage_basic_split", "stage_rpt_basic_link")
-# 原始记录侧：原始记录基础信息审核 → 原始记录内容格式审核 → 原始记录分组汇聚
-builder.add_edge("stage_origin_basic_link", "origin_format_audit")
+# 基础信息审核分组：stage_basic_split 分发到原始记录侧 / 报告侧两条分支
+builder.add_edge("stage_basic_split", "origin_format_audit")
+builder.add_edge("stage_basic_split", "doc_slice")
+# 原始记录侧：原始记录内容格式审核 → 原始记录分组汇聚
 builder.add_edge("origin_format_audit", "stage_origin_basic_sync")
-# 报告侧：报告基础信息审核 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
-# 封面取数后置（V2）：报告基础信息审核之后、报告封面内容审核之前
+# 报告侧：文档切片 → 报告封面/文档内容格式/上下文一致性审核 → 报告分组汇聚
+# 封面取数后置（V2）：文档切片之后、报告封面内容审核之前
 # 挂在「文档切片」之后，使其与耗时的「分片扫描」落在同一超级步内并行执行（LangGraph 按超级步同步，
-# 若挂在 stage_rpt_basic_link 之后，会与耗时极短的 doc_slice 同批，下游 chunk_scan 仍需等它结束，收益被屏障吃掉）
+# 若挂在 stage_basic_split 之后，会与耗时极短的 doc_slice 同批，下游 chunk_scan 仍需等它结束，收益被屏障吃掉）
 # 该位置仍晚于委托单获取，串行语义不变
 builder.add_edge("doc_slice", "cover_lims_fetch")
 builder.add_edge("cover_lims_fetch", "rpt_cover_audit")
-builder.add_edge("stage_rpt_basic_link", "doc_slice")
 builder.add_edge("doc_slice", "chunk_scan")
 builder.add_edge("chunk_scan", "issue_reduce")
 # 格式审核与上下文一致性审核都以 issue_reduce 的问题清单为输入，彼此不消费对方结果：
