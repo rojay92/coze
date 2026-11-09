@@ -1,6 +1,7 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录基础数据抽取/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）
+流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录基础数据抽取/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）→ 结束
+（原「审核结果网页展示」节点已移除，summary 为工作流终节点。）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -61,8 +62,7 @@ from graphs.nodes.report_seal_fetch_node import report_seal_fetch_node
 from graphs.nodes.stage_qualification_link_node import stage_qualification_link_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.nodes.evidence_guard_node import evidence_guard_node
-from graphs.nodes.report_webview_node import report_webview_node
-# 分组汇聚透传节点（保证 summary/report_webview 只执行一次）
+# 分组汇聚透传节点（保证 summary 只执行一次）
 from graphs.nodes.join_basic_node import join_basic_node
 from graphs.nodes.join_multi_node import join_multi_node
 from graphs.nodes.join_compliance_node import join_compliance_node
@@ -158,9 +158,6 @@ builder.add_node("join_compliance", join_compliance_node)
 builder.add_node("stage_qualification_sync", stage_qualification_sync_node)
 builder.add_node("evidence_guard", evidence_guard_node)  # 证据复核（结论-依据一致性校验，不改动各审核节点实现）
 builder.add_node("summary", summary_audit_node)
-
-# ---- 阶段七：审核结果网页应用展示 ----
-builder.add_node("report_webview", report_webview_node, metadata={"type": "task"})
 
 # ---- 边编排 ----
 builder.set_entry_point("input_validate")
@@ -268,10 +265,10 @@ builder.add_edge(
 # 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）
 builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"], "join_compliance")
 builder.add_edge(["qualification_audit"], "stage_qualification_sync")
-# 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary/report_webview 只执行一次）
+# 4 个分组收集器单次汇聚 → 证据复核 → 汇总（保证 summary 只执行一次）
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "stage_qualification_sync"], "evidence_guard")
 builder.add_edge("evidence_guard", "summary")
-builder.add_edge("summary", "report_webview")
-builder.add_edge("report_webview", END)
+# 汇总为工作流最后一个节点（审核结果网页展示节点已移除）
+builder.add_edge("summary", END)
 
 main_graph = builder.compile()

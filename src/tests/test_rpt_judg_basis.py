@@ -3,8 +3,7 @@
 覆盖：
 1. 判定依据提取（结构化优先 / 文本标签行兜底 / 不误取检测依据）；
 2. 一致性比对三态：两侧一致 → 通过+一致；不一致 → 不通过+不一致；任一侧缺失或两侧均缺失 → 无法判定；
-3. 汇总节点：原样透传，并按分支计入「原始记录一致性审核」的问题数/待确认数；
-4. 网页渲染：判定依据区块与两侧对照展示。
+3. 汇总节点：原样透传，并按分支计入「原始记录一致性审核」的问题数/待确认数。
 """
 
 import json
@@ -15,10 +14,9 @@ from typing import Any, Dict
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from graphs.nodes.report_webview_node import _build_view_model, _render_html
 from graphs.nodes.rpt_standard_audit_node import _judg_payload
 from graphs.nodes.summary_audit_node import summary_audit_node
-from graphs.state import ReportWebviewInput, SummaryAuditInput
+from graphs.state import SummaryAuditInput
 from tools.std_basis import basis_equal, detection_basis, judg_basis, judg_branch
 
 ORG_JUDG = "混凝土强度检验评定标准(GB/T 50107-2010)"
@@ -107,19 +105,3 @@ def test_summary_counts_pending_when_unknown() -> None:
     judg = _dump(_judg_payload("", ORG_JUDG))
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
     assert "1 项待确认" in out.rptResult
-
-
-# ---------------- 网页渲染 ----------------
-def test_webview_renders_judg_section() -> None:
-    judg = _dump(_judg_payload(RPT_JUDG, ORG_JUDG))
-    model = _build_view_model(ReportWebviewInput(originJudgAudit=judg))
-    html = _render_html(model)
-    assert "判定依据审核" in html
-    assert "GB/T50107-2010" in html or "GB/T 50107-2010" in html
-
-
-def test_webview_judg_branch_maps_to_dimension() -> None:
-    origin_judg = _dump(_judg_payload("GB 50026-2020", ORG_JUDG))
-    model = _build_view_model(ReportWebviewInput(originJudgAudit=origin_judg))
-    record_dim = model["categories"]["多源数据审核"]["sub_dimensions"]["原始记录一致性审核"]
-    assert record_dim == "不通过"

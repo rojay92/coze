@@ -25,7 +25,7 @@ _STATUS_FAIL: str = "不通过"
 # 数据取不到 / 无法比对：统一输出「待确认」，不判不合规
 _STATUS_UNKNOWN: str = "待确认"
 
-# 判定依据一致性三态结论，与下游（summary_audit / report_webview）约定保持一致
+# 判定依据一致性三态结论，与下游（summary_audit）约定保持一致
 _JUDG_PASS: str = "通过"
 _JUDG_FAIL: str = "不通过"
 _JUDG_UNKNOWN: str = "无法判定"

@@ -134,7 +134,6 @@ class GlobalState(BaseModel):
     guardReport: str = Field(default="", description="证据复核留痕（JSON 字符串：stats 统计 + actions 逐条动作[field/type/match/action/rule/reason] + clusters 全文聚类结果），record 保留/降级/驳回三态")
     guardStats: dict = Field(default={}, description="证据复核统计（total/kept/downgraded/rejected/clusterFields/reportChars），供画布快速查看复核效果")
     # ---- 最终汇总 ----
-    reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     # ---- 工作流结束节点输出（与资源库 Report_Approval2_R 结束节点变量名称/类型保持一致） ----
     rptResult: str = Field(default="", description="审核结果总述")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status + comparisons[field,cover,system,matched]）")
@@ -184,7 +183,6 @@ class GraphOutput(BaseModel):
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
-    reportUrl: str = Field(default="", description="审核结果网页应用的访问URL")
     inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过；非空表示入参缺失已终止工作流）")
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
     originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
@@ -694,37 +692,6 @@ class SummaryAuditOutput(BaseModel):
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
-
-
-class ReportWebviewInput(BaseModel):
-    """审核结果网页展示节点输入"""
-    reportId: str = Field(default="", description="报告业务ID（用于回填 report_records.reportUrl）")
-    rptResult: str = Field(default="", description="审核结果总述")
-    rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串）")
-    rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核）")
-    originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核）")
-    entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串）")
-    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串，label=原始记录检测标准一致性审核；字段：status(通过/不通过/待确认)、matched(一致/不一致/无法判定)、orgStd、rptStd、summary、reason）")
-    rptStdAudit: str = Field(default="", description="标准台账取数结果（JSON 字符串，label=标准有效性审核，由标准数据获取(LIMS)节点产出；字段：status=待确认、test_date、standard_codes、standards(LIMS 台账)、lims_status、overall_summary）")
-    rptDateAudit: str = Field(default="", description="日期逻辑审核结论（JSON 字符串，label=日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
-    rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
-    DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
-    rptContentAudit: str = Field(default="", description="文档内容格式审核结果（JSON 字符串）")
-    originContextAudit: str = Field(default="", description="原始记录内容格式与上下文一致性审核结果（JSON 字符串，label=原始记录上下文一致性审核）")
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
-    rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串）")
-    originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串，label=原始记录判定标准一致性审核；字段：status(通过/不通过/无法判定)、matched(一致/不一致/无法判定)、orgJudg、rptJudg、summary）")
-    originTepAudit: List[TepAuditItem] = Field(default=[], description="原始记录环境条件（温度/湿度）审核结果数组（每条含 label=温湿度逻辑性审核）")
-    reportData: dict = Field(default={}, description="报告结构化数据（含 detectionStandards 对象数组，用于渲染「检测依据」区块的兜底）")
-    reportText: str = Field(default="", description="报告全文文本（用于渲染「检测依据」区块的正文抽取）")
-    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
-    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
-
-
-class ReportWebviewOutput(BaseModel):
-    """审核结果网页展示节点输出"""
-    reportUrl: str = Field(..., description="审核结果网页应用的访问URL")
 
 
 class JoinBasicInput(BaseModel):
