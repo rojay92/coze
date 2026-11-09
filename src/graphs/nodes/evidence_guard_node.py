@@ -15,7 +15,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import EvidenceGuardInput, EvidenceGuardOutput
-from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
+from graphs.nodes._doc_text_cache import read_doc_text
+from graphs.nodes._origin_texts import read_origin_texts
 from graphs.nodes._result_guard import guard_result_audit_json
 from graphs.nodes._evidence_guard_helper import (
     CONSISTENT_FIELD_KEYS,
@@ -122,7 +123,7 @@ def evidence_guard_node(
     guarded: Dict[str, str] = {}
 
     # 报告结果一致性审核的 match 是布尔值且契约只允许 通过/不通过，走专用复核器
-    origin_texts: List[str] = read_doc_texts(state.originTextRefs)
+    origin_texts: List[str] = [text for _, text in read_origin_texts(state.originTexts)]
     for field_name, label, raw in raw_list:
         if field_name == "rptDataAudit":
             patched_raw, source_actions, source_stats = guard_result_audit_json(raw, report_text, origin_texts)

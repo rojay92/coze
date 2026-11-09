@@ -14,6 +14,8 @@ import json
 import logging
 from typing import Any, Dict, List, Tuple
 
+from graphs.state import OriginRecordText
+
 logger = logging.getLogger(__name__)
 
 # originRecordData 中承载温湿度原文通道的内部键（仅温湿度审核使用）
@@ -34,18 +36,29 @@ _ENV_STRUCT_KEYS: Tuple[str, ...] = (
 
 def attach_env_sources(
     data: Any,
-    text_refs: Any,
-    file_names: Any,
+    origin_texts: Any,
 ) -> Dict[str, Any]:
-    """把温湿度原文引用与文件名挂到 originRecordData 上（不改动原始数据其他字段）"""
+    """把温湿度原文引用与文件名挂到 originRecordData 上（不改动原始数据其他字段）
+
+    入参是按文件分组的原始记录文本 List[OriginRecordText]：引用与文件名同源于同一条记录，
+    天然一一对应，不会出现「文本与文件名错位」；未提取到文本的文件跳过。
+    """
     target: Dict[str, Any] = dict(data) if isinstance(data, dict) else {}
     if not target:
         return target
-    refs: List[str] = [str(item) for item in text_refs or [] if isinstance(item, str) and item.strip()]
+    refs: List[str] = []
+    names: List[str] = []
+    if isinstance(origin_texts, (list, tuple)):
+        for record in origin_texts:
+            if not isinstance(record, OriginRecordText):
+                continue
+            text_ref: str = str(record.fileText or "").strip()
+            if not text_ref:
+                continue
+            refs.append(text_ref)
+            names.append(str(record.fileName or ""))
     if not refs:
         return target
-    raw_names: List[str] = [str(item) for item in file_names or [] if isinstance(item, str)]
-    names: List[str] = [raw_names[index] if index < len(raw_names) else "" for index in range(len(refs))]
     target[ENV_TEXT_REFS_KEY] = refs
     target[ENV_FILE_NAMES_KEY] = names
     return target

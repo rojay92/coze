@@ -9,6 +9,7 @@ from graphs.state import (
     CoverAuditInput,
     LimsFetchStandardInput,
     OriginFormatAuditInput,
+    OriginRecordText,
     RecordCrosscheckInput,
     RptInstrumentAssembleInput,
     RptInstrumentAuditInput,
@@ -266,7 +267,14 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
 
     out = node_module.origin_format_audit_node(
         OriginFormatAuditInput(
-            originTexts=["原始记录 第1页 共1页"],
+            originTexts=[
+                OriginRecordText(
+                    fileIndex=1,
+                    fileName="",
+                    fileText="原始记录 第1页 共1页",
+                    hasText=True,
+                )
+            ],
             originRecordData={"recordNo": "JL001"},
         ),
         None,

@@ -1,9 +1,7 @@
 """审核节点：原始记录内容格式审核（含错别字与语言逻辑审核）"""
 import json
 import logging
-import os
 from typing import Any, Dict, List, Tuple
-from urllib.parse import unquote, urlparse
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -12,7 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginFormatAuditInput, OriginFormatAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes.format_audit_node import _infer_type, _normalize_match
-from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
+from graphs.nodes._origin_texts import read_origin_texts
 from graphs.nodes._audit_utils import origin_text_available
 from graphs.nodes._audit_item_schema import read_items, to_payload
 
@@ -41,20 +39,6 @@ MAX_DATA_CHARS = 4000
 
 # 输出变量 originContextAudit 的固定标签（输出变量属性）
 _LABEL: str = "原始记录内容审核"
-
-
-def _file_names(urls: List[str]) -> str:
-    """从文件 URL 列表提取文件名（用于回填 file_name）"""
-    names: List[str] = []
-    for url in urls:
-        text = str(url or "").strip()
-        if not text:
-            continue
-        path = urlparse(text).path or text
-        name = os.path.basename(unquote(path)).strip()
-        if name:
-            names.append(name)
-    return "、".join(names)
 
 
 def _normalize_status(value: Any, has_items: bool) -> str:
@@ -122,18 +106,14 @@ def origin_format_audit_node(
     """
     ctx = runtime.context
 
-    texts: List[str] = []
-    for text in read_doc_texts(state.originTexts):
-        if isinstance(text, str) and text.strip():
-            texts.append(text.strip())
-
-    file_name = _file_names(
-        [str(getattr(item, "url", "") or "") for item in (state.orginfiles or [])]
-    )
+    # 按文件分组读取：fileName 与 fileText 同源于同一条记录，文件名不再从 orginfiles 二次推断
+    pairs: List[Tuple[str, str]] = read_origin_texts(state.originTexts)
+    texts: List[str] = [text.strip() for _, text in pairs]
+    file_name: str = "、".join(name for name, _ in pairs if name)
 
     origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
     text_all = "\n\n".join(texts)
-    origin_valid = origin_text_available(texts, origin_data)
+    origin_valid = origin_text_available(state.originTexts, origin_data)
 
     if not origin_valid:
         logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")

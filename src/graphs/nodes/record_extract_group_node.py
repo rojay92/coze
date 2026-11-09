@@ -8,7 +8,6 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordExtractGroupInput, RecordExtractGroupOutput
 from graphs.nodes._env_source import attach_env_sources
-from tools.env_condition_extract import file_name_of
 
 logger = logging.getLogger(__name__)
 
@@ -91,13 +90,10 @@ def record_extract_group_node(
     std_codes = _map_standard_codes(base_data.get("detectionStandards"))
 
     # 温湿度审核原文通道：把各原始记录文本引用 + 文件名挂到 originRecordData 上（结构不变，只附加两个内部键），
-    # 使温湿度逻辑审核节点只需 reportData / originRecordData 两路入参即可读到原始记录原文
+    # 使温湿度逻辑审核节点只需 reportData / originRecordData 两路入参即可读到原始记录原文；
+    # 引用与文件名均取自同一份分组记录，天然一一对应
     if base_data:
-        names: List[str] = []
-        for item in state.orginfiles or []:
-            url = str(item.get("url") or "") if isinstance(item, dict) else str(getattr(item, "url", "") or "")
-            names.append(file_name_of(url))
-        base_data = attach_env_sources(base_data, state.originTexts, names)
+        base_data = attach_env_sources(base_data, state.originTexts)
 
     return RecordExtractGroupOutput(
         checkDate=check_date,

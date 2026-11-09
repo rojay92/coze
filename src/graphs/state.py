@@ -32,6 +32,15 @@ def _prefer_non_empty_text(current: str, new: str) -> str:
     return new if new else (current or "")
 
 
+class OriginRecordText(BaseModel):
+    """单份原始记录的文本载体（原始记录文本按文件分组的基本单元）"""
+    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与入参 orginfiles 顺序严格一致）")
+    fileName: str = Field(default="", description="原始记录文件名称（由文件 URL 的 basename 解码得到）")
+    fileText: str = Field(default="", description="该文件提取出的全文文本；长文本为 cache://doc/origin<i>/<digest> 引用，空串表示未提取到内容")
+    hasText: bool = Field(default=False, description="该文件是否提取到有效文本（fileText 解引用后非空）")
+    error: str = Field(default="", description="该文件提取失败原因（空串表示正常，失败时不中断整体流程）")
+
+
 class TepAuditItem(BaseModel):
     """原始记录环境条件（温度/湿度）审核条目（一份原始记录一条）"""
     label: str = Field(default="温湿度逻辑性审核", description="审核结果标签（输出变量属性，固定为温湿度逻辑性审核）")
@@ -72,7 +81,7 @@ class GlobalState(BaseModel):
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段 → 候选值/页码/来源 + 预装配的人员、仪器、标准数组 + 覆盖率），供结构化抽取做「映射式」抽取")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽回填情况），用于判定空项/缺失是否为抽取残缺导致")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件解析出的全文文本列表")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（每项含 fileIndex/fileName/fileText/hasText/error，顺序与 orginfiles 一致）")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
     limsEquipmentStatus: dict = Field(default={}, description="LIMS 仪器台账取数状态（status: ok|empty|error，message: 失败原因），非 ok 时仪器设备审核不判超期、结论为待确认")
     # ---- 报告入库（知识库 + 数据库） ----
@@ -249,7 +258,7 @@ class OriginInputExtractInput(BaseModel):
 
 class OriginInputExtractOutput(BaseModel):
     """原始记录数据提取节点输出"""
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileName=文件名称，fileText=该文件提取出的全文或 cache:// 引用；失败文件保留占位并置 hasText=false）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
 
 
@@ -355,7 +364,7 @@ class ReportSealFetchOutput(BaseModel):
 class AuxStructuredExtractInput(BaseModel):
     """原始记录基础数据抽取节点输入（基础数据 + 仪器清单）"""
     reportId: str = Field(default="", description="报告业务ID（关联键，由编号抽取节点产出，并行分支共用）")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表，优先复用已解析内容；为空表示未上传")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（优先复用已解析内容；为空表示未上传）")
     originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
 
 
@@ -402,9 +411,8 @@ class FormatAuditOutput(BaseModel):
 
 class OriginFormatAuditInput(BaseModel):
     """原始记录内容格式审核节点输入"""
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本列表")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileText 为全文或 cache:// 引用，fileName 用于回填审核结果的 fileName）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（供模型参考基本信息）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于回填 file_name）")
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（工作流输入参数）")
 
@@ -619,7 +627,7 @@ class EvidenceGuardInput(BaseModel):
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details + status）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details + status）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
-    originTextRefs: List[str] = Field(default=[], description="原始记录各文件文本引用（cache://doc/origin*/<digest>，用于校验结果一致性条目的原始记录侧证据）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录各文件按文件分组的文本（fileName + fileText 引用），用于校验结果一致性条目的原始记录侧证据")
 
 
 class EvidenceGuardOutput(BaseModel):
@@ -726,8 +734,7 @@ class ReportExtractGroupOutput(BaseModel):
 class RecordExtractGroupInput(BaseModel):
     """原始记录侧抽取汇聚节点输入"""
     originBaseData: Optional[dict] = Field(default=None, description="原始记录基础结构化数据（由原始记录基础数据抽取节点产出）")
-    originTexts: List[str] = Field(default=[], description="各原始记录文件全文文本引用列表（按文件顺序，用于随 originRecordData 下发温湿度审核原文通道）")
-    orginfiles: List[File] = Field(default=[], description="原始记录文件列表（用于给温湿度原文通道回填 file_name）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileName + fileText，用于随 originRecordData 下发温湿度审核原文通道）")
 
 
 class RecordExtractGroupOutput(BaseModel):
@@ -739,7 +746,7 @@ class RecordExtractGroupOutput(BaseModel):
 
 class RecordOriginNoExtractInput(BaseModel):
     """原始记录编号抽取节点的输入"""
-    originTexts: List[str] = Field(default=[], description="原始记录抽取的文本列表（为空时走知识库兜底）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录按文件分组的文本列表（fileName + fileText，为空时走知识库兜底）")
     originLibrary: List[str] = Field(default=[], description="原始记录知识库文档ID列表")
 
 

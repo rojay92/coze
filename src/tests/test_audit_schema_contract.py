@@ -291,7 +291,7 @@ def test_evidence_guard_keeps_new_schema() -> None:
 # ---------------- 原始记录内容审核 ----------------
 def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphs.nodes import origin_format_audit_node as node_module
-    from graphs.state import OriginFormatAuditInput
+    from graphs.state import OriginFormatAuditInput, OriginRecordText
 
     def _fake_llm(ctx: Any, config: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -311,7 +311,17 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(node_module, "call_review_llm", _fake_llm)
 
     out = node_module.origin_format_audit_node(
-        OriginFormatAuditInput(originTexts=["原始记录 第1页 共1页"], originRecordData={"recordNo": "JL001"}),
+        OriginFormatAuditInput(
+            originTexts=[
+                OriginRecordText(
+                    fileIndex=1,
+                    fileName="原始记录.pdf",
+                    fileText="原始记录 第1页 共1页",
+                    hasText=True,
+                )
+            ],
+            originRecordData={"recordNo": "JL001"},
+        ),
         None,
         _DummyRuntime(),
     )
@@ -327,7 +337,7 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_origin_audit_pending_status_becomes_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphs.nodes import origin_format_audit_node as node_module
-    from graphs.state import OriginFormatAuditInput
+    from graphs.state import OriginFormatAuditInput, OriginRecordText
 
     def _fake_llm(ctx: Any, config: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -346,7 +356,17 @@ def test_origin_audit_pending_status_becomes_pass(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(node_module, "call_review_llm", _fake_llm)
 
     out = node_module.origin_format_audit_node(
-        OriginFormatAuditInput(originTexts=["原始记录 第1页 共1页"], originRecordData={"recordNo": "JL002"}),
+        OriginFormatAuditInput(
+            originTexts=[
+                OriginRecordText(
+                    fileIndex=1,
+                    fileName="原始记录.pdf",
+                    fileText="原始记录 第1页 共1页",
+                    hasText=True,
+                )
+            ],
+            originRecordData={"recordNo": "JL002"},
+        ),
         None,
         _DummyRuntime(),
     )

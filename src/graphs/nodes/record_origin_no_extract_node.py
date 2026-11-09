@@ -8,7 +8,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import RecordOriginNoExtractInput, RecordOriginNoExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._doc_text_cache import read_doc_texts
+from graphs.nodes._origin_texts import join_origin_text
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._audit_utils import clip_for_llm, origin_text_available  # noqa: F401 - clip_for_llm 兼容历史引用
 from graphs.nodes._anchor_helper import field_level_excerpt
@@ -87,7 +87,7 @@ def record_origin_no_extract_node(
 
     origin_text = resolve_document_text(
         ctx,
-        text="\n\n".join(read_doc_texts(state.originTexts)),
+        text=join_origin_text(state.originTexts),
         library_ids=state.originLibrary,
         title="原始记录",
     )

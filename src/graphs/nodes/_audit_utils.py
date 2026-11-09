@@ -9,7 +9,7 @@ import re
 from datetime import datetime, date
 from typing import Any, Dict, List, Optional
 
-from graphs.nodes._doc_text_cache import read_doc_texts
+from graphs.nodes._origin_texts import read_origin_texts
 
 logger = logging.getLogger(__name__)
 
@@ -234,9 +234,8 @@ def origin_text_available(origin_texts: Any, origin_data: Any = None) -> bool:
     未达到时视为「没有原始记录 / 原始记录全部无效」，所有依赖原始记录的审核均跳过且不输出结果。
     """
     total = 0
-    if isinstance(origin_texts, (list, tuple)):
-        for item in read_doc_texts(origin_texts):
-            total += len(item.strip())
+    for _, text in read_origin_texts(origin_texts):
+        total += len(text.strip())
     if total >= ORIGIN_MIN_TEXT_CHARS:
         return True
     return has_content(origin_data)
