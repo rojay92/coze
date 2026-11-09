@@ -8,7 +8,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import QualificationAuditInput, QualificationAuditOutput
-from graphs.nodes._audit_utils import norm, safe_list, first_str, build_result
+from graphs.nodes._audit_utils import norm, first_str
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,22 @@ _STD_KEYS: Tuple[str, ...] = (
 _PARAM_KEYS: Tuple[str, ...] = ("paramName", "param_name", "testParams", "params", "checkItems", "检测参数", "检测项目")
 _TEST_ITEM_KEYS: Tuple[str, ...] = ("archivesName", "testItems", "test_items", "detectionItems", "items", "检测参数", "检测项目", "parameters")
 _STD_PATTERN = re.compile(r"[A-Z]{2,6}(?:/T)?\s*\d+(?:[-—.]\d+)*(?::\d{4})?", re.IGNORECASE)
-_MISSING_PARAM_FLAG = "未在资质范围中检索到"
+
+# 统一输出结构（label / status / details）
+_LABEL = "资质范围审核"
+_NO_SEAL_VALUE = "LIMS未返回报告印章"
+_UNKNOWN_ITEM = "未标注检测项目"
+_UNKNOWN_PARAM = "检测参数未抽取"
+_FAIL_STATUS = "超资质"
+
+# 资质记录字段别名（资质检索工作流输出中文键，兼容英文键）
+_ROW_PARAM_KEYS: Tuple[str, ...] = ("检测参数", "param_name", "paramName")
+_ROW_ITEM_KEYS: Tuple[str, ...] = ("检测项目", "item_name", "itemName")
+_ROW_LEVEL_KEYS: Tuple[str, ...] = ("资质级别", "qualif_level")
+_ROW_STD_NO_KEYS: Tuple[str, ...] = ("标准编号", "std_no")
+_ROW_STD_NAME_KEYS: Tuple[str, ...] = ("标准名称", "std_name")
+_ROW_START_KEYS: Tuple[str, ...] = ("有效期起", "s_date", "开始日期")
+_ROW_END_KEYS: Tuple[str, ...] = ("有效期止", "e_date", "结束日期")
 
 
 def qualification_audit_node(
@@ -45,8 +60,8 @@ def qualification_audit_node(
 ) -> QualificationAuditOutput:
     """
     title: 资质范围审核
-    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定：参数是否在领域资质范围、是否未申请、CMA/CNAS 是否覆盖、检测标准是否一致、资质有效期是否满足；多参数按最严聚合（超资质 > 待确认 > 符合/未超资质）
-    integrations: 无（读取 qualifScopeData，数据由 dzm_qualification_search / dzm_lyName_mapping 提供）
+    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「领域/检测项目/检测参数」，值为 LIMS 报告印章值，子项结论仅「通过/不通过」；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、待确认、规则未定义等因数据缺失无法判定的场景一律判定通过并说明原因
+    integrations: 无（读取 qualifScopeData 与 limsSealData，数据由 dzm_qualification_search / dzm_lyName_mapping / LIMS 报告印章接口提供）
     """
     _ = config
     _ = runtime
@@ -60,80 +75,39 @@ def qualification_audit_node(
     seal_status: Dict[str, Any] = state.limsSealStatus if isinstance(state.limsSealStatus, dict) else {}
     seal_state: str = str(seal_status.get("status") or "").strip()
     seal_message: str = str(seal_status.get("message") or "").strip()
+    seal_texts: List[str] = [str(item).strip() for item in (state.limsSealData or []) if str(item).strip()]
 
     domain_rows: Dict[str, List[Dict[str, Any]]] = _domain_rows(scope_data)
     domains: List[str] = _resolve_domains(scope_data, domain_rows, state.lyName)
     seal_ctx: Dict[str, Any] = _seal_context(scope_data, domains)
     combo: str = str(seal_ctx.get("comboRule") or "M27")
-
-    # 印章取数失败：印章数据不可信，任何印章组合判定都不成立，直接降级为待确认
-    if seal_state == "error":
-        check: Dict[str, Any] = {
-            "领域名称": "、".join(domains) or "无",
-            "检测参数": "全部",
-            "印章组合": "取数失败",
-            "参数关系": "无法判定",
-            "领域资质申请状态": "无法判定",
-            "CMA覆盖": "无法判定",
-            "标准一致性": "无法判定",
-            "有效期判定": "无法判定",
-            "判定": "待确认",
-            "决策编号": "LIMSError",
-            "原因": f"LIMS 报告印章取数失败（{seal_message or '未知错误'}），无法判定印章组合与资质范围",
-        }
-        return _build_output(
-            passed=False, status="待确认", decision_status="待确认", combo=combo,
-            seal_ctx=seal_ctx, domains=domains, params=[], checks=[check], issues=[],
-            suggestions=["LIMS 报告印章取数失败，本次未做资质范围判定，建议排查 LIMS 后重审"],
-            reminders=[],
-        )
-
-    # M27：无任何有效印章，决策表定义为“规则未定义”
-    if combo == "M27":
-        if seal_state == "empty":
-            m27_reason: str = "LIMS 未返回报告印章数据（可能是报告编号不在系统中或报告未盖章），按决策表 M27 需人工确认"
-            m27_suggestion: str = "确认报告是否已盖章并在 LIMS 中登记印章信息，人工复核资质范围"
-        else:
-            m27_reason = "未识别到任何有效印章，按决策表 M27 需人工确认印章或参数异常"
-            m27_suggestion = "确认报告是否漏盖印章或印章名称未被识别，人工复核资质范围"
-        check = {
-            "领域名称": "、".join(domains) or "无",
-            "检测参数": "全部",
-            "印章组合": str(seal_ctx.get("comboLabel") or "无章"),
-            "参数关系": "无法判定",
-            "领域资质申请状态": "无法判定",
-            "CMA覆盖": "无法判定",
-            "标准一致性": "无法判定",
-            "有效期判定": "无法判定",
-            "判定": "待确认",
-            "决策编号": "M27",
-            "原因": m27_reason,
-        }
-        return _build_output(
-            passed=False, status="待确认", decision_status="规则未定义", combo=combo,
-            seal_ctx=seal_ctx, domains=domains, params=[], checks=[check], issues=[],
-            suggestions=[m27_suggestion],
-            reminders=[],
-        )
-
-    if not domain_rows:
-        reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
-        logger.warning(f"资质范围审核跳过：{reason}")
-        return _build_output(
-            passed=False, status="跳过", decision_status="跳过", combo=combo,
-            seal_ctx=seal_ctx, domains=domains, params=[], checks=[], issues=[],
-            suggestions=["资质范围数据缺失，本次未做超资质判定，建议人工复核"],
-            reminders=[],
-        )
-
     params: List[str] = _collect_params(report_data, origin_data, entrust_data)
-    if not params:
-        return _build_output(
-            passed=False, status="待确认", decision_status="待确认", combo=combo,
-            seal_ctx=seal_ctx, domains=domains, params=[], checks=[], issues=[],
-            suggestions=["报告与原始记录均未抽取到检测参数，建议人工复核资质范围"],
-            reminders=[],
+    item_hint: str = _item_hint(report_data, cover_data, origin_data, entrust_data)
+    seal_value: str = _seal_text_of(seal_texts)
+
+    # 数据缺失/无法判定：不再产生“待确认”，按业务口径一律判通过，并在说明中留痕
+    blocker: str = ""
+    if seal_state == "error":
+        blocker = (f"LIMS 报告印章取数失败（{seal_message or '未知错误'}），"
+                   "无法判定印章组合与资质范围，按通过处理，建议排查 LIMS 后人工复核")
+    elif combo == "M27":
+        if seal_state == "empty":
+            blocker = ("LIMS 未返回报告印章数据（可能是报告编号不在系统中或报告未盖章），"
+                       "无法判定资质范围，按通过处理，建议人工复核")
+        else:
+            blocker = "未识别到任何有效印章（M27 规则未定义），无法判定资质范围，按通过处理，建议人工复核"
+    elif not domain_rows:
+        scope_reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
+        blocker = f"{scope_reason}，无法核验检测参数是否超出资质范围，按通过处理，建议人工复核"
+    elif not params:
+        blocker = "报告与原始记录均未抽取到检测参数，无法核验资质范围，按通过处理，建议人工复核"
+
+    if blocker:
+        logger.warning(f"资质范围审核按通过处理：{blocker}")
+        details: List[Dict[str, Any]] = _blocked_details(
+            domains, params, item_hint, seal_ctx, seal_texts, blocker
         )
+        return _build_output(details, domains, seal_value)
 
     standards: List[Dict[str, str]] = _collect_standards(report_data, origin_data)
     test_date: Optional[date] = _pick_date(report_data, origin_data, _TEST_DATE_KEYS)
@@ -141,34 +115,17 @@ def qualification_audit_node(
     ref_rows, ref_status = _reference_rows(scope_data, domain_rows)
 
     checks: List[Dict[str, Any]] = []
-    issues: List[str] = []
-    suggestions: List[str] = []
-    reminders: List[str] = []
-
     for domain_name in _business_domains(domains):
         d_rows: List[Dict[str, Any]] = _rows_of(domain_rows, domain_name)
-        if not d_rows:
-            issues.append(f"{domain_name}：未检索到该领域的资质记录")
-            suggestions.append(f"确认{domain_name}资质数据是否完整")
-            continue
         _audit_domain(
             combo, domain_name, d_rows, ref_rows, ref_status,
-            params, standards, test_date, issue_date,
-            checks, issues, suggestions, reminders,
+            params, standards, test_date, issue_date, item_hint, checks,
         )
 
-    issues = list(dict.fromkeys([item for item in issues if item]))
-    suggestions = list(dict.fromkeys([item for item in suggestions if item]))
-    reminders = list(dict.fromkeys([item for item in reminders if item]))
-
-    status, decision_status, passed = _aggregate(checks, combo)
-    logger.info(f"资质范围审核完成: combo={combo} params={len(params)} status={decision_status} issues={len(issues)}")
-
-    return _build_output(
-        passed=passed, status=status, decision_status=decision_status, combo=combo,
-        seal_ctx=seal_ctx, domains=domains, params=params, checks=checks,
-        issues=issues, suggestions=suggestions, reminders=reminders,
-    )
+    details = [_detail_from_check(check, seal_ctx, seal_texts, item_hint) for check in checks]
+    fail_count: int = len([item for item in details if item.get("subStatus") == "不通过"])
+    logger.info(f"资质范围审核完成: combo={combo} params={len(params)} details={len(details)} 不通过={fail_count}")
+    return _build_output(details, domains, seal_value)
 
 def _seal_context(scope_data: Dict[str, Any], domains: List[str]) -> Dict[str, Any]:
     """读取印章组合；缺失时从领域与 sealSource 兜底推导"""
@@ -295,8 +252,7 @@ def _std_status(rows: List[Dict[str, Any]], standards: List[Dict[str, str]], nee
     if not standards:
         return "无法判定"
     has_std_info: bool = any(
-        norm(row.get("std_no")) or norm(row.get("std_name"))
-        or norm(row.get("标准编号")) or norm(row.get("标准名称"))
+        _row_std_no(row) or _row_std_name(row)
         for row in rows
     )
     if not has_std_info:
@@ -313,8 +269,8 @@ def _date_status(rows: List[Dict[str, Any]], test_date: Optional[date], issue_da
         return "无法判定"
     statuses: List[str] = []
     for row in rows:
-        start: Optional[date] = _parse_date(row.get("s_date")) or _parse_date(row.get("开始日期"))
-        end: Optional[date] = _parse_date(row.get("e_date")) or _parse_date(row.get("结束日期"))
+        start: Optional[date] = _parse_date(_row_start(row))
+        end: Optional[date] = _parse_date(_row_end(row))
         if start and (not test_date or test_date < start):
             statuses.append("过期")
         elif end and (not issue_date or issue_date > end):
@@ -329,12 +285,38 @@ def _audit_domain(combo: str, domain: str, rows: List[Dict[str, Any]],
                   ref_rows: Dict[str, List[Dict[str, Any]]], ref_status: Dict[str, str],
                   params: List[str], standards: List[Dict[str, str]],
                   test_date: Optional[date], issue_date: Optional[date],
-                  checks: List[Dict[str, Any]], issues: List[str],
-                  suggestions: List[str], reminders: List[str]) -> None:
-    """单领域参数级判定"""
+                  item_hint: str, checks: List[Dict[str, Any]]) -> None:
+    """单领域参数级判定（领域无资质数据时逐参数留痕并按通过处理）"""
     effective_combo: str = _effective_combo(combo, domain)
     combo_label: str = _combo_label_of(effective_combo)
     domain_need_std: bool = effective_combo in ("R1", "R3b")
+
+    if not rows:
+        for param in params:
+            checks.append({
+                "领域名称": domain,
+                "检测项目": item_hint,
+                "检测参数": param,
+                "印章组合": combo_label,
+                "参数关系": "未检索到资质记录",
+                "领域资质申请状态": "无法判定",
+                "CMA覆盖": "不适用",
+                "标准一致性": "不适用",
+                "有效期判定": "不适用",
+                "判定": "待确认",
+                "决策编号": "NO_DATA",
+                "原因": f"{domain} 未检索到资质记录，无法核验该参数是否超出资质范围，按通过处理",
+                "建议": f"确认{domain}资质数据是否完整",
+                "提醒": "",
+                "资质等级": "",
+                "标准编号": "",
+                "标准名称": "",
+                "开始日期": "",
+                "结束日期": "",
+                "无法判定": "是",
+            })
+        return
+
     relations: Dict[str, str] = {}
     applied_rows: Dict[str, List[Dict[str, Any]]] = {}
     for param in params:
@@ -361,16 +343,7 @@ def _audit_domain(combo: str, domain: str, rows: List[Dict[str, Any]],
         )
         row: Dict[str, Any] = applied[0] if applied else (cov_rows[0] if cov_rows else {})
         checks.append(_make_check(domain, param, relation, coverage, std, date_status,
-                                  decision, row, combo_label))
-
-        if decision.get("status") == "超资质":
-            issues.append(f"{domain}：参数「{param}」{decision.get('reason', '')}")
-        suggestion: str = first_str(decision.get("suggestion"))
-        if suggestion:
-            suggestions.append(suggestion)
-        reminder: str = first_str(decision.get("reminder"))
-        if reminder:
-            reminders.append(reminder)
+                                  decision, row, combo_label, item_hint))
 
 
 def _decide(combo: str, relation: str, coverage: str, std: str, cov_std: str,
@@ -507,31 +480,101 @@ def _decide_r3b(relation: str, coverage: str, std: str, cov_std: str,
             "reason": "范围外参数未在 CMA/CNAS 资质内，按最严参数判定超资质"}
 
 
-def _aggregate(checks: List[Dict[str, Any]], combo: str) -> Tuple[str, str, bool]:
-    """最严聚合：超资质 > 待确认 > 符合/未超资质"""
-    if not checks:
-        return "待确认", "待确认", False
-    statuses: List[str] = [first_str(item.get("判定")) for item in checks]
-    if "超资质" in statuses:
-        return "不通过", "超资质", False
-    if "待确认" in statuses or "规则未定义" in statuses:
-        return "待确认", "待确认", False
-    if combo == "R1":
-        return "通过", "符合", True
-    return "通过", "未超资质", True
+def _seal_text_of(seal_texts: List[str]) -> str:
+    """报告印章整体文本（LIMS）"""
+    texts: List[str] = [item for item in seal_texts if item]
+    return "、".join(texts) if texts else _NO_SEAL_VALUE
 
 
-def _overall_summary(combo: str, seal_ctx: Dict[str, Any], params: List[str], domains: List[str],
-                     checks: List[Dict[str, Any]], issues: List[str]) -> str:
-    """整体结论文本"""
-    total: int = len(checks)
-    exceeded: int = len([item for item in checks if item.get("判定") == "超资质"])
-    pending: int = len([item for item in checks if item.get("判定") == "待确认"])
-    combo_label: str = str(seal_ctx.get("comboLabel") or _combo_label_of(combo))
-    domain_text: str = "、".join(domains) or "无"
-    return (f"印章组合 {combo}（{combo_label}），覆盖领域：{domain_text}；"
-            f"共 {len(params)} 个检测参数，判定 {total} 项，超资质 {exceeded} 项，"
-            f"待确认 {pending} 项，问题 {len(issues)} 项")
+def _seal_value_of(domain: str, seal_ctx: Dict[str, Any], seal_texts: List[str]) -> str:
+    """按领域取报告印章值（LIMS 获取），缺失时回落到整体印章文本"""
+    raw: Any = seal_ctx.get("domainSeals")
+    if isinstance(raw, dict):
+        value: Any = raw.get(domain)
+        if isinstance(value, list):
+            texts: List[str] = [str(item).strip() for item in value if str(item).strip()]
+            if texts:
+                return "、".join(texts)
+        text: str = first_str(value)
+        if text:
+            return text
+    return _seal_text_of(seal_texts)
+
+
+def _blocked_details(domains: List[str], params: List[str], item_hint: str,
+                     seal_ctx: Dict[str, Any], seal_texts: List[str],
+                     reason: str) -> List[Dict[str, Any]]:
+    """数据缺失场景：逐参数输出明细，子项结论按通过处理并留痕"""
+    domain_list: List[str] = _business_domains(domains) or domains or ["未知领域"]
+    param_list: List[str] = params or [_UNKNOWN_PARAM]
+    details: List[Dict[str, Any]] = []
+    for domain in domain_list:
+        for param in param_list:
+            details.append({
+                "reviewContent": "/".join([domain, item_hint or _UNKNOWN_ITEM, param]),
+                "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
+                "subStatus": "通过",
+                "summary": reason,
+            })
+    return details
+
+
+def _detail_from_check(check: Dict[str, Any], seal_ctx: Dict[str, Any],
+                       seal_texts: List[str], item_hint: str) -> Dict[str, Any]:
+    """参数级判定 → 统一明细结构（仅超资质判不通过）"""
+    domain: str = first_str(check.get("领域名称")) or "未知领域"
+    param: str = first_str(check.get("检测参数")) or _UNKNOWN_PARAM
+    item: str = first_str(check.get("检测项目")) or item_hint or _UNKNOWN_ITEM
+    sub_status: str = "不通过" if first_str(check.get("判定")) == _FAIL_STATUS else "通过"
+    return {
+        "reviewContent": "/".join([domain, item, param]),
+        "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
+        "subStatus": sub_status,
+        "summary": _check_summary(check, sub_status),
+    }
+
+
+def _check_summary(check: Dict[str, Any], sub_status: str) -> str:
+    """说明：不通过逐项给出原因；数据缺失无法判定的补充“按通过处理”留痕"""
+    reason: str = first_str(check.get("原因"))
+    code: str = first_str(check.get("决策编号"))
+    decision_status: str = first_str(check.get("判定"))
+    unable: bool = (
+        first_str(check.get("无法判定")) == "是"
+        or code in ("NO_DATA", "M27", "LIMSError", "M00")
+        or decision_status in ("待确认", "规则未定义")
+    )
+    if sub_status == "通过":
+        text: str = reason or "参数在资质范围内且标准一致、资质有效期符合"
+        if unable and "按通过处理" not in text:
+            text = f"{text}（按通过处理，建议人工复核）"
+        return text
+
+    extras: List[str] = []
+    if code:
+        extras.append(f"决策编号：{code}")
+    relation: str = first_str(check.get("参数关系"))
+    if relation:
+        extras.append(f"参数关系：{relation}")
+    coverage: str = first_str(check.get("CMA覆盖"))
+    if coverage and coverage != "不适用":
+        extras.append(f"CMA/CNAS覆盖：{coverage}")
+    std: str = first_str(check.get("标准一致性"))
+    if std and std != "不适用":
+        extras.append(f"标准一致性：{std}")
+    date_status: str = first_str(check.get("有效期判定"))
+    if date_status and date_status != "不适用":
+        extras.append(f"资质有效期：{date_status}")
+    text = reason or "检测参数超出资质范围"
+    if extras:
+        text = f"{text}（{'；'.join(extras)}）"
+    suggestion: str = first_str(check.get("建议"))
+    if suggestion:
+        text = f"{text}；建议：{suggestion}"
+    reminder: str = first_str(check.get("提醒"))
+    if reminder:
+        text = f"{text}；提醒：{reminder}"
+    return text
 
 
 def _combo_label_of(combo: str) -> str:
@@ -547,7 +590,7 @@ def _combo_label_of(combo: str) -> str:
 
 def _make_check(domain: str, param: str, relation: str, coverage: str, std: str,
                 date_status: str, decision: Dict[str, Any], row: Dict[str, Any],
-                combo_label: str) -> Dict[str, Any]:
+                combo_label: str, item_hint: str) -> Dict[str, Any]:
     """组装参数级判定明细"""
     relation_text: str = {
         "IN": "在领域资质范围内",
@@ -563,6 +606,7 @@ def _make_check(domain: str, param: str, relation: str, coverage: str, std: str,
 
     return {
         "领域名称": domain,
+        "检测项目": _row_item(row) or item_hint,
         "检测参数": param,
         "印章组合": combo_label,
         "参数关系": relation_text,
@@ -575,51 +619,41 @@ def _make_check(domain: str, param: str, relation: str, coverage: str, std: str,
         "原因": first_str(decision.get("reason")),
         "建议": first_str(decision.get("suggestion")),
         "提醒": first_str(decision.get("reminder")),
-        "资质等级": first_str(row.get("qualif_level")),
-        "标准编号": first_str(row.get("std_no")),
-        "标准名称": first_str(row.get("std_name")),
-        "开始日期": first_str(row.get("s_date")),
-        "结束日期": first_str(row.get("e_date")),
+        "资质等级": _row_level(row),
+        "标准编号": _row_std_no(row),
+        "标准名称": _row_std_name(row),
+        "开始日期": _row_start(row),
+        "结束日期": _row_end(row),
         "无法判定": "是" if (std == "无法判定" or date_status == "无法判定") else "否",
     }
 
 
-def _build_output(passed: bool, status: str, decision_status: str, combo: str,
-                  seal_ctx: Dict[str, Any], domains: List[str], params: List[str],
-                  checks: List[Dict[str, Any]], issues: List[str], suggestions: List[str],
-                  reminders: List[str]) -> QualificationAuditOutput:
-    """生成最终输出（保留 summary_audit 兼容字段）"""
-    result: Dict[str, Any] = build_result(
-        passed=passed,
-        issues=issues,
-        suggestions=suggestions,
-        status=status,
-        summary=_overall_summary(combo, seal_ctx, params, domains, checks, issues),
-    )
-    result["decisionStatus"] = decision_status
-    result["comboRule"] = combo
-    result["comboLabel"] = str(seal_ctx.get("comboLabel") or _combo_label_of(combo))
-    result["sealFlags"] = {
-        "hasCma": bool(seal_ctx.get("hasCma")),
-        "hasCnas": bool(seal_ctx.get("hasCnas")),
-        "hasReportSeal": bool(seal_ctx.get("hasReportSeal")),
-        "hasDomainSeal": bool(seal_ctx.get("hasDomainSeal")),
-    }
-    result["decisionCodes"] = sorted({first_str(item.get("决策编号")) for item in checks if first_str(item.get("决策编号"))})
-    result["checks"] = checks
-    result["issues"] = issues
-    result["reminders"] = reminders
-    result["criteria"] = {
-        "comboRule": combo,
-        "comboLabel": str(seal_ctx.get("comboLabel") or _combo_label_of(combo)),
-        "sealFlags": result["sealFlags"],
-        "domains": domains,
-        "params": params,
-        "标准一致性适用": combo in ("R1", "R3b"),
-        "日期缺失口径": "超资质",
-        "CMA/CNAS覆盖规则": "R2/R3a 范围外参数由 CMA 或 CNAS 覆盖时判待确认；R3b 覆盖且标准一致时判未超资质",
-    }
-    return QualificationAuditOutput(qualificationAudit=result)
+def _build_output(details: List[Dict[str, Any]], domains: List[str],
+                  seal_value: str) -> QualificationAuditOutput:
+    """生成最终输出 {label, status, details}；任一子项不通过即整体不通过"""
+    rows: List[Dict[str, Any]] = []
+    for index, item in enumerate(details, start=1):
+        sub_status: str = "通过" if first_str(item.get("subStatus")) == "通过" else "不通过"
+        rows.append({
+            "index": index,
+            "reviewContent": first_str(item.get("reviewContent")),
+            "reviewValue": first_str(item.get("reviewValue")) or seal_value,
+            "subStatus": sub_status,
+            "summary": first_str(item.get("summary")),
+        })
+    if not rows:
+        rows = [{
+            "index": 1,
+            "reviewContent": "/".join(["、".join(domains) or "未知领域", _UNKNOWN_ITEM, _UNKNOWN_PARAM]),
+            "reviewValue": seal_value,
+            "subStatus": "通过",
+            "summary": "未抽取到可审核的检测参数，无法核验资质范围，按通过处理，建议人工复核",
+        }]
+    status: str = "通过" if all(item.get("subStatus") == "通过" for item in rows) else "不通过"
+    fail_count: int = len([item for item in rows if item.get("subStatus") != "通过"])
+    result: Dict[str, Any] = {"label": _LABEL, "status": status, "details": rows}
+    logger.info(f"资质范围审核输出: status={status} details={len(rows)} 不通过={fail_count}")
+    return QualificationAuditOutput(rptQualificationAudit=result)
 
 
 def _domain_rows(scope_data: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
@@ -735,6 +769,22 @@ def _collect_params(report_data: Dict[str, Any], origin_data: Dict[str, Any],
     return params
 
 
+def _item_hint(report_data: Dict[str, Any], cover_data: Dict[str, Any],
+               origin_data: Dict[str, Any], entrust_data: Dict[str, Any]) -> str:
+    """检测项目兜底取值：报告 → 封面 → 原始记录 → 委托单 → 检测项目列表首个"""
+    for source in (report_data, cover_data, origin_data, entrust_data):
+        value: str = first_str(source.get("archivesName")) or first_str(source.get("检测项目"))
+        if value:
+            return value
+    for source in (report_data, cover_data, origin_data):
+        for key in _TEST_ITEM_KEYS:
+            for item in _split_params(source.get(key)):
+                name: str = first_str(item)
+                if name:
+                    return name
+    return _UNKNOWN_ITEM
+
+
 def _parse_standard(text: str) -> List[Dict[str, str]]:
     """解析检测依据文本为标准条目"""
     tokens: List[str] = [item.strip() for item in _SPLIT_PATTERN.split(text) if item.strip()]
@@ -749,16 +799,30 @@ def _parse_standard(text: str) -> List[Dict[str, str]]:
 
 
 def _collect_standards(report_data: Dict[str, Any], origin_data: Dict[str, Any]) -> List[Dict[str, str]]:
-    """收集报告与原始记录的检测依据"""
+    """收集报告与原始记录的检测依据（结构化 detectionStandards + 文本兜底）"""
     entries: List[Dict[str, str]] = []
     seen: set = set()
+
+    def _push(code: str, name: str) -> None:
+        key: str = f"{code}|{name}"
+        if (code or name) and key not in seen:
+            seen.add(key)
+            entries.append({"编号": code, "名称": name})
+
     for source in (report_data, origin_data):
-        text: str = _collect_text(source, _STD_KEYS)
-        for entry in _parse_standard(text):
-            key: str = f"{entry.get('编号', '')}|{entry.get('名称', '')}"
-            if key not in seen:
-                seen.add(key)
-                entries.append(entry)
+        raw: Any = source.get("detectionStandards")
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    _push(
+                        first_str(item.get("code")) or first_str(item.get("编号")) or first_str(item.get("std_no")),
+                        first_str(item.get("name")) or first_str(item.get("名称")) or first_str(item.get("std_name")),
+                    )
+                else:
+                    for entry in _parse_standard(first_str(item)):
+                        _push(entry.get("编号", ""), entry.get("名称", ""))
+        for entry in _parse_standard(_collect_text(source, _STD_KEYS)):
+            _push(entry.get("编号", ""), entry.get("名称", ""))
     return entries
 
 
@@ -811,12 +875,75 @@ def _match_param(candidate: str, target: str) -> bool:
     return left in right or right in left
 
 
+def _row_param(row: Dict[str, Any]) -> str:
+    """资质记录中的检测参数（兼容中英文键）"""
+    for key in _ROW_PARAM_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_item(row: Dict[str, Any]) -> str:
+    """资质记录中的检测项目（兼容中英文键）"""
+    for key in _ROW_ITEM_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_level(row: Dict[str, Any]) -> str:
+    """资质记录中的资质级别"""
+    for key in _ROW_LEVEL_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_std_no(row: Dict[str, Any]) -> str:
+    """资质记录中的标准编号"""
+    for key in _ROW_STD_NO_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_std_name(row: Dict[str, Any]) -> str:
+    """资质记录中的标准名称"""
+    for key in _ROW_STD_NAME_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_start(row: Dict[str, Any]) -> str:
+    """资质记录中的有效期起"""
+    for key in _ROW_START_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
+def _row_end(row: Dict[str, Any]) -> str:
+    """资质记录中的有效期止"""
+    for key in _ROW_END_KEYS:
+        value: str = first_str(row.get(key))
+        if value:
+            return value
+    return ""
+
+
 def _match_param_rows(rows: List[Dict[str, Any]], param: str) -> List[Dict[str, Any]]:
     """匹配参数对应的资质记录"""
     tokens: List[str] = _param_tokens(param)
     matched: List[Dict[str, Any]] = []
     for row in rows:
-        name: str = first_str(row.get("param_name"))
+        name: str = _row_param(row)
         if not name:
             continue
         if any(_match_param(name, token) for token in tokens):
@@ -826,14 +953,14 @@ def _match_param_rows(rows: List[Dict[str, Any]], param: str) -> List[Dict[str, 
 
 def _is_unapplied(row: Dict[str, Any]) -> bool:
     """判断是否未申请"""
-    level: str = first_str(row.get("qualif_level")).strip()
+    level: str = _row_level(row)
     return any(level.startswith(prefix) for prefix in _UNAPPLIED_PREFIXES)
 
 
 def _row_matches_standard(row: Dict[str, Any], standards: List[Dict[str, str]]) -> bool:
     """资质记录标准与报告检测依据匹配"""
-    row_code: str = norm(row.get("std_no"))
-    row_name: str = norm(row.get("std_name"))
+    row_code: str = norm(_row_std_no(row))
+    row_name: str = norm(_row_std_name(row))
     for entry in standards:
         code: str = norm(entry.get("编号"))
         name: str = norm(entry.get("名称"))

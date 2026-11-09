@@ -66,6 +66,37 @@ def _ensure_tep_label(items: List[TepAuditItem]) -> List[TepAuditItem]:
     return result
 
 
+def _qualification_dim(raw: Any) -> Dict[str, Any]:
+    """资质范围审核结果（{label, status, details}）→ 汇总维度结构"""
+    payload: Dict[str, Any] = raw if isinstance(raw, dict) else {}
+    if not payload:
+        return {}
+    details_raw: Any = payload.get("details")
+    details: list = [item for item in details_raw if isinstance(item, dict)] if isinstance(details_raw, list) else []
+    issues: list = []
+    for item in details:
+        if str(item.get("subStatus") or "").strip() == "通过":
+            continue
+        content: str = str(item.get("reviewContent") or "").strip()
+        summary: str = str(item.get("summary") or "").strip()
+        if content and summary:
+            issues.append(f"{content}：{summary}")
+        elif content or summary:
+            issues.append(content or summary)
+    status: str = str(payload.get("status") or "").strip()
+    if not status:
+        status = "不通过" if issues else "通过"
+    passed: bool = status == "通过" and not issues
+    return {
+        "label": payload.get("label") or DIM_QUALIFICATION,
+        "status": status,
+        "passed": passed,
+        "issues": issues,
+        "details": details,
+        "overall_summary": f"{status}（共审核 {len(details)} 项，不通过 {len(issues)} 项）",
+    }
+
+
 def _extract_issues(result: Dict[str, Any]) -> list:
     """从审核结果中提取 issues 列表"""
     if not isinstance(result, dict):
@@ -1031,7 +1062,7 @@ def _parse_judg_audit(raw: Any) -> Dict[str, Any]:
 def _judg_dim_parts(payload: Dict[str, Any]) -> Tuple[List[str], List[str], str]:
     """判定依据审核派生：问题清单 / 待确认项 / 子维度状态"""
     if not payload:
-        return [], [], []
+        return [], [], ""
     status: str = str(payload.get("status", "") or "").strip()
     matched: str = str(payload.get("matched", "") or "").strip()
     summary: str = str(payload.get("summary", "") or "").strip()
@@ -1181,7 +1212,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),
-        ("资质审核", DIM_QUALIFICATION, state.qualificationAudit),
+        ("资质审核", DIM_QUALIFICATION, _qualification_dim(state.rptQualificationAudit)),
     ]
 
     # 按类别聚合（三态：通过 / 需确认 / 不通过）

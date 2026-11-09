@@ -121,7 +121,7 @@ class GlobalState(BaseModel):
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态（ok/empty/error、行数、错误信息）")
-    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label: 审核项名称, status: 通过/不通过, details: [{index, reviewContent: 领域/检测项目/检测参数, reviewValue: LIMS 报告印章值, subStatus: 通过/不通过, summary: 说明}]}）")
     # ---- 长文档分片扫描（全文只读一遍，替代整篇截断入模） ----
     docChunkCacheKey: str = Field(default="", description="长文档分片缓存键（报告全文 md5 前 16 位），分片正文落在 /tmp 缓存文件，避免大文本进入图状态")
     docChunkCount: int = Field(default=0, description="报告全文切分出的分片总数")
@@ -564,7 +564,8 @@ class QualificationAuditInput(BaseModel):
     lyName: str = Field(default="", description="领域名称")
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来自资质范围获取节点）")
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
-    limsSealStatus: dict = Field(default={}, description="LIMS 印章取数状态：{status: ok|empty|error, message}；error/empty 时资质审核降级为待确认")
+    limsSealStatus: dict = Field(default={}, description="LIMS 印章取数状态：{status: ok|empty|error, message}；error/empty 时无法判定印章组合，按通过处理并在说明中留痕")
+    limsSealData: List[str] = Field(default=[], description="报告印章文本列表（LIMS 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]），作为审核内容的值 reviewValue")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
     coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
     originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测依据/检测日期兜底取值）")
@@ -573,7 +574,7 @@ class QualificationAuditInput(BaseModel):
 
 class QualificationAuditOutput(BaseModel):
     """资质范围审核节点输出"""
-    qualificationAudit: dict = Field(..., description="检测项目与参数资质范围审核结果")
+    rptQualificationAudit: dict = Field(..., description="资质范围审核结果（{label: 审核项名称, status: 通过/不通过, details: [{index, reviewContent: 领域/检测项目/检测参数, reviewValue: LIMS 报告印章值, subStatus: 通过/不通过, summary: 说明}]}）；仅通过/不通过两态，任一子项不通过即整体不通过；因数据缺失无法判定（印章取数失败/M27 无有效印章/资质范围无数据/参数未抽取/待确认/规则未定义）按通过处理并在说明中留痕")
 
 
 class StageBasicSplitInput(BaseModel):
@@ -604,7 +605,7 @@ class StageComplianceSplitInput(BaseModel):
 
 class StageQualificationLinkInput(BaseModel):
     """资质审核分组节点输入"""
-    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label, status, details}）")
 
 
 
@@ -661,7 +662,7 @@ class SummaryAuditInput(BaseModel):
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：details + status）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：details + status）")
     # 资质审核（1 个子维度）
-    qualificationAudit: dict = Field(default={}, description="检测项目与参数资质范围审核结果")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label, status, details}；details 每项：index/reviewContent(领域/检测项目/检测参数)/reviewValue(LIMS 报告印章值)/subStatus/summary）")
     # 报告有效性标记（由报告文档内容格式审核输出）
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
     # 原始记录有效性标记（由原始记录内容格式审核输出）
