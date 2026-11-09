@@ -7,9 +7,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.state import CodingAuditInput, CodingAuditOutput
-from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import has_content
+from graphs.state import CodingAuditInput, CodingAuditOutput, OriginNoDataItem
+from graphs.nodes._llm_helper import safe_call_review_llm
+from graphs.nodes._file_item import build_grouped_result
 
 logger = logging.getLogger(__name__)
 
@@ -161,8 +161,9 @@ def coding_audit_node(
     """
     ctx = runtime.context
 
-    # 没有原始记录 / 原始记录全部无效：原始记录侧编号审核不执行、不输出结果（报告侧照常）
-    origin_available: bool = has_content(state.originNoData)
+    # 没有原始记录：原始记录侧编号审核不执行、不输出结果（报告侧照常）
+    origin_items: List[OriginNoDataItem] = list(state.originNoData or [])
+    origin_available: bool = len(origin_items) > 0
 
     rule_text = str(state.codingRulesText or "").strip()
 
@@ -181,7 +182,11 @@ def coding_audit_node(
         pending: Dict[str, Any] = _side_payload([], pending=True, reason=reason)
         return CodingAuditOutput(
             rptNoAudit=_to_json(pending, _LABEL_RPT),
-            originNoAudit=_to_json(pending, _LABEL_ORIGIN) if origin_available else "",
+            originNoAudit=(
+                build_grouped_result(_LABEL_ORIGIN, [], default_status="待确认", reason=reason)
+                if origin_available
+                else ""
+            ),
         )
 
     # 分别审核两侧（原始记录侧仅在存在有效原始记录时审核）
@@ -196,11 +201,20 @@ def coding_audit_node(
             originNoAudit="",
         )
 
-    origin_payload = _audit_side(ctx, config, rule_text, state.originNoData, "原始记录侧")
+    origin_file_items: List[Dict[str, Any]] = []
+    for item in origin_items:
+        file_payload: Dict[str, Any] = _audit_side(
+            ctx, config, rule_text, item.fileDataNo, f"原始记录第{item.fileIndex}份({item.fileName})"
+        )
+        file_payload["fileIndex"] = item.fileIndex
+        file_payload["fileName"] = item.fileName
+        file_payload["itemStatus"] = str(file_payload.get("status", ""))
+        origin_file_items.append(file_payload)
     logger.info(
-        f"编码规则审核完成: 原始记录侧 {len(origin_payload['details'])} 项不通过（{origin_payload['status']}）"
+        f"编码规则审核完成: 原始记录侧 {len(origin_items)} 份，各份不通过项数 "
+        f"{[len(row.get('details') or []) for row in origin_file_items]}"
     )
     return CodingAuditOutput(
         rptNoAudit=_to_json(report_payload, _LABEL_RPT),
-        originNoAudit=_to_json(origin_payload, _LABEL_ORIGIN),
+        originNoAudit=build_grouped_result(_LABEL_ORIGIN, origin_file_items),
     )

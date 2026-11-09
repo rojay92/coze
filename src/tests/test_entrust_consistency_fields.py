@@ -2,7 +2,7 @@
 import json
 from typing import Any, Dict
 
-from graphs.state import EntrustConsistencyInput
+from graphs.state import EntrustConsistencyInput, OriginBaseDataItem
 from graphs.nodes.entrust_consistency_node import entrust_consistency_node
 
 
@@ -12,11 +12,21 @@ class _DummyRuntime:
 
 def _run(report: Dict[str, Any], origin: Dict[str, Any], entrust: Dict[str, Any]) -> Dict[str, Any]:
     out = entrust_consistency_node(
-        EntrustConsistencyInput(reportData=report, entrustData=entrust, originRecordData=origin),
+        EntrustConsistencyInput(
+            reportData=report,
+            entrustData=entrust,
+            originBaseData=[
+                OriginBaseDataItem(fileIndex=1, fileName="origin_1.pdf", fileData=origin)
+            ],
+        ),
         None,  # type: ignore[arg-type]
         _DummyRuntime(),  # type: ignore[arg-type]
     )
-    payload: Any = json.loads(out.entrustAudit)
+    grouped: Any = json.loads(out.entrustAudit)
+    assert isinstance(grouped, dict)
+    items: Any = grouped.get("fileItem")
+    assert isinstance(items, list) and len(items) == 1
+    payload: Any = items[0]
     assert isinstance(payload, dict)
     return payload
 

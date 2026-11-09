@@ -8,6 +8,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.nodes._audit_item_schema import item_is_fail, read_items, to_payload
+from graphs.nodes._file_item import collapse_grouped_payload
 from graphs.state import SummaryAuditInput, SummaryAuditOutput, TepAuditItem
 from tools.env_condition_extract import env_audit_parts
 from tools.std_basis import judg_branch
@@ -1131,16 +1132,26 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         )
         logger.warning(number_conflict_notice)
 
+    # 原始记录侧审核结果已按文件分组（fileItem）：汇总前折叠为单份形态，明细中保留 fileName/fileIndex
+    origin_no_raw: str = collapse_grouped_payload(state.originNoAudit)
+    origin_context_raw: str = collapse_grouped_payload(state.originContextAudit)
+    origin_std_raw: str = collapse_grouped_payload(state.originStdAudit)
+    origin_judg_raw: str = collapse_grouped_payload(state.originJudgAudit)
+    origin_dev_raw: str = collapse_grouped_payload(state.originDevAudit)
+    rpt_date_raw: str = collapse_grouped_payload(state.rptDateAudit)
+    rpt_data_raw: str = collapse_grouped_payload(state.rptDataAudit)
+    entrust_raw: str = collapse_grouped_payload(state.entrustAudit)
+
     # 编码规则审核结果（两侧 JSON）：派生问题清单
     coding_payloads: List[Dict[str, Any]] = [
         _parse_coding_audit(state.rptNoAudit),
-        _parse_coding_audit(state.originNoAudit),
+        _parse_coding_audit(origin_no_raw),
     ]
     coding_issues: List[str] = _coding_issues(coding_payloads)
     coding_status: str = _coding_status(coding_payloads)
     coding_dim: Dict[str, Any] = (
         {"passed": coding_status == "通过", "status": coding_status, "issues": coding_issues}
-        if (str(state.rptNoAudit or "").strip() or str(state.originNoAudit or "").strip())
+        if (str(state.rptNoAudit or "").strip() or origin_no_raw.strip())
         else {}
     )
 
@@ -1165,7 +1176,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             cover_dim["reason"] = str(cover_payload.get("reason", "") or "").strip()
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
-    origin_content_payload = _parse_content_audit(state.originContextAudit)
+    origin_content_payload = _parse_content_audit(origin_context_raw)
     rpt_content_payload = _parse_content_audit(state.rptContentAudit)
     origin_content_issues = _content_issues(origin_content_payload)
     rpt_content_issues = _content_issues(rpt_content_payload)
@@ -1189,8 +1200,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     )
 
     # 11 个子维度审核结果
-    std_dim = _parse_std_audit(state.rptStdAudit, state.originStdAudit)
-    dev_dim = _parse_dev_audit(state.rptDevAudit, state.originDevAudit)
+    std_dim = _parse_std_audit(state.rptStdAudit, origin_std_raw)
+    dev_dim = _parse_dev_audit(state.rptDevAudit, origin_dev_raw)
     # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
     env_issues, env_pending, env_status = env_audit_parts(state.originTepAudit)
     env_items: List[TepAuditItem] = _ensure_tep_label(list(state.originTepAudit or []))
@@ -1198,7 +1209,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         _merge_env_dim({}, env_issues, env_pending, env_status) if env_items else {}
     )
     # 判定依据审核（原始记录标准一致性审核节点输出）：有原始记录计入「原始记录一致性审核」，无原始记录计入「标准适配及废止审核」
-    judg_payload: Dict[str, Any] = _parse_judg_audit(state.originJudgAudit)
+    judg_payload: Dict[str, Any] = _parse_judg_audit(origin_judg_raw)
     judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
     judg_branch_name: str = judg_branch(judg_payload)
     if judg_branch_name == "origin":
@@ -1209,10 +1220,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_content_audit(state.rptContextAudit)),
-        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(state.entrustAudit)),
+        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(entrust_raw)),
         ("多源数据审核", DIM_RECORD, record_dim),
-        ("多源数据审核", DIM_DATE, _parse_date_audit(state.rptDateAudit)),
-        ("多源数据审核", DIM_RESULT, _parse_result_audit(state.rptDataAudit)),
+        ("多源数据审核", DIM_DATE, _parse_date_audit(rpt_date_raw)),
+        ("多源数据审核", DIM_RESULT, _parse_result_audit(rpt_data_raw)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
         ("合规性审核", DIM_STANDARD, std_dim),

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from graphs.nodes.date_logic_audit_node import date_logic_audit_node
-from graphs.state import DateLogicAuditInput
+from graphs.state import DateLogicAuditInput, OriginBaseDataItem
 
 
 def _run(
@@ -20,16 +20,27 @@ def _run(
     origin_record_data: Optional[Dict[str, Any]] = None,
     entrust_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    origin_base: List[OriginBaseDataItem] = []
+    if origin_record_data is not None:
+        origin_base = [
+            OriginBaseDataItem(fileIndex=1, fileName="origin_1.pdf", fileData=origin_record_data)
+        ]
     output = date_logic_audit_node(
         DateLogicAuditInput(
             reportData=report_data,
-            originRecordData=origin_record_data or {},
+            originBaseData=origin_base,
             entrustData=entrust_data or {},
         ),
         {},
         SimpleNamespace(context=None),
     )
     payload: Dict[str, Any] = json.loads(output.rptDateAudit)
+    if origin_base:
+        items: Any = payload.get("fileItem")
+        assert isinstance(items, list) and len(items) == 1
+        single: Any = items[0]
+        assert isinstance(single, dict)
+        return single
     return payload
 
 
@@ -96,11 +107,11 @@ def test_violation_detected_and_suggested() -> None:
 
 
 def test_report_text_input_removed_and_three_sources_available() -> None:
-    """reportText 入参已删除，originRecordData / entrustData 已加入"""
+    """reportText 入参已删除，originBaseData（按文件分组）/ entrustData 已加入"""
     fields = DateLogicAuditInput.model_fields
     assert "reportText" not in fields
     assert "reportData" in fields
-    assert "originRecordData" in fields
+    assert "originBaseData" in fields
     assert "entrustData" in fields
 
 

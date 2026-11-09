@@ -291,7 +291,7 @@ def test_evidence_guard_keeps_new_schema() -> None:
 # ---------------- 原始记录内容审核 ----------------
 def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphs.nodes import origin_format_audit_node as node_module
-    from graphs.state import OriginFormatAuditInput, OriginRecordText
+    from graphs.state import OriginBaseDataItem, OriginFormatAuditInput, OriginRecordText
 
     def _fake_llm(ctx: Any, config: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -320,24 +320,31 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
                     hasText=True,
                 )
             ],
-            originRecordData={"recordNo": "JL001"},
+            originBaseData=[
+                OriginBaseDataItem(
+                    fileIndex=1, fileName="原始记录.pdf", fileData={"recordNo": "JL001"}
+                )
+            ],
         ),
         None,
         _DummyRuntime(),
     )
     payload = json.loads(out.originContextAudit)
     assert payload["label"] == "原始记录内容审核"
-    assert "fileName" in payload
-    _detail_keys(payload)
+    file_items = payload["fileItem"]
+    assert len(file_items) == 1
+    assert file_items[0]["fileName"] == "原始记录.pdf"
+    assert file_items[0]["fileIndex"] == 1
+    _detail_keys(file_items[0])
     assert payload["status"] == "不通过"
-    assert payload["details"][0]["reviewContent"] == "检测日期"
+    assert file_items[0]["details"][0]["reviewContent"] == "检测日期"
     # 有效文件仍标记为 1
     assert json.loads(out.InvalidOrg)["status"] == "1"
 
 
 def test_origin_audit_pending_status_becomes_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     from graphs.nodes import origin_format_audit_node as node_module
-    from graphs.state import OriginFormatAuditInput, OriginRecordText
+    from graphs.state import OriginBaseDataItem, OriginFormatAuditInput, OriginRecordText
 
     def _fake_llm(ctx: Any, config: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -365,12 +372,18 @@ def test_origin_audit_pending_status_becomes_pass(monkeypatch: pytest.MonkeyPatc
                     hasText=True,
                 )
             ],
-            originRecordData={"recordNo": "JL002"},
+            originBaseData=[
+                OriginBaseDataItem(
+                    fileIndex=1, fileName="原始记录.pdf", fileData={"recordNo": "JL002"}
+                )
+            ],
         ),
         None,
         _DummyRuntime(),
     )
     payload = json.loads(out.originContextAudit)
-    _detail_keys(payload)
+    file_items = payload["fileItem"]
+    assert len(file_items) == 1
+    _detail_keys(file_items[0])
     assert payload["status"] == "通过"
-    assert payload["details"][0]["subStatus"] == "通过"
+    assert file_items[0]["details"][0]["subStatus"] == "通过"

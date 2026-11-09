@@ -8,6 +8,7 @@ from graphs.nodes._audit_item_schema import read_items
 from graphs.state import (
     CoverAuditInput,
     LimsFetchStandardInput,
+    OriginBaseDataItem,
     OriginFormatAuditInput,
     OriginRecordText,
     RecordCrosscheckInput,
@@ -238,15 +239,14 @@ def test_rpt_standard_audit_no_standard_is_pending() -> None:
     out = rpt_standard_audit_node(
         RptStandardAuditInput(
             reportData={"reportNo": "BG20230710001"},
-            originRecordData={},
+            originBaseData=[],
         ),
         None,
         _DummyRuntime(),
     )
     payload = _payload(out.originStdAudit)
     assert payload["status"] == "待确认"
-    assert payload["matched"] == "无法判定"
-    assert payload["orgStd"] == [] and payload["rptStd"] == []
+    assert payload["fileItem"] == []
     assert payload["reason"]
 
 
@@ -275,16 +275,20 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
                     hasText=True,
                 )
             ],
-            originRecordData={"recordNo": "JL001"},
+            originBaseData=[
+                OriginBaseDataItem(fileIndex=1, fileName="", fileData={"recordNo": "JL001"})
+            ],
         ),
         None,
         _DummyRuntime(),
     )
     payload = _payload(out.originContextAudit)
     assert payload["label"] == "原始记录内容审核"
+    file_items = payload.get("fileItem") or []
+    assert len(file_items) == 1
     # 未提供原始记录文件名时 fileName 为空串，但字段必须存在
-    assert payload["fileName"] == ""
+    assert file_items[0]["fileName"] == ""
     assert payload["status"] == "通过"
-    assert payload["details"] == []
+    assert file_items[0]["details"] == []
     # 无效原始记录仍需标记为无效（0），下游据此跳过审核
     assert _payload(out.InvalidOrg)["status"] == "0"

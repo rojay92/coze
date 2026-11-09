@@ -23,6 +23,7 @@ from graphs.nodes._evidence_guard_helper import (
     build_clusters,
     guard_audit_json,
 )
+from graphs.nodes._file_item import build_grouped_result, is_grouped_payload
 
 logger = logging.getLogger(__name__)
 
@@ -124,11 +125,80 @@ def evidence_guard_node(
 
     # 报告结果一致性审核的 match 是布尔值且契约只允许 通过/不通过，走专用复核器
     origin_texts: List[str] = [text for _, text in read_origin_texts(state.originTexts)]
+
+    def _guard_payload(field_name: str, label: str, raw: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
+        """单份/分组两种形态统一复核：分组形态逐份复核后重组 fileItem"""
+        is_result: bool = field_name == "rptDataAudit"
+        if not is_grouped_payload(raw):
+            if is_result:
+                return guard_result_audit_json(raw, report_text, origin_texts)
+            return guard_audit_json(raw, label, clusters, report_text)
+
+        try:
+            data: Dict[str, Any] = json.loads(raw)
+        except (TypeError, ValueError):
+            return raw, [], {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
+        raw_items: Any = data.get("fileItem")
+        if not isinstance(raw_items, list) or not raw_items:
+            # 无文件明细（如无原始记录 / 规则缺失）：退化为整份复核，保留原 status/reason
+            sub_payload_global: Dict[str, Any] = {
+                key: value for key, value in data.items() if key != "fileItem"
+            }
+            sub_raw_global: str = json.dumps(sub_payload_global, ensure_ascii=False)
+            if is_result:
+                patched_global, acts_global, stats_global = guard_result_audit_json(
+                    sub_raw_global, report_text, origin_texts
+                )
+            else:
+                patched_global, acts_global, stats_global = guard_audit_json(
+                    sub_raw_global, label, clusters, report_text
+                )
+            parsed_global: Dict[str, Any] = dict(sub_payload_global)
+            try:
+                maybe_global: Any = json.loads(patched_global) if patched_global else {}
+                if isinstance(maybe_global, dict):
+                    parsed_global = maybe_global
+            except (TypeError, ValueError):
+                pass
+            parsed_global["fileItem"] = []
+            return json.dumps(parsed_global, ensure_ascii=False), acts_global, stats_global
+
+        new_items: List[Dict[str, Any]] = []
+        merged_actions: List[Dict[str, Any]] = []
+        merged_stats: Dict[str, Any] = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            sub_payload: Dict[str, Any] = {
+                key: value
+                for key, value in item.items()
+                if key not in ("fileIndex", "fileName", "itemStatus")
+            }
+            sub_raw: str = json.dumps(sub_payload, ensure_ascii=False)
+            if is_result:
+                patched, sub_actions, sub_stats = guard_result_audit_json(sub_raw, report_text, origin_texts)
+            else:
+                patched, sub_actions, sub_stats = guard_audit_json(sub_raw, label, clusters, report_text)
+            patched_data: Dict[str, Any] = {}
+            try:
+                parsed: Any = json.loads(patched) if patched else {}
+                if isinstance(parsed, dict):
+                    patched_data = parsed
+            except (TypeError, ValueError):
+                patched_data = dict(sub_payload)
+            patched_data["fileIndex"] = int(item.get("fileIndex", 0) or 0)
+            patched_data["fileName"] = str(item.get("fileName", "") or "")
+            patched_data["itemStatus"] = str(patched_data.get("status", item.get("itemStatus", "")) or "")
+            new_items.append(patched_data)
+            merged_actions.extend(sub_actions)
+            for key in merged_stats:
+                merged_stats[key] += int(sub_stats.get(key, 0) or 0)
+
+        grouped_raw: str = build_grouped_result(str(data.get("label", label) or label), new_items)
+        return grouped_raw, merged_actions, merged_stats
+
     for field_name, label, raw in raw_list:
-        if field_name == "rptDataAudit":
-            patched_raw, source_actions, source_stats = guard_result_audit_json(raw, report_text, origin_texts)
-        else:
-            patched_raw, source_actions, source_stats = guard_audit_json(raw, label, clusters, report_text)
+        patched_raw, source_actions, source_stats = _guard_payload(field_name, label, raw)
         guarded[field_name] = patched_raw
         for key in total_stats:
             total_stats[key] += int(source_stats.get(key, 0) or 0)

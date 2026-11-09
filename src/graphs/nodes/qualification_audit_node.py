@@ -68,7 +68,13 @@ def qualification_audit_node(
 
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     entrust_data: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
-    origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
+    origin_items: List[Any] = list(state.originBaseData or [])
+    origin_data: Dict[str, Any] = {}
+    for origin_item in origin_items:
+        candidate: Any = getattr(origin_item, "fileData", None)
+        if isinstance(candidate, dict) and candidate:
+            origin_data = candidate
+            break
     cover_data: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
     scope_data: Dict[str, Any] = state.qualifScopeData if isinstance(state.qualifScopeData, dict) else {}
     scope_status: Dict[str, Any] = state.qualifScopeStatus if isinstance(state.qualifScopeStatus, dict) else {}

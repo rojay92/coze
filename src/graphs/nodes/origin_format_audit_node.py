@@ -1,4 +1,4 @@
-"""审核节点：原始记录内容格式审核（含错别字与语言逻辑审核）"""
+"""审核节点：原始记录内容格式审核（对每份原始记录文件逐份审核，结果按文件分组）"""
 import json
 import logging
 from typing import Any, Dict, List, Tuple
@@ -7,11 +7,16 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
-from graphs.state import OriginFormatAuditInput, OriginFormatAuditOutput
+from graphs.state import (
+    OriginBaseDataItem,
+    OriginFormatAuditInput,
+    OriginFormatAuditOutput,
+    OriginRecordText,
+)
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes.format_audit_node import _infer_type, _normalize_match
-from graphs.nodes._origin_texts import read_origin_texts
-from graphs.nodes._audit_utils import origin_text_available
+from graphs.nodes._doc_text_cache import read_doc_text
+from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_item_schema import read_items, to_payload
 
 logger = logging.getLogger(__name__)
@@ -53,11 +58,7 @@ def _normalize_status(value: Any, has_items: bool) -> str:
 
 
 def _build_items(payload: Any) -> List[Dict[str, Any]]:
-    """归一审核条目，仅保留有效项并重建连续编号
-
-    兼容模型返回新结构 details[index/reviewContent/reviewValue/subStatus] 与历史结构
-    non_compliant_items[aNo/field/type/match]。
-    """
+    """归一审核条目，仅保留有效项并重建连续编号"""
     items: List[Dict[str, Any]] = []
     for raw in read_items(payload):
         match = _normalize_match(raw.get("match"))
@@ -82,68 +83,33 @@ def _build_items(payload: Any) -> List[Dict[str, Any]]:
     return items
 
 
-def _payload(file_name: str, status: str, items: List[Dict[str, Any]]) -> str:
-    """组装输出 JSON 字符串：label + fileName + status(仅通过/不通过) + details"""
-    base = to_payload(items, status, _LABEL)
-    data: Dict[str, Any] = {
-        "label": base["label"],
-        "fileName": file_name,
-        "status": base["status"],
-        "details": base["details"],
-    }
-    return json.dumps(data, ensure_ascii=False)
-
-
-def origin_format_audit_node(
-    state: OriginFormatAuditInput,
+def _audit_single(
+    ctx: Context,
     config: RunnableConfig,
-    runtime: Runtime[Context],
-) -> OriginFormatAuditOutput:
-    """
-    title: 原始记录内容格式审核
-    desc: 对原始记录全文审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，结论按通过处理）；没有原始记录或原始记录全部无效时直接跳过，originContextAudit 输出空、InvalidOrg 标记为 0。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）
-    integrations: 大语言模型
-    """
-    ctx = runtime.context
-
-    # 按文件分组读取：fileName 与 fileText 同源于同一条记录，文件名不再从 orginfiles 二次推断
-    pairs: List[Tuple[str, str]] = read_origin_texts(state.originTexts)
-    texts: List[str] = [text.strip() for _, text in pairs]
-    file_name: str = "、".join(name for name, _ in pairs if name)
-
-    origin_data: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
-    text_all = "\n\n".join(texts)
-    origin_valid = origin_text_available(state.originTexts, origin_data)
-
-    if not origin_valid:
-        logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
-        return OriginFormatAuditOutput(
-            originContextAudit="",
-            InvalidOrg='{"status": "0"}',
-        )
-
+    state: OriginFormatAuditInput,
+    record: OriginRecordText,
+    origin_data: Dict[str, Any],
+) -> Tuple[str, List[Dict[str, Any]], bool]:
+    """审核单份原始记录，返回 (结论, 条目, 是否判定为无效原始记录文件)"""
+    text: str = read_doc_text(record.fileText).strip()
     up_params: Dict[str, Any] = {
-        "fileNames": file_name or "未提供",
+        "fileNames": record.fileName or "未提供",
         "lyName": str(state.lyName or "").strip() or "未提供",
         "testName": str(state.testName or "").strip() or "未提供",
         "originData": json.dumps(origin_data, ensure_ascii=False)[:MAX_DATA_CHARS],
-        "originText": text_all[:MAX_TEXT_CHARS],
+        "originText": text[:MAX_TEXT_CHARS],
     }
 
     try:
         result: Dict[str, Any] = call_review_llm(ctx, config, up_params)
-    except Exception as exc:
-        logger.exception("原始记录内容格式审核调用大模型失败")
-        return OriginFormatAuditOutput(
-            originContextAudit=_payload(file_name, STATUS_PENDING, []),
-            InvalidOrg='{"status": "0"}',
-        )
+    except Exception:  # noqa: BLE001 - 单份失败只影响该份
+        logger.exception("第 %d 份原始记录内容格式审核调用大模型失败", record.fileIndex)
+        return STATUS_PENDING, [], False
 
     raw_items = read_items(result)
     items = _build_items(result)
     raw_status = str(result.get("status", "") or "").strip()
     overall = str(result.get("overall_summary", "") or "").strip()
-    # 无效原始记录：模型可在 details 中以 reviewValue=无效原始记录 标注，也兼容历史 status/overall_summary 写法
     invalid_file = (
         any(
             "无效原始记录" in f"{raw.get('type', '')}{raw.get('summary', '')}"
@@ -153,19 +119,86 @@ def origin_format_audit_node(
         or ("无效原始记录" in overall)
     )
     status = _normalize_status(raw_status, bool(items))
+    # 条目级"待确认/无法判定"统一降级为通过（避免以不确定为由判不通过）
+    if status == STATUS_PENDING:
+        status = STATUS_PASS
     if invalid_file:
-        status = STATUS_PENDING
+        status = STATUS_PASS
         items = []
         logger.info(
-            "原始记录内容格式审核：判定为无效原始记录文件（缺少检测数据与样品信息），结论按通过处理"
+            "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据与样品信息），结论按通过处理",
+            record.fileIndex,
         )
-    if status == STATUS_PASS and items:
+    if status == STATUS_PASS and any(
+        str(row.get("subStatus", "")) == STATUS_FAIL
+        for row in to_payload(items, status, _LABEL).get("details", [])
+    ):
         status = STATUS_FAIL
+    return status, items, invalid_file
 
-    invalid_org = (
-        '{"status": "0"}' if (status == STATUS_INVALID or invalid_file) else '{"status": "1"}'
+
+def origin_format_audit_node(
+    state: OriginFormatAuditInput,
+    config: RunnableConfig,
+    runtime: Runtime[Context],
+) -> OriginFormatAuditOutput:
+    """
+    title: 原始记录内容格式审核
+    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrg 标记为 0，只要有一份有效则 InvalidOrg 标记为 1。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
+    integrations: 大语言模型
+    """
+    ctx = runtime.context
+
+    records: List[OriginRecordText] = [item for item in (state.originTexts or []) if item.hasText]
+    if not records:
+        logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
+        return OriginFormatAuditOutput(
+            originContextAudit="",
+            InvalidOrg='{"status": "0"}',
+        )
+
+    base_map: Dict[int, Dict[str, Any]] = {}
+    for item in state.originBaseData or []:
+        if isinstance(item, OriginBaseDataItem):
+            base_map[item.fileIndex] = item.fileData if isinstance(item.fileData, dict) else {}
+
+    file_items: List[Dict[str, Any]] = []
+    valid_items: List[Dict[str, Any]] = []
+    any_valid: bool = False
+    for record in records:
+        origin_data: Dict[str, Any] = base_map.get(record.fileIndex, {})
+        status, items, invalid_file = _audit_single(ctx, config, state, record, origin_data)
+        if not invalid_file:
+            any_valid = True
+        valid_items.append(
+            {
+                "fileIndex": record.fileIndex,
+                "fileName": record.fileName,
+                "itemStatus": "不通过" if invalid_file else "通过",
+            }
+        )
+        details_obj: Dict[str, Any] = to_payload(items, status, _LABEL)
+        file_items.append(
+            {
+                "fileIndex": record.fileIndex,
+                "fileName": record.fileName,
+                "itemStatus": status,
+                "status": status,
+                "details": details_obj.get("details", []),
+            }
+        )
+
+    payload: str = build_grouped_result(_LABEL, file_items)
+    logger.info(
+        "原始记录内容格式审核完成：共 %d 份，各份结论 %s",
+        len(file_items),
+        [row.get("itemStatus") for row in file_items],
     )
+    invalid_group: Dict[str, Any] = {
+        "status": "1" if any_valid else "0",
+        "fileItem": valid_items,
+    }
     return OriginFormatAuditOutput(
-        originContextAudit=_payload(file_name, status, items),
-        InvalidOrg=invalid_org,
+        originContextAudit=payload,
+        InvalidOrg=json.dumps(invalid_group, ensure_ascii=False),
     )

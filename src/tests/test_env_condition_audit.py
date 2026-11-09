@@ -3,7 +3,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from graphs.state import RecordCrosscheckInput
+from graphs.state import OriginRecordText, RecordCrosscheckInput
 from graphs.nodes import record_crosscheck_node as rcc_module
 from graphs.nodes._env_source import ENV_FILE_NAMES_KEY, ENV_TEXT_REFS_KEY
 from graphs.nodes.record_crosscheck_node import record_crosscheck_node
@@ -148,15 +148,19 @@ def test_record_crosscheck_outputs_origin_tep_audit(monkeypatch: pytest.MonkeyPa
     out = record_crosscheck_node(
         RecordCrosscheckInput(
             reportData={},
-            originRecordData={
-                ENV_TEXT_REFS_KEY: ["环境条件：温度 21℃ 湿度 55%RH"],
-                ENV_FILE_NAMES_KEY: ["原始记录A.pdf"],
-            },
+            originTexts=[
+                OriginRecordText(
+                    fileIndex=1,
+                    fileName="原始记录A.pdf",
+                    fileText="环境条件：温度 21℃ 湿度 55%RH",
+                    hasText=True,
+                )
+            ],
         ),
         None,
         _DummyRuntime(),
     )
     assert len(out.originTepAudit) == 1
-    assert out.originTepAudit[0].file_name == "原始记录A.pdf"
+    assert out.originTepAudit[0].fileName == "原始记录A.pdf"
     assert out.originTepAudit[0].status == STATUS_PASS
     assert out.originTepAudit[0].temp_match == MATCH_OK

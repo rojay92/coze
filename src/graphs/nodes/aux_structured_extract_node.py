@@ -1,15 +1,20 @@
-"""原始记录基础数据抽取节点：一次大模型调用同时产出基础数据与仪器清单（正则结果作为先验）"""
+"""原始记录基础数据抽取节点：按文件逐份调用大模型抽取基础数据与仪器清单（正则结果作为先验），结果不合并"""
 import logging
 from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import AuxStructuredExtractInput, AuxStructuredExtractOutput
+
+from graphs.state import (
+    AuxStructuredExtractInput,
+    AuxStructuredExtractOutput,
+    OriginBaseDataItem,
+    OriginRecordText,
+)
 from graphs.nodes._llm_helper import safe_call_review_llm
-from graphs.nodes._origin_texts import join_origin_text
+from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._knowledge_helper import resolve_document_text
-from graphs.nodes._audit_utils import clip_for_llm, origin_text_available  # noqa: F401 - clip_for_llm 兼容历史引用
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._equipment_extract_helper import (
     dedup_pairs,
@@ -23,12 +28,12 @@ logger = logging.getLogger(__name__)
 # 输入瘦身的片段预算：开头（表头/基本信息） / 结尾（结论/签署） / 关键字段锚点窗口
 AUX_HEAD_CHARS = 2400
 AUX_TAIL_CHARS = 600
-AUX_ANCHOR_CHARS = 3000
+AUX_ANCHOR_CHARS = 6000
 
 
-def _empty_output() -> AuxStructuredExtractOutput:
-    """空原始记录时的统一输出：不产生任何结构化数据与仪器清单"""
-    return AuxStructuredExtractOutput(originBaseData={})
+def _empty_output(report_id: str = "") -> AuxStructuredExtractOutput:
+    """空原始记录时的统一输出：不产生任何结构化数据"""
+    return AuxStructuredExtractOutput(originBaseData=[], reportId=report_id)
 
 
 def aux_structured_extract_node(
@@ -36,96 +41,121 @@ def aux_structured_extract_node(
 ) -> AuxStructuredExtractOutput:
     """
     title: 原始记录基础数据抽取
-    desc: 一次大模型调用同时产出基础数据与仪器清单：先按"主要仪器设备名称及编号"锚点做零 token 正则抽取，把命中结果作为先验清单注入提示词，模型保留先验并补全其余仪器；输出 originBaseData（含合并后的 equipment），供原始记录侧汇聚与原始记录仪器审核使用；不再单独输出 equipmentList（与 originBaseData.equipment 完全重复）。仪器编号列表(equipmentCodes)与检测日期(checkDate)的组装统一由「报告仪器数据组装」节点从报告数据(reportData)产出，本节点不再输出 equipmentCodes。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取（一份文件一次大模型调用，结果绝不跨文件合并），按文件分组输出 originBaseData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileData（该文件抽取出的基础数据与仪器清单）；单份内先按"主要仪器设备名称及编号"锚点做零 token 正则抽取作为先验，模型保留先验并补全其余仪器；单份失败只标记该文件为空数据，不影响其他文件；reportId 上提到节点输出顶层，不再写入 fileData。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 没有原始记录 / 原始记录全部无效：直接跳过，不调用大模型、不输出任何结构化结果
-    if not origin_text_available(state.originTexts):
+    records: List[OriginRecordText] = [item for item in (state.originTexts or []) if item.hasText]
+    if not records:
         logger.info("未提供有效原始记录，跳过原始记录基础数据抽取")
-        return _empty_output()
+        return _empty_output(state.reportId)
 
-    # 仪器正则先验只用已解析全文（保留表格结构）；基础抽取沿用"已解析文本 > 知识库"策略
-    full_text: str = join_origin_text(state.originTexts)
-    original_record_text: str = resolve_document_text(
-        ctx,
-        text=full_text,
-        library_ids=state.originLibrary,
-        title="原始记录",
-    )
+    library_map: Dict[int, str] = {
+        doc.fileIndex: doc.libraryId for doc in (state.originLibrary or []) if doc.libraryId
+    }
 
-    # 原始记录无内容时，直接返回空结构化数据，不调用 LLM，避免幻觉数据污染下游
-    if not original_record_text or not original_record_text.strip():
-        logger.info("原始记录无可用文本，跳过结构化抽取")
-        return _empty_output()
+    items: List[OriginBaseDataItem] = []
+    for record in records:
+        record_text: str = read_doc_text(record.fileText)
+        library_id: str = library_map.get(record.fileIndex, "")
+        resolved_text: str = resolve_document_text(
+            ctx,
+            text=record_text,
+            library_ids=[library_id] if library_id else [],
+            title=f"原始记录第{record.fileIndex}份",
+        )
 
-    # 1) 正则先验（零 token）：锚点段落 + "仪器编号" 单元格两种形态
-    regex_items: List[Dict[str, str]] = dedup_pairs(
-        regex_extract(full_text if full_text.strip() else original_record_text)
-    )
+        if not resolved_text or not resolved_text.strip():
+            logger.warning(f"第 {record.fileIndex} 份原始记录无可用文本，跳过该份抽取（{record.fileName}）")
+            items.append(
+                OriginBaseDataItem(fileIndex=record.fileIndex, fileName=record.fileName, fileData={})
+            )
+            continue
+
+        # 1) 正则先验（零 token）：仅使用该份文件全文，避免跨文件混入仪器
+        regex_items: List[Dict[str, str]] = dedup_pairs(regex_extract(resolved_text))
+        logger.info(
+            "第 %d 份原始记录仪器正则先验命中 %d 台: %s",
+            record.fileIndex,
+            len(regex_items),
+            [item.get("no") for item in regex_items],
+        )
+
+        # 2) 输入瘦身：单份文件全文 → 「开头 + 关键字段锚点 + 结尾」片段
+        excerpt_text: str = field_level_excerpt(
+            resolved_text,
+            head_chars=AUX_HEAD_CHARS,
+            tail_chars=AUX_TAIL_CHARS,
+            anchor_chars=AUX_ANCHOR_CHARS,
+        )
+        logger.info(
+            "第 %d 份原始记录抽取输入瘦身：原文 %d 字符 → 片段 %d 字符",
+            record.fileIndex,
+            len(resolved_text),
+            len(excerpt_text),
+        )
+
+        # 3) 单份大模型调用：基础数据 + 仪器清单（正则先验注入，模型只做保留与补齐）
+        result, llm_error = safe_call_review_llm(
+            ctx,
+            config,
+            up_params={
+                "reportId": state.reportId,
+                "fileName": record.fileName,
+                "fileText": excerpt_text,
+                "equipmentPrior": prior_text(regex_items),
+            },
+        )
+        if llm_error:
+            logger.error("第 %d 份原始记录基础数据抽取调用大模型失败: %s", record.fileIndex, llm_error)
+
+        if not isinstance(result, dict) or result.get("raw"):
+            logger.warning(
+                "第 %d 份原始记录基础数据抽取未返回有效JSON: %s",
+                record.fileIndex,
+                str(result)[:200],
+            )
+            result = {}
+
+        file_data: Any = result.get("originRecordData") or {}
+        if not isinstance(file_data, dict):
+            file_data = {}
+        else:
+            file_data = dict(file_data)
+        # reportId 属于报告级关联键，已上提到节点顶层，不写入单份数据
+        file_data.pop("reportId", None)
+
+        # 4) 合并仪器清单：正则先验优先，模型补全空名称与先验之外仪器；统一只保留 name/no
+        model_equipment: Any = file_data.get("equipment")
+        merged_items: List[Dict[str, str]] = merge_equipment(
+            regex_items,
+            model_equipment if isinstance(model_equipment, list) else [],
+        )
+        logger.info(
+            "第 %d 份原始记录仪器清单合并后 %d 台: %s",
+            record.fileIndex,
+            len(merged_items),
+            [item.get("no") for item in merged_items],
+        )
+        if merged_items and file_data:
+            file_data["equipment"] = merged_items
+
+        items.append(
+            OriginBaseDataItem(
+                fileIndex=record.fileIndex,
+                fileName=record.fileName,
+                fileData=file_data,
+            )
+        )
+
     logger.info(
-        "原始记录仪器正则先验命中 %d 台: %s",
-        len(regex_items),
-        [item.get("no") for item in regex_items],
+        "原始记录基础数据抽取完成：共 %d 份，有数据 %d 份，文件清单 %s",
+        len(items),
+        sum(1 for item in items if item.fileData),
+        [item.fileName for item in items],
     )
-
-    # 2) 输入瘦身：原始记录全文（可达数万字）替换为「开头 + 关键字段锚点 + 结尾」片段
-    excerpt_text: str = field_level_excerpt(
-        original_record_text,
-        head_chars=AUX_HEAD_CHARS,
-        tail_chars=AUX_TAIL_CHARS,
-        anchor_chars=AUX_ANCHOR_CHARS,
+    return AuxStructuredExtractOutput(
+        originBaseData=items,
+        reportId=state.reportId,
     )
-    logger.info(
-        "原始记录基础数据抽取输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
-        len(original_record_text),
-        len(excerpt_text),
-        (1 - len(excerpt_text) / max(1, len(original_record_text))) * 100,
-    )
-
-    # 3) 单次大模型调用：基础数据 + 仪器清单（正则先验注入，模型只做保留与补齐）
-    result, llm_error = safe_call_review_llm(
-        ctx,
-        config,
-        up_params={
-            "reportId": state.reportId,
-            "originTexts": excerpt_text,
-            "equipmentPrior": prior_text(regex_items),
-        },
-    )
-    if llm_error:
-        logger.error("原始记录基础数据抽取调用大模型失败: %s", llm_error)
-
-    if not isinstance(result, dict) or result.get("raw"):
-        logger.warning(f"原始记录基础数据抽取未返回有效JSON: {str(result)[:200]}")
-        result = {}
-
-    record_data: Any = result.get("originRecordData") or {}
-    if not isinstance(record_data, dict):
-        record_data = {}
-
-    # 4) 合并仪器清单：正则先验优先，模型补全空名称与先验之外仪器；统一只保留 name/no
-    model_equipment: Any = record_data.get("equipment")
-    merged_items: List[Dict[str, str]] = merge_equipment(
-        regex_items,
-        model_equipment if isinstance(model_equipment, list) else [],
-    )
-    logger.info(
-        "原始记录仪器清单合并后 %d 台: %s",
-        len(merged_items),
-        [item.get("no") for item in merged_items],
-    )
-
-    record_data = dict(record_data)
-    # 仅在模型返回有效结构化数据时写回合并清单：模型失败时保持 originBaseData 为空，
-    # 由下游沿用正文兜底，避免"只有仪器"的半成品数据被误当作完整原始记录
-    if merged_items and record_data:
-        record_data["equipment"] = merged_items
-
-    if original_record_text.strip() and record_data:
-        record_data["reportId"] = state.reportId
-    else:
-        record_data = {}
-
-    return AuxStructuredExtractOutput(originBaseData=record_data)

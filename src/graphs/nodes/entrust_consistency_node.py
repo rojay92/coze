@@ -9,7 +9,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput
+from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput, OriginBaseDataItem
 from graphs.nodes._audit_utils import first_str, has_content
 from graphs.nodes._crosscheck_utils import (
     MATCH_DIFF,
@@ -17,6 +17,7 @@ from graphs.nodes._crosscheck_utils import (
     MATCH_SAME,
     build_payload,
 )
+from graphs.nodes._file_item import build_grouped_result
 
 logger = logging.getLogger(__name__)
 
@@ -350,25 +351,18 @@ def _missing_entrust_payload(sd: Dict[str, Any], osd: Dict[str, Any]) -> Dict[st
     }
 
 
-def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
-    """
-    title: 委托单一致性审核
-    desc: 委托单结构化数据为空时降级为待确认并说明原因（不直接判定不合规）；取到委托单后按固定字段清单（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐字段比对委托单、原始记录、报告三份数据：任一份存在该字段即要求另外两份也有且取值一致，缺失或不一致判为不一致，三份都没有则该字段不审核；空字符串视为有数据，"/"、"\\" 或未提取到视为没有数据
-    integrations: LIMS系统数据获取
-    """
-    ctx = runtime.context
-    _ = config
-    _ = ctx
+_OUTPUT_LABEL: str = "委托单一致性审核"
 
-    sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
-    esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
-    osd: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
 
+def _audit_single(
+    sd: Dict[str, Any],
+    esd: Dict[str, Any],
+    osd: Dict[str, Any],
+) -> Dict[str, Any]:
+    """对单份原始记录执行「委托单-原始记录-报告」三方逐字段比对"""
     # 委托单缺失（结构化数据为空）：降级为待确认，不直接判不合规
     if not has_content(esd):
-        payload: Dict[str, Any] = _missing_entrust_payload(sd, osd)
-        logger.warning("委托单一致性审核：委托单结构化数据为空，判定为待确认")
-        return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))
+        return _missing_entrust_payload(sd, osd)
 
     side_data: Dict[str, Dict[str, Any]] = {"report": sd, "origin": osd, "entrust": esd}
 
@@ -385,23 +379,57 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
         comparisons.append(item)
 
     if comparisons:
-        pass_summary: str = "委托单、原始记录、报告三方的工程名称、单位信息、检测项目与参数、样品信息等关键字段逐项一致，业务数据闭环可追溯"
+        pass_summary: str = "委托单、该份原始记录、报告三方的工程名称、单位信息、检测项目与参数、样品信息等关键字段逐项一致，业务数据闭环可追溯"
     else:
-        pass_summary = "委托单、原始记录、报告三方均未提取到本次需比对的字段数据，本维度不审核"
+        pass_summary = "委托单、该份原始记录、报告三方均未提取到本次需比对的字段数据，本维度不审核"
 
-    payload = build_payload(
+    payload: Dict[str, Any] = build_payload(
         comparisons,
-        scope_label="委托单、原始记录、报告三方",
+        scope_label="委托单、该份原始记录、报告三方",
         pass_summary=pass_summary,
     )
     if skipped:
         skipped_text: str = f"；未审核字段（三方均无数据）：{'、'.join(skipped)}"
         payload["summary"] = f"{payload.get('summary', '')}{skipped_text}"
+    payload["skippedFields"] = skipped
+    return payload
+
+
+def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
+    """
+    title: 委托单一致性审核
+    desc: 委托单结构化数据为空时降级为待确认并说明原因（不直接判定不合规）；对 originBaseData 中的每一份原始记录文件分别单独与委托单、报告比对（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期等字段），结果不跨文件合并，按文件分组输出 entrustAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,matched,summary,comparisons,skippedFields}]）；仅原始记录侧逐份，报告与委托单侧为单份合并视图；无原始记录时按报告与委托单比对一次且 fileItem 为空
+    integrations: LIMS系统数据获取
+    """
+    ctx = runtime.context
+    _ = config
+    _ = ctx
+
+    sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
+
+    if not has_content(esd):
+        logger.warning("委托单一致性审核：委托单结构化数据为空，判定为待确认")
+
+    items: List[OriginBaseDataItem] = list(state.originBaseData or [])
+    if not items:
+        single: Dict[str, Any] = _audit_single(sd, esd, {})
+        single["label"] = _OUTPUT_LABEL
+        single["fileItem"] = []
+        return EntrustConsistencyOutput(entrustAudit=json.dumps(single, ensure_ascii=False))
+
+    file_items: List[Dict[str, Any]] = []
+    for item in items:
+        file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
+        conclusion: Dict[str, Any] = _audit_single(sd, esd, file_data)
+        conclusion["fileIndex"] = item.fileIndex
+        conclusion["fileName"] = item.fileName
+        conclusion["itemStatus"] = str(conclusion.get("status", "") or "")
+        file_items.append(conclusion)
+
     logger.info(
-        "委托单一致性审核完成: status=%s, 比对字段=%s, 不一致字段=%s, 未审核字段=%s",
-        payload.get("status"),
-        len(comparisons),
-        [item.get("dimension") for item in comparisons if item.get("status") == MATCH_DIFF],
-        skipped,
+        "委托单一致性审核完成：共 %d 份，各份结论 %s",
+        len(items),
+        [row.get("itemStatus") for row in file_items],
     )
-    return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))
+    return EntrustConsistencyOutput(entrustAudit=build_grouped_result(_OUTPUT_LABEL, file_items))

@@ -41,10 +41,32 @@ class OriginRecordText(BaseModel):
     error: str = Field(default="", description="该文件提取失败原因（空串表示正常，失败时不中断整体流程）")
 
 
+class OriginLibraryDoc(BaseModel):
+    """单份原始记录存入知识库后的文档（按文件分组）"""
+    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
+    fileName: str = Field(default="", description="原始记录文件名称")
+    libraryId: str = Field(default="", description="该文件存入知识库返回的文档ID；文本为空或入库失败时为空串")
+
+
+class OriginBaseDataItem(BaseModel):
+    """单份原始记录文件的基础数据抽取结果（不合并，一份文件一条）"""
+    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
+    fileName: str = Field(default="", description="原始记录文件名称（由代码写入，不取模型输出）")
+    fileData: Dict[str, Any] = Field(default={}, description="该文件抽取出的基础数据（recordNo/engName/sample/testResults/detectionStandards/judgStandards/equipment/testDate/testStartDate/testEndDate/recordDate/archivesName），不含 reportId")
+
+
+class OriginNoDataItem(BaseModel):
+    """单份原始记录文件的编号抽取结果（不合并，一份文件一条）"""
+    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
+    fileName: str = Field(default="", description="原始记录文件名称（由代码写入，不取模型输出）")
+    fileDataNo: Dict[str, Any] = Field(default={}, description="该文件抽取出的编号数据（originNo/reportNo/entrustNo/taskNo/sampleNo）")
+
+
 class TepAuditItem(BaseModel):
     """原始记录环境条件（温度/湿度）审核条目（一份原始记录一条）"""
     label: str = Field(default="温湿度逻辑性审核", description="审核结果标签（输出变量属性，固定为温湿度逻辑性审核）")
-    file_name: str = Field(default="", description="原始记录文件名")
+    fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
+    fileName: str = Field(default="", description="原始记录文件名")
     status: Literal["通过", "不通过", "需确认"] = Field(default="需确认", description="环境条件审核结论：通过/不通过/需确认")
     temp_required: str = Field(default="", description="标准温度要求（原文）")
     temp_actual: Optional[float] = Field(default=None, description="实际温度（数值，单位℃；未取到为 null）")
@@ -93,7 +115,7 @@ class GlobalState(BaseModel):
     reportNoConflictMessage: str = Field(default="", description="报告编号冲突说明，如「报告编号存在多个不同值：A、B」")
     numberExtractStatus: dict = Field(default={}, description="编号抽取状态（number_extract 产出）：{status: ok|empty|failed, message, source(candidates/llm/mixed), numberCount}，供下游区分「报告没填」与「抽取失败」")
     structuredExtractStatus: dict = Field(default={}, description="报告结构化抽取状态（structured_extract 产出）：{status: ok|empty|failed, message, filledFields, candidateCoverage, evidenceIssues}，evidenceIssues 为候选编号回填被拒绝/忽略的留痕（编号不存在/编号属于其它字段/数组字段被标量覆盖），供下游区分「报告没填」与「抽取失败」并识别需人工确认的字段")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录侧编号抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileDataNo，fileDataNo 含 originNo/reportNo/entrustNo/taskNo/sampleNo，由 record_origin_no_extract 产出）")
     reportData: dict = Field(default={}, description="从报告中抽取的审核所需结构化数据")
     reportDataMeta: dict = Field(default={}, description="结构化字段回验结果（字段路径 → 值是否能在原文逐字命中、所在页码），用于识别抽取错配/幻觉，供审核降级待确认")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表")
@@ -102,17 +124,16 @@ class GlobalState(BaseModel):
     entrustNo: str = Field(default="", description="委托编号（由编号抽取节点统一产出）")
     taskNo: str = Field(default="", description="任务编号（由编号抽取节点统一产出）")
     sampleNo: str = Field(default="", description="样品编号（由编号抽取节点统一产出）")
-    originNo: str = Field(default="", description="原始记录编号（由原始记录编号抽取节点统一产出）")
+    # originNo 已移除：原始记录编号按文件分组存放于 originNoData[].fileDataNo.originNo
     # ---- 编码规则 ----
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}，用于区分接口失败与委托单缺失")
-    originBaseData: dict = Field(default={}, description="原始记录基础数据抽取节点产出的结构化数据（基础信息/检测标准/仪器等）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileData；不做跨文件合并）")
     standardCodes: list = Field(default=[], description="标准编号列表（由报告标准数据组装节点从 reportData 的标准数组提取，按归一化编号去重保序），供标准数据获取(LIMS)使用")
-    originRecordData: dict = Field(default={}, description="从原始记录中抽取的审核所需结构化数据（由原始记录侧抽取汇聚节点统一产出）")
-    originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录存入知识库的文档列表（按文件分组：fileIndex/fileName/libraryId）")
     # ---- 基础信息审核 ----
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
     # ---- 多源数据审核 ----
@@ -259,7 +280,7 @@ class OriginInputExtractInput(BaseModel):
 class OriginInputExtractOutput(BaseModel):
     """原始记录数据提取节点输出"""
     originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileName=文件名称，fileText=该文件提取出的全文或 cache:// 引用；失败文件保留占位并置 hasText=false）")
-    originLibrary: list = Field(default=[], description="原始记录存入知识库的文档ID列表")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录存入知识库的文档列表（按文件分组：fileIndex/fileName/libraryId，一份原始记录一条）")
 
 
 class LimsFetchInstrumentInput(BaseModel):
@@ -365,12 +386,13 @@ class AuxStructuredExtractInput(BaseModel):
     """原始记录基础数据抽取节点输入（基础数据 + 仪器清单）"""
     reportId: str = Field(default="", description="报告业务ID（关联键，由编号抽取节点产出，并行分支共用）")
     originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（优先复用已解析内容；为空表示未上传）")
-    originLibrary: list = Field(default=[], description="原始记录存入知识库后返回的文档ID列表，文本为空时从此读取")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录存入知识库的文档列表（按文件分组），某份文本为空时按同一 fileIndex 取 libraryId 兜底")
 
 
 class AuxStructuredExtractOutput(BaseModel):
     """原始记录基础数据抽取节点输出（基础数据 + 仪器清单）"""
-    originBaseData: dict = Field(default={}, description="原始记录基础结构化数据（基础信息/检测标准/仪器等合并视图，equipment 已合并正则先验与模型抽取结果且每项仅 name/no），由汇聚节点统一转出 originRecordData")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileData；不合并）")
+    reportId: str = Field(default="", description="报告业务ID（与 originBaseData 同级，不再写入 fileData 内部）")
 
 
 class CoverAuditInput(BaseModel):
@@ -412,7 +434,7 @@ class FormatAuditOutput(BaseModel):
 class OriginFormatAuditInput(BaseModel):
     """原始记录内容格式审核节点输入"""
     originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileText 为全文或 cache:// 引用，fileName 用于回填审核结果的 fileName）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（供模型参考基本信息）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据抽取结果（按文件分组，供模型参考基本信息；逐份审核）")
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（工作流输入参数）")
 
@@ -441,7 +463,7 @@ class EntrustConsistencyInput(BaseModel):
     """委托单一致性审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与委托单比对）")
 
 
 class EntrustConsistencyOutput(BaseModel):
@@ -452,7 +474,7 @@ class EntrustConsistencyOutput(BaseModel):
 class RecordCrosscheckInput(BaseModel):
     """温湿度逻辑审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据（仅作上下文保留，不参与温湿度判定）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（原始记录温湿度原文引用与已抽取的环境条件均随该数据包下发，本节点不再单独声明文本入参）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（逐份审核温湿度，fileText 为全文或 cache:// 引用）")
 
 
 class RecordCrosscheckOutput(BaseModel):
@@ -463,7 +485,7 @@ class RecordCrosscheckOutput(BaseModel):
 class DateLogicAuditInput(BaseModel):
     """日期逻辑审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据(成型日期/收样日期/检测日期/报告日期)")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据(testDate/testStartDate 作为试验日期兜底来源)")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份取 testDate/testStartDate 与报告日期比对）")
     entrustData: dict = Field(default={}, description="委托单结构化数据(entrustDate/moldingDate/sampleReceiveTime 作为委托日期/成型日期/收样日期来源)")
 
 
@@ -476,7 +498,7 @@ class RptDataAuditInput(BaseModel):
     """报告结果一致性审核节点输入"""
     reportText: str = Field(default="", description="检测报告全文（文本引用或内联文本，节点内统一解引用）")
     reportData: dict = Field(default={}, description="报告结构化数据（sampleNo/testData/reportNo 作为样品与结果上下文兜底）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（各原始记录文本引用随该数据包下发，用于判定「有无原始记录」与原始记录侧结果抽取）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（逐份抽取结果行与报告结果比对，fileText 为全文或 cache:// 引用）")
 
 
 class RptDataAuditOutput(BaseModel):
@@ -498,7 +520,7 @@ class RptInstrumentAssembleOutput(BaseModel):
 class RptInstrumentAuditInput(BaseModel):
     """原始记录仪器一致性审核（报告侧）节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据（equipment 仪器清单，含编号 no 与名称 name）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（equipment 仪器清单，含编号 no 与名称 name）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份取 equipment 仪器清单与报告仪器比对）")
 
 
 class RptInstrumentAuditOutput(BaseModel):
@@ -520,7 +542,7 @@ class StandardAuditOutput(BaseModel):
 class RptStandardAuditInput(BaseModel):
     """原始记录标准一致性审核节点输入（仅保留报告侧与原始记录侧结构化数据两路入参）"""
     reportData: dict = Field(default={}, description="报告结构化数据（读取 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（读取 detectionStandards 检测依据标准、judgStandards 判定依据标准，与报告侧同构）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份读取 detectionStandards/judgStandards 与报告侧比对）")
 
 
 class RptStandardAuditOutput(BaseModel):
@@ -544,7 +566,7 @@ class CodingAuditInput(BaseModel):
     """编码合规审核节点输入"""
     codingRulesText: str = Field(default="", description="编码规则原文（注入 {{rule}}）")
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo），注入 {{reportNo}}")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo），注入 {{reportNo}}")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录侧编号抽取结果（按文件分组，逐份审核：fileIndex/fileName/fileDataNo，fileDataNo 含 originNo/reportNo/entrustNo/taskNo/sampleNo）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态，用于规则缺失时输出具体原因")
 
 
@@ -576,7 +598,7 @@ class QualificationAuditInput(BaseModel):
     limsSealData: List[str] = Field(default=[], description="报告印章文本列表（LIMS 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]），作为审核内容的值 reviewValue")
     reportData: dict = Field(default={}, description="报告结构化数据(检测项目、检测参数、检测依据等)")
     coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
-    originRecordData: dict = Field(default={}, description="原始记录结构化数据（检测依据/检测日期兜底取值）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，检测依据/检测日期兜底取值取首个非空）")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
 
 
@@ -733,27 +755,31 @@ class ReportExtractGroupOutput(BaseModel):
 
 class RecordExtractGroupInput(BaseModel):
     """原始记录侧抽取汇聚节点输入"""
-    originBaseData: Optional[dict] = Field(default=None, description="原始记录基础结构化数据（由原始记录基础数据抽取节点产出）")
-    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileName + fileText，用于随 originRecordData 下发温湿度审核原文通道）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，透传不做合并）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="各原始记录文件的编号数据（按文件分组，透传不做合并）")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档列表（按文件分组，透传）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（fileName + fileText，透传不做合并；下游温湿度/结果一致性等审核节点逐份消费）")
 
 
 class RecordExtractGroupOutput(BaseModel):
     """原始记录侧抽取汇聚节点输出"""
     checkDate: str = Field(default="", description="原始记录检测日期（由 testDate 规范化映射为 YYYY-MM-DD），供仪器获取(LIMS)/标准数据获取(LIMS)使用")
     standardCodes: List[str] = Field(default=[], description="检测依据标准编号列表（由 originBaseData.detectionStandards 映射产出），供标准数据获取(LIMS)使用")
-    originRecordData: dict = Field(default={}, description="原始记录审核所需结构化数据（汇聚后统一产出，供下游一致性/日期/仪器审核使用）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据（按文件分组透传，不做合并）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（按文件分组透传，不做合并）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（按文件分组透传，供温湿度审核使用）")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（按文件分组透传）")
 
 
 class RecordOriginNoExtractInput(BaseModel):
     """原始记录编号抽取节点的输入"""
     originTexts: List[OriginRecordText] = Field(default=[], description="原始记录按文件分组的文本列表（fileName + fileText，为空时走知识库兜底）")
-    originLibrary: List[str] = Field(default=[], description="原始记录知识库文档ID列表")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档列表（按文件分组，某份文本为空时按同一 fileIndex 兜底）")
 
 
 class RecordOriginNoExtractOutput(BaseModel):
     """原始记录编号抽取节点的输出"""
-    originNo: str = Field(default="", description="原始记录编号（取首个非空值，找不到为空字符串）")
-    originNoData: dict = Field(default={}, description="原始记录侧编号抽取结果对象（originNo/reportNo/entrustNo/taskNo/sampleNo）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="各原始记录文件的编号抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileDataNo）")
 
 
 

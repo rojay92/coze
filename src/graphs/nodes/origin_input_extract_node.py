@@ -7,7 +7,12 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from utils.file.file import File
-from graphs.state import OriginInputExtractInput, OriginInputExtractOutput, OriginRecordText
+from graphs.state import (
+    OriginInputExtractInput,
+    OriginInputExtractOutput,
+    OriginLibraryDoc,
+    OriginRecordText,
+)
 from graphs.nodes._doc_text_cache import read_doc_text, store_doc_text
 from graphs.nodes._input_extract_helper import extract_file_text, store_knowledge_doc
 from tools.env_condition_extract import file_name_of
@@ -75,18 +80,30 @@ def origin_input_extract_node(
         )
 
     # 知识库为辅助能力：单份失败只跳过，不能因入库异常让整个原始记录侧失败
-    origin_library: List[str] = []
+    origin_library: List[OriginLibraryDoc] = []
     for record in records:
         if not record.hasText:
             continue
         full_text: str = read_doc_text(record.fileText)
         if not full_text or not full_text.strip():
             continue
+        library_id: str = ""
         try:
-            origin_library.extend(store_knowledge_doc(ctx, full_text, f"原始记录{record.fileIndex}"))
+            doc_ids: List[str] = store_knowledge_doc(ctx, full_text, f"原始记录{record.fileIndex}")
+            library_id = doc_ids[0] if doc_ids else ""
+            if len(doc_ids) > 1:
+                logger.warning(
+                    f"原始记录第 {record.fileIndex} 份入库返回 {len(doc_ids)} 个文档ID，已取首个: {doc_ids}"
+                )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"原始记录第 {record.fileIndex} 份知识库入库失败，已跳过: {e}")
-    origin_library = list(dict.fromkeys(origin_library))
+        origin_library.append(
+            OriginLibraryDoc(
+                fileIndex=record.fileIndex,
+                fileName=record.fileName,
+                libraryId=library_id,
+            )
+        )
 
     logger.info(
         f"原始记录数据提取完成：共 {len(raw_files)} 份文件，"

@@ -13,7 +13,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import DateLogicAuditInput, DateLogicAuditOutput
+from graphs.state import DateLogicAuditInput, DateLogicAuditOutput, OriginBaseDataItem
+from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_utils import first_str, parse_date
 
 logger = logging.getLogger(__name__)
@@ -91,19 +92,12 @@ def _build_tsummary(rules: List[Dict[str, Any]], overall: str, present_labels: L
     return "日期逻辑审核已完成"
 
 
-def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> DateLogicAuditOutput:
-    """
-    title: 日期逻辑审核
-    desc: 只用 reportData、originRecordData、entrustData 三份结构化数据取委托日期/成型日期/收样日期/试验日期/报告日期（报告优先、其次原始记录、再次委托单，不读报告正文），只有规则两端日期都可解析时才审核；缺失的规则直接跳过且不输出 skipped_rules，一条可比规则都没有时判「通过」并说明本次不进行日期逻辑审核
-    """
-    ctx = runtime.context
-    _ = config
-    _ = ctx
-
-    sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
-    od: Dict[str, Any] = state.originRecordData if isinstance(state.originRecordData, dict) else {}
-    ed: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
-
+def _audit_dates(
+    sd: Dict[str, Any],
+    ed: Dict[str, Any],
+    od: Dict[str, Any],
+) -> Dict[str, Any]:
+    """对一组（报告/委托单 + 单份原始记录）数据执行日期逻辑审核，返回该份结论"""
     # 委托日期：委托单 entrustDate
     entrust_date, entrust_src = _pick((("委托单", first_str(ed.get("entrustDate"), ed.get("委托日期"))),))
     # 成型日期：报告 formDate > 委托单 moldingDate
@@ -114,7 +108,7 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     receive_date, receive_src = _pick(
         (("报告", first_str(sd.get("receiveDate"))), ("委托单", first_str(ed.get("sampleReceiveTime"))))
     )
-    # 试验/检测日期：报告 testDate > 原始记录 testDate > 原始记录 testStartDate
+    # 试验/检测日期：报告 testDate > 该份原始记录 testDate > 该份原始记录 testStartDate
     test_date, test_src = _pick(
         (
             ("报告", first_str(sd.get("testDate"))),
@@ -140,7 +134,6 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
     }
     parsed: Dict[str, Optional[date]] = {key: parse_date(value) for key, value in date_value.items()}
 
-    # 三份数据中真实存在的日期（可解析出有效日期才算存在）
     present: Dict[str, str] = {
         key: value for key, value in date_value.items() if parsed.get(key) is not None
     }
@@ -157,7 +150,6 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         left_parsed = parsed.get(left_key)
         right_parsed = parsed.get(right_key)
 
-        # 任一端缺失或解析失败：该规则不适用，直接跳过（不记入任何输出字段）
         if left_parsed is None or right_parsed is None:
             continue
 
@@ -189,14 +181,12 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
             }
         )
 
-    # 无可比规则时不产生问题项，按业务口径判「通过」，并在 tsummary 中说明本次未执行日期逻辑审核
     overall = _worst_status(statuses) if statuses else "通过"
     unique_suggestions: List[str] = []
     for item in suggestions:
         if item not in unique_suggestions:
             unique_suggestions.append(item)
-    payload: Dict[str, Any] = {
-        "label": _OUTPUT_LABEL,
+    return {
         "status": overall,
         "audited_dates": audited_dates,
         "date_sources": date_sources,
@@ -205,12 +195,47 @@ def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, ru
         "tsummary": _build_tsummary(rules, overall, list(audited_dates.keys())),
     }
 
-    logger.info(
-        "日期逻辑审核完成：status=%s，已审规则=%s，实际日期=%s，来源=%s",
-        overall,
-        [r.get("id") for r in rules],
-        list(audited_dates.keys()),
-        date_sources,
-    )
 
-    return DateLogicAuditOutput(rptDateAudit=json.dumps(payload, ensure_ascii=False))
+def date_logic_audit_node(state: DateLogicAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> DateLogicAuditOutput:
+    """
+    title: 日期逻辑审核
+    desc: 只用 reportData、entrustData 与 originBaseData 中各份原始记录的结构化数据取委托日期/成型日期/收样日期/试验日期/报告日期（报告优先、其次该份原始记录、再次委托单，不读报告正文）；对每一份原始记录单独审核日期逻辑，结果不跨文件合并，按文件分组输出 rptDateAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,audited_dates,date_sources,rules,suggestions,tsummary}]）；只有规则两端日期都可解析时才审核，缺失的规则直接跳过，一份内无可比规则时该份判「通过」；无原始记录时按报告+委托单审核一次且 fileItem 为空
+    """
+    ctx = runtime.context
+    _ = config
+    _ = ctx
+
+    sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    ed: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
+
+    items: List[OriginBaseDataItem] = list(state.originBaseData or [])
+    if not items:
+        single: Dict[str, Any] = _audit_dates(sd, ed, {})
+        payload_absent: Dict[str, Any] = {
+            "label": _OUTPUT_LABEL,
+            "status": single.get("status", ""),
+            "audited_dates": single.get("audited_dates", {}),
+            "date_sources": single.get("date_sources", {}),
+            "rules": single.get("rules", []),
+            "suggestions": single.get("suggestions", "无"),
+            "tsummary": single.get("tsummary", ""),
+            "fileItem": [],
+        }
+        logger.info("日期逻辑审核完成（无原始记录）：status=%s", payload_absent.get("status"))
+        return DateLogicAuditOutput(rptDateAudit=json.dumps(payload_absent, ensure_ascii=False))
+
+    file_items: List[Dict[str, Any]] = []
+    for item in items:
+        file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
+        conclusion: Dict[str, Any] = _audit_dates(sd, ed, file_data)
+        conclusion["fileIndex"] = item.fileIndex
+        conclusion["fileName"] = item.fileName
+        conclusion["itemStatus"] = str(conclusion.get("status", "") or "")
+        file_items.append(conclusion)
+
+    logger.info(
+        "日期逻辑审核完成：共 %d 份，各份结论 %s",
+        len(items),
+        [row.get("itemStatus") for row in file_items],
+    )
+    return DateLogicAuditOutput(rptDateAudit=build_grouped_result(_OUTPUT_LABEL, file_items))

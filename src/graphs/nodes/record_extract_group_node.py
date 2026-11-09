@@ -1,13 +1,12 @@
-"""原始记录侧抽取汇聚节点：汇聚原始记录侧各细项抽取结果，映射 checkDate 供下游使用"""
+"""原始记录侧抽取汇聚节点：按文件分组透传原始记录抽取结果，不做任何跨文件合并"""
 import logging
 import re
-from typing import Any, Dict, List
+from typing import Any, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordExtractGroupInput, RecordExtractGroupOutput
-from graphs.nodes._env_source import attach_env_sources
 
 logger = logging.getLogger(__name__)
 
@@ -59,44 +58,43 @@ def record_extract_group_node(
 ) -> RecordExtractGroupOutput:
     """
     title: 原始记录侧抽取汇聚
-    desc: 汇聚原始记录侧各细项抽取（基础数据/实验数据）分支完成标记；负责从原始记录基础数据（originBaseData）中映射 checkDate 供仪器获取(LIMS)使用、映射 standardCodes 供标准数据获取(LIMS)使用，并统一转出 originRecordData 供下游一致性/日期/仪器审核使用。
+    desc: 按文件分组透传原始记录侧各细项抽取结果（originBaseData 基础数据、originNoData 编号、originTexts 文本、originLibrary 知识库文档），不做任何跨文件合并（每个文件的数据保持独立、顺序与 fileIndex 一致）；仅派生两个 LIMS 取数入参：checkDate 取首个非空的检测日期并规范化为 YYYY-MM-DD、standardCodes 取各份检测依据标准编号并集（去重保序），供仪器/标准数据获取使用
     integrations:
     """
-    # 从原始记录基础数据中映射规范化检测日期，并统一转出 originRecordData 供下游使用
-    base_data = state.originBaseData or {}
-    if not isinstance(base_data, dict):
-        base_data = {}
-    check_date = _normalize_date(base_data.get("testDate")) if base_data else ""
+    _ = (config, runtime)
 
-    # 将 originRecordData.equipment 归一为仅 name/no，按编号去重（仪器清单已在抽取节点内合并）
-    existing_eq = base_data.get("equipment")
-    merged_equipment: List[Dict[str, str]] = []
-    seen_codes: set = set()
-    if isinstance(existing_eq, list):
-        for it in existing_eq:
-            if isinstance(it, dict):
-                code = str(it.get("equipmentNo") or it.get("no") or "").strip()
-                name = str(it.get("equipmentName") or it.get("name") or "").strip()
-                if code:
-                    if code in seen_codes:
-                        continue
-                    seen_codes.add(code)
-                merged_equipment.append({"name": name, "no": code})
-    if merged_equipment:
-        base_data = dict(base_data)
-        base_data["equipment"] = merged_equipment
+    items: List[Any] = list(state.originBaseData or [])
 
-    # 从原始记录基础数据中映射检测依据标准编号列表，供标准数据获取(LIMS)使用
-    std_codes = _map_standard_codes(base_data.get("detectionStandards"))
+    # 派生 LIMS 取数入参：检测日期取首个非空值（报告侧有 reducer 非空优先，不会被空串覆盖）
+    check_date: str = ""
+    all_standards: List[Any] = []
+    for item in items:
+        file_data: Any = getattr(item, "fileData", None)
+        if not isinstance(file_data, dict):
+            continue
+        if not check_date:
+            check_date = _normalize_date(file_data.get("testDate"))
+        standards: Any = file_data.get("detectionStandards")
+        if isinstance(standards, list):
+            all_standards.extend(standards)
 
-    # 温湿度审核原文通道：把各原始记录文本引用 + 文件名挂到 originRecordData 上（结构不变，只附加两个内部键），
-    # 使温湿度逻辑审核节点只需 reportData / originRecordData 两路入参即可读到原始记录原文；
-    # 引用与文件名均取自同一份分组记录，天然一一对应
-    if base_data:
-        base_data = attach_env_sources(base_data, state.originTexts)
+    standard_codes: List[str] = _map_standard_codes(all_standards)
+
+    logger.info(
+        "原始记录侧抽取汇聚完成：基础数据 %d 份，编号数据 %d 份，文本 %d 份，"
+        "checkDate=%s，standardCodes=%s（分支透传，不做跨文件合并）",
+        len(items),
+        len(state.originNoData or []),
+        len(state.originTexts or []),
+        check_date or "空",
+        standard_codes,
+    )
 
     return RecordExtractGroupOutput(
         checkDate=check_date,
-        standardCodes=std_codes,
-        originRecordData=base_data,
+        standardCodes=standard_codes,
+        originBaseData=items,
+        originNoData=list(state.originNoData or []),
+        originTexts=list(state.originTexts or []),
+        originLibrary=list(state.originLibrary or []),
     )

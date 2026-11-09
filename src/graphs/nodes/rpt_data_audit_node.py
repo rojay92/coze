@@ -21,7 +21,8 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._env_source import resolve_env_sources
 from graphs.nodes._llm_helper import safe_call_review_llm
-from graphs.state import RptDataAuditInput, RptDataAuditOutput
+from graphs.state import RptDataAuditInput, RptDataAuditOutput, OriginRecordText
+from graphs.nodes._file_item import build_grouped_result
 from tools.result_rows_extract import (
     extract_result_rows,
     match_result,
@@ -406,7 +407,7 @@ def rpt_data_audit_node(
 ) -> RptDataAuditOutput:
     """
     title: 报告结果一致性审核
-    desc: 多源数据审核分组下的并列分支，审核报告检测结果是否与原始记录一致（有原始记录时按样品+检测项目逐项比对，单侧缺失记为不一致并在说明中标注「缺失」）；无原始记录时比对报告结果与「按报告内分项值重算」的符合性。结果行由模型抽取且必须回验原文片段（防幻觉），对齐与数值一致性由程序确定性比对；结果行完全抽取不到或原始记录不可解析时直接判定通过并说明原因。输出到变量 rptDataAudit（固定带 label=报告结果一致性审核）。
+    desc: 报告侧结果行只抽取一次（多份报告已合并）；原始记录侧按 originTexts 中的每一份文件分别单独抽取结果行，并与报告结果逐份比对（按样品+检测项目，单侧缺失记为不一致并标注「缺失」），结果不跨文件合并，按文件分组输出 rptDataAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,summary,details}]）；原始记录为空时退化为「报告结果 vs 报告内分项值重算」的单份结论（fileItem 为空）；结果行完全抽取不到或原始记录不可解析时按通过并说明原因
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -420,38 +421,71 @@ def rpt_data_audit_node(
     elif isinstance(raw_sample_no, str):
         fallback_sample = raw_sample_no.strip()
 
-    origin_texts: List[str] = _load_origin_texts(state.originRecordData)
-    has_origin: bool = bool(origin_texts)
+    origin_records: List[OriginRecordText] = [r for r in (state.originTexts or []) if r.hasText]
 
-    # 报告侧结果行（模型抽取 + 原文回验；模型不可用时退化为规则抽取）
+    # 报告侧结果行（模型抽取 + 原文回验；模型不可用时退化为规则抽取）——合并报告只抽一次
     rpt_rows: List[Dict[str, Any]] = _extract_rows_llm(
         ctx, config, report_text, "report", fallback_sample
     )
     logger.info(
-        "报告结果一致性审核：有原始记录=%s，报告结果行=%d，原始记录份数=%d",
-        has_origin,
+        "报告结果一致性审核：报告结果行=%d，原始记录份数=%d",
         len(rpt_rows),
-        len(origin_texts),
+        len(origin_records),
     )
 
     if not rpt_rows:
         reason: str = "未从报告中抽取到可解析的检测结果行，本次按通过处理"
         logger.info("报告结果一致性审核：%s", reason)
-        return RptDataAuditOutput(rptDataAudit=_payload(STATUS_PASS, reason, []))
+        payload_absent: Dict[str, Any] = {
+            "label": OUTPUT_LABEL,
+            "status": STATUS_PASS,
+            "summary": reason,
+            "details": [],
+            "fileItem": [],
+        }
+        return RptDataAuditOutput(rptDataAudit=json.dumps(payload_absent, ensure_ascii=False))
 
-    if has_origin:
-        org_rows: List[Dict[str, Any]] = []
-        for index, text in enumerate(origin_texts, start=1):
-            org_rows.extend(_extract_rows_llm(ctx, config, text, f"origin{index}", fallback_sample))
+    if not origin_records:
+        details_none: List[Dict[str, Any]] = _details_without_origin(rpt_rows)
+        status_none: str = _status_of(details_none)
+        payload_none: Dict[str, Any] = {
+            "label": OUTPUT_LABEL,
+            "status": status_none,
+            "summary": _summary_of(details_none, False),
+            "details": details_none,
+            "fileItem": [],
+        }
+        return RptDataAuditOutput(rptDataAudit=json.dumps(payload_none, ensure_ascii=False))
+
+    file_items: List[Dict[str, Any]] = []
+    for record in origin_records:
+        origin_text: str = read_doc_text(record.fileText)
+        org_rows: List[Dict[str, Any]] = _extract_rows_llm(
+            ctx, config, origin_text, f"origin{record.fileIndex}", fallback_sample
+        )
         if not org_rows:
-            reason = "原始记录未解析出可比的检测结果行，本次按通过处理"
-            logger.info("报告结果一致性审核：%s", reason)
-            return RptDataAuditOutput(rptDataAudit=_payload(STATUS_PASS, reason, []))
+            conclusion: Dict[str, Any] = {
+                "itemStatus": STATUS_PASS,
+                "status": STATUS_PASS,
+                "summary": "该份原始记录未解析出可比的检测结果行，本次按通过处理",
+                "details": [],
+            }
+        else:
+            details_file: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows)
+            status_file: str = _status_of(details_file)
+            conclusion = {
+                "itemStatus": status_file,
+                "status": status_file,
+                "summary": _summary_of(details_file, True),
+                "details": details_file,
+            }
+        conclusion["fileIndex"] = record.fileIndex
+        conclusion["fileName"] = record.fileName
+        file_items.append(conclusion)
 
-        details: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows)
-        status: str = _status_of(details)
-        return RptDataAuditOutput(rptDataAudit=_payload(status, _summary_of(details, True), details))
-
-    details = _details_without_origin(rpt_rows)
-    status = _status_of(details)
-    return RptDataAuditOutput(rptDataAudit=_payload(status, _summary_of(details, False), details))
+    logger.info(
+        "报告结果一致性审核完成：共 %d 份，各份结论 %s",
+        len(file_items),
+        [row.get("itemStatus") for row in file_items],
+    )
+    return RptDataAuditOutput(rptDataAudit=build_grouped_result(OUTPUT_LABEL, file_items))
