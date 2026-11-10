@@ -238,6 +238,7 @@ def test_graph_output_fields_have_producer() -> None:
         "rptDevAudit",
         "originJudgAudit",
         "originTepAudit",
+        "entrustAudit",
         "InvalidQual",
         "InvalidOrg",
         "InvalidRpt",

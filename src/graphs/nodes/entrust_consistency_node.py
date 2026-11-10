@@ -10,14 +10,7 @@ from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput, OriginBaseDataItem
-from graphs.nodes._audit_utils import first_str, has_content
-from graphs.nodes._crosscheck_utils import (
-    MATCH_DIFF,
-    MATCH_PENDING,
-    MATCH_SAME,
-    build_payload,
-)
-from graphs.nodes._file_item import build_grouped_result
+from graphs.nodes._audit_utils import has_content
 
 logger = logging.getLogger(__name__)
 
@@ -278,127 +271,145 @@ def _display(values: Sequence[str]) -> str:
         return "空"
     return "、".join(shown)
 
+# 整侧数据缺失时写入子项取值中的文案
+_SIDE_MISSING_TEXT: Dict[str, str] = {
+    "report": "报告文件不存在",
+    "origin": "原始记录文件不存在",
+    "entrust": "委托单文件不存在",
+}
 
-def _field_compare_item(label: str, sides: Dict[str, Tuple[bool, List[str]]]) -> Dict[str, Any] | None:
-    """按「有一份存在就要比对、缺失或不同即不一致」的规则产出单字段结论"""
-    present_sides: List[str] = [side for side in _SIDES if sides[side][0]]
-    display_values: Dict[str, Any] = {
-        "reportValue": _display(sides["report"][1]) if sides["report"][0] else "未提取到",
-        "originValue": _display(sides["origin"][1]) if sides["origin"][0] else "未提取到",
-        "entrustValue": _display(sides["entrust"][1]) if sides["entrust"][0] else "未提取到",
-    }
-    # 三份数据都没有该字段：不审核
-    if not present_sides:
-        return None
-
-    missing_sides: List[str] = [side for side in _SIDES if not sides[side][0]]
-    if missing_sides:
-        missing_text: str = "、".join(_SIDE_LABEL[side] for side in missing_sides)
-        compare_item: Dict[str, Any] = {
-            "dimension": label,
-            "matched": MATCH_DIFF,
-            "status": MATCH_DIFF,
-            "summary": f"{missing_text}未提取到该字段数据，判为不一致",
-        }
-        compare_item.update(display_values)
-        return compare_item
-
-    base: List[str] = _norm_values(sides[present_sides[0]][1])
-    diff_sides: List[str] = [
-        _SIDE_LABEL[side] for side in present_sides[1:] if _norm_values(sides[side][1]) != base
-    ]
-    if diff_sides:
-        detail: str = "、".join(
-            f"{_SIDE_LABEL[side]}「{_display(sides[side][1])}」" for side in _SIDES
-        )
-        compare_item = {
-            "dimension": label,
-            "matched": MATCH_DIFF,
-            "status": MATCH_DIFF,
-            "summary": f"三方取值不一致：{detail}",
-        }
-        compare_item.update(display_values)
-        return compare_item
-
-    compare_item = {
-        "dimension": label,
-        "matched": MATCH_SAME,
-        "status": MATCH_SAME,
-        "summary": f"三方一致（{_display(sides[present_sides[0]][1])}）",
-    }
-    compare_item.update(display_values)
-    return compare_item
-
-
-def _missing_entrust_payload(sd: Dict[str, Any], osd: Dict[str, Any]) -> Dict[str, Any]:
-    """构造「委托单未取到」的待确认结论（不直接判不合规）"""
-    reason_text: str = "LIMS 未取到委托单结构化数据（接口未返回或委托单缺失），可能不在 LIMS 系统中或委托单尚未录入"
-    return {
-        "status": MATCH_PENDING,
-        "matched": MATCH_PENDING,
-        "summary": f"{reason_text}，无法对委托单、原始记录、报告三方信息做交叉比对，本次判定为待确认",
-        "comparisons": [
-            {
-                "dimension": "委托单",
-                "matched": MATCH_PENDING,
-                "reportValue": "未提取到" if not has_content(sd) else (first_str(sd.get("reportNo")) or "已提取"),
-                "originValue": "未提取到" if not has_content(osd) else (first_str(osd.get("recordNo")) or "已提取"),
-                "entrustValue": "未取到",
-                "status": MATCH_PENDING,
-                "summary": reason_text,
-            }
-        ],
-    }
-
+# 结论取值：子项只有一致/不一致，整体只有通过/不通过
+_SUB_SAME: str = "一致"
+_SUB_DIFF: str = "不一致"
+_STATUS_PASS: str = "通过"
+_STATUS_FAIL: str = "不通过"
 
 _OUTPUT_LABEL: str = "委托单一致性审核"
 
 
-def _audit_single(
+def _origin_views(items: Sequence[OriginBaseDataItem]) -> List[Tuple[int, str, Dict[str, Any]]]:
+    """构造原始记录视图：无原始记录入参时给一个缺位视图，保证三方仍比对一次"""
+    views: List[Tuple[int, str, Dict[str, Any]]] = []
+    for item in items:
+        file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
+        views.append((item.fileIndex, str(item.fileName or "").strip(), file_data))
+    if not views:
+        views.append((0, "", {}))
+    return views
+
+
+def _side_display(side: str, values: Tuple[bool, List[str]], exists: bool, file_name: str) -> str:
+    """单侧展示值：整侧缺数据 → 「XX文件不存在」；有数据但字段缺失 → 「未提取到」"""
+    if not exists:
+        if side == "origin" and file_name:
+            return f"{_SIDE_MISSING_TEXT[side]}（{file_name}）"
+        return _SIDE_MISSING_TEXT[side]
+    if values[0]:
+        return _display(values[1])
+    return "未提取到"
+
+
+def _detail_entry(
+    label: str,
+    values: Dict[str, Tuple[bool, List[str]]],
+    side_exists: Dict[str, bool],
+    file_name: str,
+) -> Dict[str, Any] | None:
+    """产出单条明细（「原始记录份数 × 字段」平铺），三方均无该字段时返回 None（不审核）"""
+    missing_file_sides: List[str] = [side for side in _SIDES if not side_exists[side]]
+    present_sides: List[str] = [side for side in _SIDES if values[side][0]]
+    if not missing_file_sides and not present_sides:
+        return None
+
+    report_text: str = _side_display("report", values["report"], side_exists["report"], file_name)
+    origin_text: str = _side_display("origin", values["origin"], side_exists["origin"], file_name)
+    entrust_text: str = _side_display("entrust", values["entrust"], side_exists["entrust"], file_name)
+    # 原始记录侧展示值需要带上所在文件名，便于定位到具体文件
+    if side_exists["origin"] and values["origin"][0] and file_name:
+        origin_text = f"{origin_text}（{file_name}）"
+
+    if missing_file_sides:
+        missing_text: str = "、".join(
+            _SIDE_MISSING_TEXT[side] + (f"（{file_name}）" if side == "origin" and file_name else "")
+            for side in missing_file_sides
+        )
+        sub_status: str = _SUB_SAME
+        summary: str = f"{missing_text}，该侧未提供数据，未参与「{label}」比对，按一致处理"
+    elif len(present_sides) < len(_SIDES):
+        missing_names: str = "、".join(_SIDE_LABEL[side] for side in _SIDES if not values[side][0])
+        sub_status = _SUB_DIFF
+        summary = f"{missing_names}未提取到「{label}」数据，判为不一致"
+    else:
+        base: List[str] = _norm_values(values[present_sides[0]][1])
+        diff_sides: List[str] = [
+            side for side in present_sides[1:] if _norm_values(values[side][1]) != base
+        ]
+        if diff_sides:
+            detail: str = "、".join(
+                f"{_SIDE_LABEL[side]}「{_display(values[side][1])}」"
+                + (f"（{file_name}）" if side == "origin" and file_name else "")
+                for side in _SIDES
+            )
+            sub_status = _SUB_DIFF
+            summary = f"三方取值不一致：{detail}"
+        else:
+            sub_status = _SUB_SAME
+            summary = f"三方一致（{_display(values[present_sides[0]][1])}）"
+
+    return {
+        "reviewContent": label,
+        "rptReviewValue": report_text,
+        "originReviewValue": origin_text,
+        "entrustReviewValue": entrust_text,
+        "subStatus": sub_status,
+        "summary": summary,
+    }
+
+
+def _detail_entries(
     sd: Dict[str, Any],
     esd: Dict[str, Any],
-    osd: Dict[str, Any],
-) -> Dict[str, Any]:
-    """对单份原始记录执行「委托单-原始记录-报告」三方逐字段比对"""
-    # 委托单缺失（结构化数据为空）：降级为待确认，不直接判不合规
-    if not has_content(esd):
-        return _missing_entrust_payload(sd, osd)
-
-    side_data: Dict[str, Dict[str, Any]] = {"report": sd, "origin": osd, "entrust": esd}
-
-    comparisons: List[Dict[str, Any]] = []
-    skipped: List[str] = []
-    for label, sources in _FIELD_SOURCES:
-        values: Dict[str, Tuple[bool, List[str]]] = {
-            side: _side_texts(side_data[side], sources[side]) for side in _SIDES
+    views: Sequence[Tuple[int, str, Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """按「原始记录份数 × 固定字段清单」产出全部明细"""
+    entries: List[Dict[str, Any]] = []
+    for _file_index, file_name, osd in views:
+        side_exists: Dict[str, bool] = {
+            "report": has_content(sd),
+            "origin": has_content(osd),
+            "entrust": has_content(esd),
         }
-        item: Dict[str, Any] | None = _field_compare_item(label, values)
-        if item is None:
-            skipped.append(label)
-            continue
-        comparisons.append(item)
+        side_data: Dict[str, Dict[str, Any]] = {"report": sd, "origin": osd, "entrust": esd}
+        for label, sources in _FIELD_SOURCES:
+            values: Dict[str, Tuple[bool, List[str]]] = {
+                side: (
+                    _side_texts(side_data[side], sources[side])
+                    if side_exists[side]
+                    else (False, [])
+                )
+                for side in _SIDES
+            }
+            entry: Dict[str, Any] | None = _detail_entry(label, values, dict(side_exists), file_name)
+            if entry is not None:
+                entries.append(entry)
+    return entries
 
-    if comparisons:
-        pass_summary: str = "委托单、该份原始记录、报告三方的工程名称、单位信息、检测项目与参数、样品信息等关键字段逐项一致，业务数据闭环可追溯"
-    else:
-        pass_summary = "委托单、该份原始记录、报告三方均未提取到本次需比对的字段数据，本维度不审核"
 
-    payload: Dict[str, Any] = build_payload(
-        comparisons,
-        scope_label="委托单、该份原始记录、报告三方",
-        pass_summary=pass_summary,
-    )
-    if skipped:
-        skipped_text: str = f"；未审核字段（三方均无数据）：{'、'.join(skipped)}"
-        payload["summary"] = f"{payload.get('summary', '')}{skipped_text}"
-    payload["skippedFields"] = skipped
-    return payload
+def _to_payload(entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """补齐 index 并汇总整体结论：任一子项不一致 → 不通过"""
+    details: List[Dict[str, Any]] = []
+    for position, entry in enumerate(entries, start=1):
+        row: Dict[str, Any] = {"index": position}
+        row.update(entry)
+        details.append(row)
+    status: str = _STATUS_FAIL if any(row.get("subStatus") == _SUB_DIFF for row in details) else _STATUS_PASS
+    return {"label": _OUTPUT_LABEL, "status": status, "details": details}
 
 
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单一致性审核
-    desc: 委托单结构化数据为空时降级为待确认并说明原因（不直接判定不合规）；对 originBaseData 中的每一份原始记录文件分别单独与委托单、报告比对（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期等字段），结果不跨文件合并，按文件分组输出 entrustAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,matched,summary,comparisons,skippedFields}]）；仅原始记录侧逐份，报告与委托单侧为单份合并视图；无原始记录时按报告与委托单比对一次且 fileItem 为空
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 17 个固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐项比对，输出 entrustAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺，取代原 comparisons/fileItem 分组；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致（原待确认归为一致），status 只有通过/不通过（原待确认归为通过）
     integrations: LIMS系统数据获取
     """
     ctx = runtime.context
@@ -409,27 +420,16 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
 
     if not has_content(esd):
-        logger.warning("委托单一致性审核：委托单结构化数据为空，判定为待确认")
+        logger.warning("委托单一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判一致")
 
-    items: List[OriginBaseDataItem] = list(state.originBaseData or [])
-    if not items:
-        single: Dict[str, Any] = _audit_single(sd, esd, {})
-        single["label"] = _OUTPUT_LABEL
-        single["fileItem"] = []
-        return EntrustConsistencyOutput(entrustAudit=json.dumps(single, ensure_ascii=False))
-
-    file_items: List[Dict[str, Any]] = []
-    for item in items:
-        file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
-        conclusion: Dict[str, Any] = _audit_single(sd, esd, file_data)
-        conclusion["fileIndex"] = item.fileIndex
-        conclusion["fileName"] = item.fileName
-        conclusion["itemStatus"] = str(conclusion.get("status", "") or "")
-        file_items.append(conclusion)
+    views: List[Tuple[int, str, Dict[str, Any]]] = _origin_views(list(state.originBaseData or []))
+    entries: List[Dict[str, Any]] = _detail_entries(sd, esd, views)
+    payload: Dict[str, Any] = _to_payload(entries)
 
     logger.info(
-        "委托单一致性审核完成：共 %d 份，各份结论 %s",
-        len(items),
-        [row.get("itemStatus") for row in file_items],
+        "委托单一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",
+        len(views),
+        len(payload["details"]),
+        payload["status"],
     )
-    return EntrustConsistencyOutput(entrustAudit=build_grouped_result(_OUTPUT_LABEL, file_items))
+    return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))

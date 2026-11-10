@@ -42,6 +42,7 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "originContextAudit": "原始记录内容审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
     "rptDataAudit": "报告结果一致性审核",
+    "entrustAudit": "委托单一致性审核",
 }
 _TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
 # 合并后的 rptContextAudit 展示名（格式审核 + 上下文一致性审核 → 报告基础信息审核）
@@ -947,7 +948,10 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[str, Any]:
-    """解析三方交叉比对审核 JSON（status + matched + summary + comparisons），转为审核维度结果"""
+    """解析三方交叉比对审核 JSON（新契约：status + details；兼容旧契约：status + matched + comparisons）
+    新契约下 details[{reviewContent,rptReviewValue,originReviewValue,entrustReviewValue,subStatus,summary}]
+    只按 subStatus=不一致 取问题，结论只有 通过 / 不通过（待确认已归一为通过）
+    """
     if isinstance(raw, dict):
         payload: Dict[str, Any] = raw
     else:
@@ -962,6 +966,36 @@ def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[st
                 logger.warning("%s结果解析失败，按空结果处理: %s", label, text[:200])
     if not payload:
         return {}
+
+    details = payload.get("details")
+    if isinstance(details, list):
+        detail_items: List[Dict[str, Any]] = [item for item in details if isinstance(item, dict)]
+        issues: List[str] = []
+        for item in detail_items:
+            if str(item.get("subStatus", "") or "").strip() != "不一致":
+                continue
+            content = str(item.get("reviewContent", "") or "").strip()
+            summary = str(item.get("summary", "") or "").strip()
+            if content and summary:
+                issues.append(f"{content}：{summary}")
+            elif summary or content:
+                issues.append(summary or content)
+        status_text = str(payload.get("status", "") or "").strip()
+        if status_text not in ("通过", "不通过"):
+            status_text = "不通过" if issues else "通过"
+        overall = "；".join(issues) if issues else "三方关键信息一致性审核已完成"
+        if issues and status_text == "通过":
+            status_text = "不通过"
+        return {
+            "passed": status_text == "通过" and not issues,
+            "issues": issues,
+            "status": status_text,
+            "matched": "不一致" if issues else "一致",
+            "overall_summary": overall,
+            "reason": "",
+            "details": detail_items,
+            "comparisons": [],
+        }
 
     comparisons = payload.get("comparisons")
     items: List[Dict[str, Any]] = (
@@ -1357,6 +1391,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDevAudit=str(state.rptDevAudit or ""),
         originJudgAudit=_ensure_label(state.originJudgAudit, _OUTPUT_LABELS["originJudgAudit"]),
         originTepAudit=tep_payload,
+        entrustAudit=_ensure_label(state.entrustAudit, _OUTPUT_LABELS["entrustAudit"]),
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),

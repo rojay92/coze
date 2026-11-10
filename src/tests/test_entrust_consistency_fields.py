@@ -1,6 +1,6 @@
-"""委托单一致性审核：固定字段清单三方比对规则单测"""
+"""委托单一致性审核：固定字段清单三方比对规则单测（details 契约）"""
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from graphs.state import EntrustConsistencyInput, OriginBaseDataItem
 from graphs.nodes.entrust_consistency_node import entrust_consistency_node
@@ -10,29 +10,60 @@ class _DummyRuntime:
     context = None
 
 
-def _run(report: Dict[str, Any], origin: Dict[str, Any], entrust: Dict[str, Any]) -> Dict[str, Any]:
+def _call(
+    report: Dict[str, Any],
+    entrust: Dict[str, Any],
+    origins: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """调用节点并返回解析后的 entrustAudit（顶层 label/status/details）"""
+    origin_items = [
+        OriginBaseDataItem(fileIndex=index + 1, fileName=f"origin_{index + 1}.pdf", fileData=data)
+        for index, data in enumerate(origins if origins is not None else [])
+    ]
     out = entrust_consistency_node(
-        EntrustConsistencyInput(
-            reportData=report,
-            entrustData=entrust,
-            originBaseData=[
-                OriginBaseDataItem(fileIndex=1, fileName="origin_1.pdf", fileData=origin)
-            ],
-        ),
+        EntrustConsistencyInput(reportData=report, entrustData=entrust, originBaseData=origin_items),
         None,  # type: ignore[arg-type]
         _DummyRuntime(),  # type: ignore[arg-type]
     )
-    grouped: Any = json.loads(out.entrustAudit)
-    assert isinstance(grouped, dict)
-    items: Any = grouped.get("fileItem")
-    assert isinstance(items, list) and len(items) == 1
-    payload: Any = items[0]
+    payload: Any = json.loads(out.entrustAudit)
     assert isinstance(payload, dict)
     return payload
 
 
-def _by_dim(payload: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    return {item["dimension"]: item for item in payload.get("comparisons", [])}
+def _run(report: Dict[str, Any], origin: Dict[str, Any], entrust: Dict[str, Any]) -> Dict[str, Any]:
+    """单份原始记录场景"""
+    return _call(report, entrust, [origin])
+
+
+def _by_content(payload: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    details = payload.get("details")
+    rows: List[Dict[str, Any]] = [row for row in details if isinstance(row, dict)] if isinstance(details, list) else []
+    return {str(row.get("reviewContent", "")): row for row in rows}
+
+
+def test_contract_shape() -> None:
+    """新契约：只有 label/status/details，字段齐全，无旧结构残留"""
+    payload = _run({"engName": "XX工程"}, {"engName": "XX工程"}, {"engNameNew": "XX工程"})
+    assert set(payload.keys()) == {"label", "status", "details"}
+    assert payload["label"] == "委托单一致性审核"
+    assert payload["status"] in ("通过", "不通过")
+    details = payload["details"]
+    assert isinstance(details, list) and details
+    for position, row in enumerate(details, start=1):
+        assert row["index"] == position
+        assert set(row.keys()) == {
+            "index",
+            "reviewContent",
+            "rptReviewValue",
+            "originReviewValue",
+            "entrustReviewValue",
+            "subStatus",
+            "summary",
+        }
+        assert row["subStatus"] in ("一致", "不一致")
+        assert row["summary"]
+    for legacy_key in ("comparisons", "fileItem", "matched", "reason", "skippedFields"):
+        assert legacy_key not in payload
 
 
 def test_three_sides_same_value_passes() -> None:
@@ -42,11 +73,13 @@ def test_three_sides_same_value_passes() -> None:
         {"engName": "XX工程", "sample": [{"sampleName": "混凝土"}], "archivesName": [{"name": "抗压强度"}]},
         {"engNameNew": "XX工程", "sampleName": "混凝土", "parName": "抗压强度"},
     )
-    dims = _by_dim(payload)
-    assert dims["工程名称"]["status"] == "一致"
-    assert dims["样品名称"]["status"] == "一致"
-    assert dims["检测项目"]["status"] == "一致"
+    rows = _by_content(payload)
+    assert rows["工程名称"]["subStatus"] == "一致"
+    assert rows["样品名称"]["subStatus"] == "一致"
+    assert rows["检测项目"]["subStatus"] == "一致"
     assert payload["status"] == "通过"
+    # 原始记录侧取值带文件名
+    assert "origin_1.pdf" in rows["工程名称"]["originReviewValue"]
 
 
 def test_single_side_field_missing_others_is_inconsistent() -> None:
@@ -56,9 +89,10 @@ def test_single_side_field_missing_others_is_inconsistent() -> None:
         {"engName": "XX工程"},
         {"engNameNew": "XX工程", "buildUnit": "建设单位A"},
     )
-    dims = _by_dim(payload)
-    assert dims["建设单位"]["status"] == "不一致"
-    assert "报告、原始记录未提取到" in dims["建设单位"]["summary"]
+    rows = _by_content(payload)
+    assert rows["建设单位"]["subStatus"] == "不一致"
+    assert "报告、原始记录未提取到" in rows["建设单位"]["summary"]
+    assert rows["建设单位"]["rptReviewValue"] == "未提取到"
     assert payload["status"] == "不通过"
 
 
@@ -69,9 +103,9 @@ def test_slash_means_missing_but_empty_string_means_present() -> None:
         {"engName": "XX工程", "sample": [{"sampleName": ""}], "entrustUnit": "/"},
         {"engNameNew": "XX工程", "sampleName": "", "entrustUnit": ""},
     )
-    dims = _by_dim(payload)
-    assert dims["样品名称"]["status"] == "一致"
-    assert dims["委托单位"]["status"] == "不一致"
+    rows = _by_content(payload)
+    assert rows["样品名称"]["subStatus"] == "一致"
+    assert rows["委托单位"]["subStatus"] == "不一致"
 
 
 def test_values_differ_is_inconsistent() -> None:
@@ -81,21 +115,67 @@ def test_values_differ_is_inconsistent() -> None:
         {"engName": "YY工程", "sampleAmount": "3个"},
         {"engNameNew": "XX工程", "sampleAmount": "3"},
     )
-    dims = _by_dim(payload)
-    assert dims["工程名称"]["status"] == "不一致"
-    assert "报告「XX工程」" in dims["工程名称"]["summary"]
-    assert dims["样品数量"]["status"] == "不一致"
+    rows = _by_content(payload)
+    assert rows["工程名称"]["subStatus"] == "不一致"
+    assert "报告「XX工程」" in rows["工程名称"]["summary"]
+    assert rows["样品数量"]["subStatus"] == "不一致"
 
 
 def test_all_sides_missing_field_is_skipped() -> None:
-    """三方都没有的字段不审核：不出现在 comparisons，并在 summary 中列出"""
+    """三方数据都在但都没有的字段不审核：不出现在 details"""
     payload = _run({"engName": "XX工程"}, {"engName": "XX工程"}, {"engNameNew": "XX工程"})
-    assert "批号" not in _by_dim(payload)
-    assert "未审核字段" in payload["summary"]
-    assert "批号" in payload["summary"]
+    assert "批号" not in _by_content(payload)
+    assert payload["status"] == "通过"
 
 
-def test_entrust_empty_degrades_to_pending() -> None:
-    """委托单结构化数据为空：仍降级为待确认，不判不一致"""
+def test_entrust_missing_marks_file_not_exist_and_passes() -> None:
+    """委托单结构化数据为空：子项取值写「委托单文件不存在」，按一致处理、整体通过"""
     payload = _run({"engName": "XX工程"}, {"engName": "XX工程"}, {})
-    assert payload["status"] == "待确认"
+    rows = _by_content(payload)
+    assert payload["status"] == "通过"
+    assert all(row["subStatus"] == "一致" for row in rows.values())
+    assert all(row["entrustReviewValue"] == "委托单文件不存在" for row in rows.values())
+    assert "委托单文件不存在" in rows["工程名称"]["summary"]
+
+
+def test_report_missing_marks_file_not_exist_and_passes() -> None:
+    """报告结构化数据为空：子项取值写「报告文件不存在」，按一致处理"""
+    payload = _run({}, {"engName": "XX工程"}, {"engNameNew": "XX工程"})
+    rows = _by_content(payload)
+    assert payload["status"] == "通过"
+    assert all(row["rptReviewValue"] == "报告文件不存在" for row in rows.values())
+    assert all(row["subStatus"] == "一致" for row in rows.values())
+
+
+def test_no_origin_files_marks_not_exist() -> None:
+    """无原始记录入参：原始记录侧写「原始记录文件不存在」，按一致处理"""
+    payload = _call({"engName": "XX工程"}, {"engNameNew": "XX工程"}, None)
+    rows = _by_content(payload)
+    assert payload["status"] == "通过"
+    assert rows["工程名称"]["originReviewValue"] == "原始记录文件不存在"
+
+
+def test_multiple_origin_files_flatten_details() -> None:
+    """多份原始记录：details 平铺，originReviewValue 带各自文件名，index 连续"""
+    payload = _call(
+        {"engName": "XX工程"},
+        {"engNameNew": "XX工程"},
+        [{"engName": "XX工程"}, {"engName": "YY工程"}],
+    )
+    details: List[Dict[str, Any]] = payload["details"]
+    rows = [row for row in details if row["reviewContent"] == "工程名称"]
+    assert len(rows) == 2
+    assert "origin_1.pdf" in rows[0]["originReviewValue"]
+    assert "origin_2.pdf" in rows[1]["originReviewValue"]
+    assert rows[0]["subStatus"] == "一致"
+    assert rows[1]["subStatus"] == "不一致"
+    assert payload["status"] == "不通过"
+    assert [row["index"] for row in details] == list(range(1, len(details) + 1))
+
+
+def test_origin_file_without_data_marks_not_exist() -> None:
+    """某份原始记录文件无数据：该侧取值写「原始记录文件不存在（文件名）」并按一致处理"""
+    payload = _call({"engName": "XX工程"}, {"engNameNew": "XX工程"}, [{}])
+    rows = _by_content(payload)
+    assert rows["工程名称"]["originReviewValue"] == "原始记录文件不存在（origin_1.pdf）"
+    assert rows["工程名称"]["subStatus"] == "一致"
