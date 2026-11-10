@@ -190,7 +190,7 @@ def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
 
 
 def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:
-    """LIMS 取数失败：输出 rptDevAudit 且状态为待确认，不误判通过"""
+    """LIMS 取数失败：details 为空、status 按通过处理（不阻断），并在 overall_summary 说明需人工复核"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
         lambda check_date, equipment_codes: {"status": "error", "message": "接口失败", "data": []},
@@ -204,21 +204,36 @@ def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:
     )
     payload = _payload(out.rptDevAudit)
     assert payload["label"] == "仪器有效性审核"
-    assert payload["status"] == "待确认"
-    assert payload["instrument_review"] == []
+    assert payload["status"] == "通过"
+    assert payload["details"] == []
     assert payload["test_date"] == "2023-07-15"
     assert payload["equipment_codes"] == ["ZDJC-IV-FJ0368"]
-    assert "接口失败" in payload["reason"]
+    assert "接口失败" in payload["overall_summary"]
 
 
-def test_lims_fetch_instrument_success_keeps_pending(monkeypatch) -> None:
-    """LIMS 取到台账也只做取数，不代替审核：仍为待确认并带台账"""
+def test_lims_fetch_instrument_maps_details(monkeypatch) -> None:
+    """LIMS 取到台账：每台设备一条 details，字段按 measureStatus/measureValidityDate 映射"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
         lambda check_date, equipment_codes: {
-            "status": "success",
+            "status": "ok",
             "message": "",
-            "data": [{"instrument_id": "ZDJC-IV-FJ0368", "validUntil": "2024-06-30"}],
+            "data": [
+                {
+                    "equipmentCode": "ZDJC-IV-FJ0368",
+                    "equipmentName": "混凝土回弹仪",
+                    "measureStatus": "有效",
+                    "measureValidityDate": "2024-06-30",
+                    "specificationsModels": "HT-225",
+                },
+                {
+                    "equipmentCode": "ZDJC-IV-FJ0369",
+                    "equipmentName": "电子天平",
+                    "measureStatus": "无效",
+                    "measureValidityDate": "2023/1/5",
+                    "specificationsModels": "FA-2004",
+                },
+            ],
         },
     )
     from graphs.state import LimsFetchInstrumentInput
@@ -229,9 +244,20 @@ def test_lims_fetch_instrument_success_keeps_pending(monkeypatch) -> None:
         _DummyRuntime(),
     )
     payload = _payload(out.rptDevAudit)
-    assert payload["status"] == "待确认"
-    assert len(payload["equipment"]) == 1
-    assert payload["lims_status"] == "success"
+    assert payload["label"] == "仪器有效性审核"
+    assert payload["status"] == "不通过"
+    details = payload["details"]
+    assert isinstance(details, list) and len(details) == 2
+    assert details[0]["index"] == 1
+    assert details[0]["reviewContent"] == "混凝土回弹仪（ZDJC-IV-FJ0368）"
+    assert details[0]["checkDate"] == "2023-07-15"
+    assert details[0]["validityDate"] == "2024-06-30"
+    assert details[0]["subStatus"] == "有效"
+    assert details[1]["index"] == 2
+    assert details[1]["reviewContent"] == "电子天平（ZDJC-IV-FJ0369）"
+    assert details[1]["validityDate"] == "2023-01-05"
+    assert details[1]["subStatus"] == "无效"
+    assert "无效 1 台" in payload["overall_summary"]
 
 
 def test_rpt_instrument_audit_no_origin_is_pass() -> None:

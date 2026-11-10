@@ -723,23 +723,40 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
     dev_tag = str(dev_obj.get("label", "") or "仪器有效性审核").strip()
     dev_status = str(dev_obj.get("status", "") or "").strip()
-    review = dev_obj.get("instrument_review")
-    if dev_status == "不通过" and isinstance(review, list):
-        for item in review:
-            if not isinstance(item, dict):
+    raw_dev_details: Any = dev_obj.get("details")
+    dev_detail_rows: List[Dict[str, Any]] = (
+        [row for row in raw_dev_details if isinstance(row, dict)] if isinstance(raw_dev_details, list) else []
+    )
+    if dev_status == "不通过":
+        issues_before: int = len(issues)
+        # 新契约：details[{index,reviewContent,checkDate,validityDate,subStatus(有效/无效),summary}]
+        for row in dev_detail_rows:
+            if str(row.get("subStatus", "") or "").strip() != "无效":
                 continue
-            name = str(item.get("instrument_name", "") or "").strip()
-            code = str(item.get("instrument_id", "") or "").strip()
-            summary = str(item.get("summary", "") or "").strip()
-            adapt = str(item.get("adapt", "") or "").strip()
-            calibration = str(item.get("calibration_status", "") or "").strip()
-            if adapt == "适配" and calibration == "有效期内":
-                continue
-            label = f"{name}({code})" if name and code else (name or code)
-            detail = summary or f"适配性：{adapt or '未提供'}，校准状态：{calibration or '未提供'}"
-            body = f"{label}：{detail}" if label else detail
-            issues.append(f"{dev_tag}｜{body}")
-        if not issues:
+            content: str = str(row.get("reviewContent", "") or "").strip() or "未知仪器"
+            validity_date: str = str(row.get("validityDate", "") or "").strip()
+            detail_text: str = str(row.get("summary", "") or "").strip()
+            if not detail_text:
+                detail_text = f"检定无效，检定有效期：{validity_date}" if validity_date else "检定无效"
+            issues.append(f"{dev_tag}｜{content}：{detail_text}")
+        # 兼容旧契约：instrument_review[] 承载适配性与校准状态
+        review = dev_obj.get("instrument_review")
+        if len(issues) == issues_before and isinstance(review, list):
+            for item in review:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("instrument_name", "") or "").strip()
+                code = str(item.get("instrument_id", "") or "").strip()
+                summary = str(item.get("summary", "") or "").strip()
+                adapt = str(item.get("adapt", "") or "").strip()
+                calibration = str(item.get("calibration_status", "") or "").strip()
+                if adapt == "适配" and calibration == "有效期内":
+                    continue
+                label = f"{name}({code})" if name and code else (name or code)
+                detail = summary or f"适配性：{adapt or '未提供'}，校准状态：{calibration or '未提供'}"
+                body = f"{label}：{detail}" if label else detail
+                issues.append(f"{dev_tag}｜{body}")
+        if len(issues) == issues_before:
             issues.append(f"{dev_tag}｜{str(dev_obj.get('overall_summary', '') or '仪器有效性审核不通过')}")
     elif dev_status in ("待确认", "需确认", "不合规"):
         pending = True
