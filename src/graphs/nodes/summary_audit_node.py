@@ -24,6 +24,7 @@ DIM_COVER = "封面内容审核"
 DIM_FORMAT = "文档内容格式审核"
 DIM_CONTEXT = "上下文一致性审核"
 DIM_ENTRUST = "委托单基础信息一致性审核"
+DIM_ENTRUST_PARAM = "委托单检测项目参数一致性审核"
 DIM_ENTRUST_SAMPLE = "委托单样品信息一致性审核"
 DIM_RECORD = "原始记录一致性审核"
 DIM_DATE = "报告日期逻辑审核"
@@ -45,7 +46,8 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "originContextAudit": "原始记录内容审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
     "rptDataAudit": "报告结果一致性审核",
-    "entrustAudit": "委托单基础信息一致性审核",
+    "entrustContextAudit": "委托单基础信息一致性审核",
+    "entrustParamAudit": "委托单检测项目参数一致性审核",
     "entrustSampleAudit": "委托单样品信息一致性审核",
 }
 _TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
@@ -1278,7 +1280,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     origin_dev_raw: str = collapse_grouped_payload(state.originDevAudit)
     rpt_date_raw: str = str(state.rptDateAudit or "").strip()
     rpt_data_raw: str = collapse_grouped_payload(state.rptDataAudit)
-    entrust_raw: str = collapse_grouped_payload(state.entrustAudit)
+    entrust_context_raw: str = collapse_grouped_payload(state.entrustContextAudit)
+    entrust_param_raw: str = collapse_grouped_payload(state.entrustParamAudit)
     entrust_sample_raw: str = collapse_grouped_payload(state.entrustSampleAudit)
 
     # 编码规则审核结果（两侧 JSON）：派生问题清单
@@ -1356,7 +1359,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_COVER, cover_dim),
         ("基础信息审核", DIM_FORMAT, format_dim),
         ("基础信息审核", DIM_CONTEXT, _parse_content_audit(state.rptContextAudit)),
-        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(entrust_raw)),
+        ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(entrust_context_raw)),
+        ("多源数据审核", DIM_ENTRUST_PARAM, _parse_crosscheck_audit(entrust_param_raw)),
         ("多源数据审核", DIM_ENTRUST_SAMPLE, _parse_crosscheck_audit(entrust_sample_raw)),
         ("多源数据审核", DIM_RECORD, record_dim),
         ("多源数据审核", DIM_ORIGIN_STANDARD, origin_std_dim),
@@ -1465,7 +1469,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         state.rptContextAudit,
         state.rptCoverAudit,
         state.rptNoAudit,
-        state.entrustAudit,
+        state.entrustContextAudit,
+        state.entrustParamAudit,
         state.entrustSampleAudit,
     )
     if failure_hint:
@@ -1492,7 +1497,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptDevAudit=str(state.rptDevAudit or ""),
         originJudgAudit=_ensure_label(state.originJudgAudit, _OUTPUT_LABELS["originJudgAudit"]),
         originTepAudit=tep_payload,
-        entrustAudit=_ensure_label(state.entrustAudit, _OUTPUT_LABELS["entrustAudit"]),
+        entrustContextAudit=_ensure_label(state.entrustContextAudit, _OUTPUT_LABELS["entrustContextAudit"]),
+        entrustParamAudit=_ensure_label(state.entrustParamAudit, _OUTPUT_LABELS["entrustParamAudit"]),
         entrustSampleAudit=_ensure_label(state.entrustSampleAudit, _OUTPUT_LABELS["entrustSampleAudit"]),
         InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),

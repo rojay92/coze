@@ -90,7 +90,8 @@ class OriginReviewGroup(BaseModel):
 class EntrustReviewGroup(BaseModel):
     """委托单审核分组（对应「entrust 开头 + Audit 结尾」的输出变量）"""
 
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（JSON 字符串）")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串）")
 
 
@@ -148,7 +149,8 @@ class GlobalState(BaseModel):
     # ---- 基础信息审核 ----
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
     # ---- 多源数据审核 ----
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 7 个基础信息固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）对报告/原始记录/委托单三方逐份比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项")
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status(通过/不通过，取各条最差) + details[{index 全局连续序号,reviewContent(日期逻辑规则名称),reviewValue(实际日期对，来源于原始记录时标注「原始记录《文件名》」),subStatus(通过/不通过),summary(不通过原因/通过说明)}]；拿报告日期逐份与各份原始记录日期比对，明细按序号连续拼接，仅两端日期都可解析的规则才输出）")
     originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
@@ -191,7 +193,8 @@ class GlobalState(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label=仪器有效性审核 + status(通过/不通过) + details[{index,reviewContent(仪器名称（仪器编号）),checkDate(检测日期),validityDate(检定有效期),subStatus(有效/无效),summary}]；由仪器获取(LIMS)节点按 LIMS 台账逐台生成，任一设备无效即不通过，LIMS 无数据或接口失败时 details 为空并按通过处理（不阻断），失败原因仅记录运行日志）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]）")
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
@@ -484,7 +487,8 @@ class EntrustConsistencyInput(BaseModel):
 
 class EntrustConsistencyOutput(BaseModel):
     """委托单基础信息一致性审核节点输出"""
-    entrustAudit: str = Field(..., description="委托单基础信息一致性审核结果（JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 7 个基础信息固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
+    entrustContextAudit: str = Field(..., description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(..., description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
 
 
 class RecordCrosscheckInput(BaseModel):
@@ -643,7 +647,8 @@ class StageBasicSplitInput(BaseModel):
 
 class StageMultiSplitInput(BaseModel):
     """多源数据审核分组节点输入"""
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 7 个基础信息固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status + details[index,reviewContent,reviewValue,subStatus,summary]）")
 
 
@@ -705,7 +710,8 @@ class SummaryAuditInput(BaseModel):
     reportText: str = Field(default="", description="报告全文文本（用于按「检测依据」章节原文抽取标准清单）")
     rptContextAudit: str = Field(default="", description='报告上下文一致性审核结果（JSON 字符串：{"label":"报告上下文一致性审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
     # 多源数据审核（4 个子维度）
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 7 个基础信息固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status + details[index,reviewContent,reviewValue,subStatus,summary]；reviewValue 中来源于原始记录的日期带「原始记录《文件名》」标注）")
@@ -745,7 +751,8 @@ class SummaryAuditOutput(BaseModel):
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label=仪器有效性审核 + status(通过/不通过) + details[{index,reviewContent(仪器名称（仪器编号）),checkDate(检测日期),validityDate(检定有效期),subStatus(有效/无效),summary}]；由仪器获取(LIMS)节点按 LIMS 台账逐台生成，任一设备无效即不通过，LIMS 无数据或接口失败时 details 为空并按通过处理（不阻断），失败原因仅记录运行日志）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果（7 个基础信息字段，JSON 字符串）")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（10 个样品信息字段，按原始记录份数平铺，JSON 字符串）")
     InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
@@ -961,7 +968,8 @@ class OutputGroupInput(BaseModel):
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果")
     originTepAudit: str = Field(default="", description="原始记录温湿度逻辑性审核结果")
     originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
-    entrustAudit: str = Field(default="", description="委托单基础信息一致性审核结果")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label + status + details[index,reviewContent,rptReviewValue,originReviewValue,entrustReviewValue,subStatus,summary]）")
 
 

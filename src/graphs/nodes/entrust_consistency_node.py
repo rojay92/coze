@@ -1,4 +1,4 @@
-"""审核节点：委托单基础信息一致性审核（报告/原始记录逐份/委托单三方按 7 个基础信息字段比对）"""
+"""审核节点：委托单基础信息一致性审核（报告/原始记录逐份/委托单三方按 7 个字段比对，拆为「基础信息 5 项」与「检测项目参数 2 项」两路输出）"""
 import json
 import logging
 from typing import Any, Dict, List, Tuple
@@ -13,9 +13,10 @@ from graphs.nodes._entrust_compare import FieldSources, build_payload, origin_vi
 
 logger = logging.getLogger(__name__)
 
-# 基础信息字段清单（样品信息 10 字段已迁至「委托单样品信息一致性审核」节点）
+# 字段清单拆分（样品信息 10 字段已迁至「委托单样品信息一致性审核」节点）
 # (展示字段名, 各侧取值候选键路径)。路径支持点号取嵌套字段（sample 为数组时自动展开）
-_BASIC_FIELD_SOURCES: FieldSources = (
+# ① 基础信息 5 项 → entrustContextAudit
+_CONTEXT_FIELD_SOURCES: FieldSources = (
     (
         "工程名称",
         {
@@ -56,6 +57,10 @@ _BASIC_FIELD_SOURCES: FieldSources = (
             "entrust": ("supervisionUnit", "监理单位"),
         },
     ),
+)
+
+# ② 检测项目 + 检测参数 2 项 → entrustParamAudit
+_PARAM_FIELD_SOURCES: FieldSources = (
     (
         "检测项目",
         {
@@ -74,13 +79,14 @@ _BASIC_FIELD_SOURCES: FieldSources = (
     ),
 )
 
-_OUTPUT_LABEL: str = "委托单基础信息一致性审核"
+_CONTEXT_LABEL: str = "委托单基础信息一致性审核"
+_PARAM_LABEL: str = "委托单检测项目参数一致性审核"
 
 
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单基础信息一致性审核
-    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个基础信息固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数）逐项比对，输出 entrustAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个固定字段逐项比对，并拆成两个输出变量：① entrustContextAudit（label=委托单基础信息一致性审核）覆盖 5 项——工程名称、委托单位、建设单位、施工单位、监理单位；② entrustParamAudit（label=委托单检测项目参数一致性审核）覆盖 2 项——检测项目、检测参数。两变量格式一致（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]），details 均按「原始记录份数 × 字段」平铺、index 各自从 1 连续；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）
     integrations: LIMS系统数据获取
     """
     ctx = runtime.context
@@ -95,12 +101,19 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
 
     origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     views: List[Tuple[int, str, Dict[str, Any]]] = origin_views(origin_items)
-    payload: Dict[str, Any] = build_payload(sd, esd, views, _BASIC_FIELD_SOURCES, _OUTPUT_LABEL)
+
+    context_payload: Dict[str, Any] = build_payload(sd, esd, views, _CONTEXT_FIELD_SOURCES, _CONTEXT_LABEL)
+    param_payload: Dict[str, Any] = build_payload(sd, esd, views, _PARAM_FIELD_SOURCES, _PARAM_LABEL)
 
     logger.info(
-        "委托单基础信息一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",
+        "委托单基础信息一致性审核完成：原始记录 %d 份；entrustContextAudit 明细 %d 条/结论 %s；entrustParamAudit 明细 %d 条/结论 %s",
         len(origin_items),
-        len(payload["details"]),
-        payload["status"],
+        len(context_payload["details"]),
+        context_payload["status"],
+        len(param_payload["details"]),
+        param_payload["status"],
     )
-    return EntrustConsistencyOutput(entrustAudit=json.dumps(payload, ensure_ascii=False))
+    return EntrustConsistencyOutput(
+        entrustContextAudit=json.dumps(context_payload, ensure_ascii=False),
+        entrustParamAudit=json.dumps(param_payload, ensure_ascii=False),
+    )

@@ -60,7 +60,8 @@ def output_group_node(
         originDateAudit=state.originDateAudit,
     )
     entrust_review = EntrustReviewGroup(
-        entrustAudit=state.entrustAudit,
+        entrustContextAudit=state.entrustContextAudit,
+        entrustParamAudit=state.entrustParamAudit,
         entrustSampleAudit=state.entrustSampleAudit,
     )
 

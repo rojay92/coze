@@ -1,19 +1,21 @@
-"""委托单基础信息一致性审核：7 个基础信息字段三方比对规则单测（details 契约）"""
+"""委托单基础信息一致性审核：7 个字段三方比对规则单测（拆分为 entrustContextAudit 5 项 + entrustParamAudit 2 项）"""
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from graphs.state import EntrustConsistencyInput, OriginBaseDataItem
 from graphs.nodes.entrust_consistency_node import entrust_consistency_node
 
-_BASIC_FIELDS = {
+# 基础信息 5 项 → entrustContextAudit
+_CONTEXT_FIELDS = {
     "工程名称",
     "委托单位",
     "建设单位",
     "施工单位",
     "监理单位",
-    "检测项目",
-    "检测参数",
 }
+# 检测项目 + 检测参数 2 项 → entrustParamAudit
+_PARAM_FIELDS = {"检测项目", "检测参数"}
+_BASIC_FIELDS = _CONTEXT_FIELDS | _PARAM_FIELDS
 # 已迁至「委托单样品信息一致性审核」的字段，不应再出现在本节点的 details 中
 _MIGRATED_SAMPLE_FIELDS = {
     "样品名称",
@@ -33,12 +35,12 @@ class _DummyRuntime:
     context = None
 
 
-def _call(
+def _call_both(
     report: Dict[str, Any],
     entrust: Dict[str, Any],
     origins: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    """调用节点并返回解析后的 entrustAudit（顶层 label/status/details）"""
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """调用节点并返回解析后的 (entrustContextAudit, entrustParamAudit)"""
     origin_items = [
         OriginBaseDataItem(fileIndex=index + 1, fileName=f"origin_{index + 1}.pdf", fileData=data)
         for index, data in enumerate(origins if origins is not None else [])
@@ -48,9 +50,34 @@ def _call(
         None,  # type: ignore[arg-type]
         _DummyRuntime(),  # type: ignore[arg-type]
     )
-    payload: Any = json.loads(out.entrustAudit)
-    assert isinstance(payload, dict)
-    return payload
+    context_payload: Any = json.loads(out.entrustContextAudit)
+    param_payload: Any = json.loads(out.entrustParamAudit)
+    assert isinstance(context_payload, dict)
+    assert isinstance(param_payload, dict)
+    return context_payload, param_payload
+
+
+def _call(
+    report: Dict[str, Any],
+    entrust: Dict[str, Any],
+    origins: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """调用节点并返回两个输出合并后的视图（label/status 取两路最差，details 重排 index）
+
+    仅用于「按字段逐个断言」的用例；拆分契约本身由 test_outputs_split_* 系列用例覆盖。
+    """
+    context_payload, param_payload = _call_both(report, entrust, origins)
+    merged_details: List[Dict[str, Any]] = []
+    for payload in (context_payload, param_payload):
+        details = payload.get("details")
+        if isinstance(details, list):
+            for row in details:
+                if isinstance(row, dict):
+                    merged_details.append(dict(row))
+    for position, row in enumerate(merged_details, start=1):
+        row["index"] = position
+    status = "不通过" if "不通过" in (context_payload.get("status"), param_payload.get("status")) else "通过"
+    return {"label": context_payload.get("label"), "status": status, "details": merged_details}
 
 
 def _run(report: Dict[str, Any], origin: Dict[str, Any], entrust: Dict[str, Any]) -> Dict[str, Any]:
@@ -226,3 +253,87 @@ def test_origin_file_without_data_marks_not_exist() -> None:
     rows = _by_content(payload)
     assert rows["工程名称"]["originReviewValue"] == "原始记录文件不存在（origin_1.pdf）"
     assert rows["工程名称"]["subStatus"] == "一致"
+
+
+def _full_sides(param_entrust: str = "抗压强度") -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """三方都提供全部 7 个字段的样例数据（参数值可注入差异）"""
+    report: Dict[str, Any] = {
+        "engName": "XX工程",
+        "entrustUnit": "委托单位A",
+        "buildUnit": "建设单位A",
+        "constructionUnit": "施工单位A",
+        "supervisionUnit": "监理单位A",
+        "archivesName": [{"name": "混凝土抗压强度"}],
+        "paramName": "抗压强度",
+    }
+    origin: Dict[str, Any] = dict(report)
+    entrust: Dict[str, Any] = {
+        "engNameNew": "XX工程",
+        "entrustUnit": "委托单位A",
+        "buildUnit": "建设单位A",
+        "constructionUnit": "施工单位A",
+        "supervisionUnit": "监理单位A",
+        "parName": "混凝土抗压强度",
+        "testParams": param_entrust,
+    }
+    return report, origin, entrust
+
+
+def test_outputs_split_into_context_and_param() -> None:
+    """输出拆分：entrustContextAudit 固定 5 项、entrustParamAudit 固定 2 项，label 各自独立"""
+    report, origin, entrust = _full_sides()
+    context_payload, param_payload = _call_both(report, entrust, [origin])
+
+    assert context_payload["label"] == "委托单基础信息一致性审核"
+    assert param_payload["label"] == "委托单检测项目参数一致性审核"
+    assert {row["reviewContent"] for row in context_payload["details"]} == _CONTEXT_FIELDS
+    assert {row["reviewContent"] for row in param_payload["details"]} == _PARAM_FIELDS
+    assert len(context_payload["details"]) == 5
+    assert len(param_payload["details"]) == 2
+    assert context_payload["status"] == "通过"
+    assert param_payload["status"] == "通过"
+
+
+def test_param_issue_does_not_affect_context_status() -> None:
+    """检测参数不一致只落在 entrustParamAudit，entrustContextAudit 仍为通过"""
+    report, origin, entrust = _full_sides(param_entrust="回弹值")
+    context_payload, param_payload = _call_both(report, entrust, [origin])
+
+    param_rows = _by_content(param_payload)
+    assert param_rows["检测参数"]["subStatus"] == "不一致"
+    assert param_payload["status"] == "不通过"
+    assert context_payload["status"] == "通过"
+    assert all(row["subStatus"] == "一致" for row in context_payload["details"])
+
+
+def test_context_issue_does_not_affect_param_status() -> None:
+    """基础信息不一致只落在 entrustContextAudit，entrustParamAudit 仍为通过"""
+    report, origin, entrust = _full_sides()
+    report["buildUnit"] = "建设单位B"
+    context_payload, param_payload = _call_both(report, entrust, [origin])
+
+    context_rows = _by_content(context_payload)
+    assert context_rows["建设单位"]["subStatus"] == "不一致"
+    assert context_payload["status"] == "不通过"
+    assert param_payload["status"] == "通过"
+
+
+def test_both_outputs_index_start_from_one() -> None:
+    """两路 details 的 index 各自从 1 连续（互不串联）"""
+    report, origin, entrust = _full_sides(param_entrust="回弹值")
+    context_payload, param_payload = _call_both(report, entrust, [origin])
+
+    assert [row["index"] for row in context_payload["details"]] == [1, 2, 3, 4, 5]
+    assert [row["index"] for row in param_payload["details"]] == [1, 2]
+
+
+def test_outputs_cover_seven_fields_without_overlap() -> None:
+    """两路输出字段集合互不相交，并集恰为 7 个固定字段"""
+    report, origin, entrust = _full_sides()
+    context_payload, param_payload = _call_both(report, entrust, [origin])
+
+    context_fields = {row["reviewContent"] for row in context_payload["details"]}
+    param_fields = {row["reviewContent"] for row in param_payload["details"]}
+    assert context_fields.isdisjoint(param_fields)
+    assert context_fields | param_fields == _BASIC_FIELDS
+    assert len(context_fields | param_fields) == 7

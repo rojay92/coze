@@ -1,7 +1,7 @@
 """委托单三方比对公共内核：报告 / 原始记录（逐份）/ 委托单按字段清单逐项比对
 
 被两个节点共用（字段清单由调用方传入，比对口径只保留这一份实现）：
-- `entrust_consistency_node`：基础信息 7 字段 → `entrustAudit`
+- `entrust_consistency_node`：基础信息 5 项 → `entrustContextAudit`；检测项目参数 2 项 → `entrustParamAudit`
 - `stage_multi_entrust_sync_node`：样品信息 10 字段 → `entrustSampleAudit`
 
 口径约定：
