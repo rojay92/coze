@@ -250,6 +250,7 @@ def test_graph_output_fields_have_producer() -> None:
         "originDevAudit",
         "originJudgAudit",
         "originTepAudit",
+        "originDateAudit",
     }
     assert set(EntrustReviewGroup.model_fields) == {"entrustAudit"}
     # 对外输出契约统一为 JSON 字符串（含原为 dict 的资质范围审核结果）
@@ -327,6 +328,30 @@ def test_extract_branch_topology() -> None:
         "cover_extract",
     }
     assert not hasattr(graph_module, "route_after_number_extract")
+
+
+def test_multi_audit_topology() -> None:
+    """报告日期逻辑审核迁到报告结果一致性审核之后；原始记录日期逻辑审核位于温湿度审核之前；
+    报告结果一致性审核的透传节点已删除。"""
+    graph_module = _import_graph()
+    edges = {tuple(edge) for edge in graph_module.builder.edges}
+    assert ("rpt_data_audit", "rpt_date_logic_audit") in edges
+    assert ("stage_multi_split", "rpt_date_logic_audit") not in edges
+    assert ("stage_multi_split", "date_logic_audit") not in edges
+    assert ("stage_multi_split", "origin_date_logic_audit") in edges
+    assert ("origin_date_logic_audit", "record_crosscheck") in edges
+    assert ("date_logic_audit", "record_crosscheck") not in edges
+    assert ("rpt_data_audit", "stage_multi_data_sync") not in edges
+
+    waiting: Dict[str, Set[str]] = {}
+    for sources, target in graph_module.builder.waiting_edges:
+        waiting.setdefault(target, set()).update(sources)
+    assert waiting.get("join_multi") == {
+        "rpt_date_logic_audit",
+        "record_crosscheck",
+        "stage_multi_entrust_sync",
+        "rpt_standard_audit",
+    }
 
 
 def test_summary_conflict_notice_not_blocking() -> None:

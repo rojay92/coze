@@ -57,6 +57,7 @@ def output_group_node(
         originDevAudit=state.originDevAudit,
         originJudgAudit=state.originJudgAudit,
         originTepAudit=state.originTepAudit,
+        originDateAudit=state.originDateAudit,
     )
     entrust_review = EntrustReviewGroup(entrustAudit=state.entrustAudit)
 

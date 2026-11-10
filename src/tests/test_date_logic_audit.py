@@ -1,18 +1,19 @@
-"""日期逻辑审核节点（date_logic_audit）行为约束
+"""报告日期逻辑审核节点（rpt_date_logic_audit）行为约束
 
 覆盖：
 1) 取值只用 reportData / originRecordData / entrustData 三份结构化数据（报告优先，其次原始记录，再次委托单），
    报告正文入参 reportText 已移除；
 2) 只有规则两端日期都可解析才纳入审核，缺失规则不输出 skipped_rules；
 3) 一条可比规则都没有时判「通过」，并在 tsummary 说明本次不进行日期逻辑审核；
-4) 委托日期（来自委托单）参与 R6/R7/R8 三条先后逻辑规则。
+4) 委托日期（来自委托单）参与 R6/R7/R8 三条先后逻辑规则；
+5) label 固定为「报告日期逻辑性审核」。
 """
 import json
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from graphs.nodes.date_logic_audit_node import date_logic_audit_node
-from graphs.state import DateLogicAuditInput, OriginBaseDataItem
+from graphs.nodes.rpt_date_logic_audit_node import rpt_date_logic_audit_node
+from graphs.state import OriginBaseDataItem, RptDateLogicAuditInput
 
 
 def _run(
@@ -25,8 +26,8 @@ def _run(
         origin_base = [
             OriginBaseDataItem(fileIndex=1, fileName="origin_1.pdf", fileData=origin_record_data)
         ]
-    output = date_logic_audit_node(
-        DateLogicAuditInput(
+    output = rpt_date_logic_audit_node(
+        RptDateLogicAuditInput(
             reportData=report_data,
             originBaseData=origin_base,
             entrustData=entrust_data or {},
@@ -40,6 +41,7 @@ def _run(
         assert isinstance(items, list) and len(items) == 1
         single: Any = items[0]
         assert isinstance(single, dict)
+        assert payload.get("label") == "报告日期逻辑性审核"
         return single
     return payload
 
@@ -108,7 +110,7 @@ def test_violation_detected_and_suggested() -> None:
 
 def test_report_text_input_removed_and_three_sources_available() -> None:
     """reportText 入参已删除，originBaseData（按文件分组）/ entrustData 已加入"""
-    fields = DateLogicAuditInput.model_fields
+    fields = RptDateLogicAuditInput.model_fields
     assert "reportText" not in fields
     assert "reportData" in fields
     assert "originBaseData" in fields

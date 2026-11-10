@@ -25,7 +25,8 @@ DIM_FORMAT = "文档内容格式审核"
 DIM_CONTEXT = "上下文一致性审核"
 DIM_ENTRUST = "委托单一致性审核"
 DIM_RECORD = "原始记录一致性审核"
-DIM_DATE = "日期逻辑审核"
+DIM_DATE = "报告日期逻辑审核"
+DIM_ORIGIN_DATE = "原始记录日期逻辑审核"
 DIM_RESULT = "报告结果一致性审核"
 DIM_INSTRUMENT = "仪器适配与超期审核"
 DIM_STANDARD = "标准适配及废止审核"
@@ -39,7 +40,7 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "rptNoAudit": "报告编号合规性审核",
     "originNoAudit": "原始记录编号合规性审核",
     "originStdAudit": "原始记录检测标准一致性审核",
-    "rptDateAudit": "日期逻辑性审核",
+    "rptDateAudit": "报告日期逻辑性审核",
     "originContextAudit": "原始记录内容审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
     "rptDataAudit": "报告结果一致性审核",
@@ -1293,6 +1294,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_RECORD, record_dim),
         ("多源数据审核", DIM_ORIGIN_STANDARD, origin_std_dim),
         ("多源数据审核", DIM_DATE, _parse_date_audit(rpt_date_raw)),
+        ("多源数据审核", DIM_ORIGIN_DATE, _parse_date_audit(state.originDateAudit)),
         ("多源数据审核", DIM_RESULT, _parse_result_audit(rpt_data_raw)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
