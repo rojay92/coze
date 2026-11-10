@@ -252,7 +252,7 @@ def test_graph_output_fields_have_producer() -> None:
         "originTepAudit",
         "originDateAudit",
     }
-    assert set(EntrustReviewGroup.model_fields) == {"entrustAudit"}
+    assert set(EntrustReviewGroup.model_fields) == {"entrustAudit", "entrustSampleAudit"}
     # 对外输出契约统一为 JSON 字符串（含原为 dict 的资质范围审核结果）
     assert RptReviewGroup.model_fields["rptQualificationAudit"].annotation is str
 

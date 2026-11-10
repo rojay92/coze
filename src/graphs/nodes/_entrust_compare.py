@@ -1,0 +1,283 @@
+"""委托单三方比对公共内核：报告 / 原始记录（逐份）/ 委托单按字段清单逐项比对
+
+被两个节点共用（字段清单由调用方传入，比对口径只保留这一份实现）：
+- `entrust_consistency_node`：基础信息 7 字段 → `entrustAudit`
+- `stage_multi_entrust_sync_node`：样品信息 10 字段 → `entrustSampleAudit`
+
+口径约定：
+1. 某侧整份数据缺失 → 该侧取值写「报告/原始记录/委托单文件不存在」，该子项按**一致**处理；
+2. 某侧有数据但字段缺失 → 该侧取值写「未提取到」，该子项判**不一致**；
+3. 三方均无该字段（且无缺侧）→ **不产出**该子项；
+4. 多值字段按分隔符拆分、归一化后按集合比对；原始记录侧展示值统一带「（文件名）」。
+"""
+import re
+import unicodedata
+from typing import Any, Dict, List, Sequence, Tuple
+
+from graphs.state import OriginBaseDataItem
+from graphs.nodes._audit_utils import has_content
+
+# 字段清单类型：(展示字段名, {侧标识: 取值候选键路径元组})
+FieldSources = Tuple[Tuple[str, Dict[str, Tuple[str, ...]]], ...]
+
+# 侧标识 → 展示名
+_SIDE_LABEL: Dict[str, str] = {"report": "报告", "origin": "原始记录", "entrust": "委托单"}
+_SIDES: Tuple[str, ...] = ("report", "origin", "entrust")
+
+# 「没有提取到」的占位值：/ 与 \（含全角）
+_BLANK_MARKERS = frozenset({"/", "\\", "／", "＼"})
+
+# 多值字段的分隔符（同一份文档里多值写法差异按集合比对）
+_MULTI_SEPARATORS = re.compile(r"[、,，;；|\n]+")
+
+# 整侧数据缺失时写入子项取值中的文案
+_SIDE_MISSING_TEXT: Dict[str, str] = {
+    "report": "报告文件不存在",
+    "origin": "原始记录文件不存在",
+    "entrust": "委托单文件不存在",
+}
+
+# 结论取值：子项只有一致/不一致，整体只有通过/不通过
+_SUB_SAME: str = "一致"
+_SUB_DIFF: str = "不一致"
+STATUS_PASS: str = "通过"
+STATUS_FAIL: str = "不通过"
+
+
+def _is_blank_marker(text: Any) -> bool:
+    """判断取值是否为「没有数据」的占位符（/ 或 \\）"""
+    return str(text or "").strip() in _BLANK_MARKERS
+
+
+def _pluck(obj: Any, path: str) -> List[Any]:
+    """按点号路径取值，支持数组自动展开（如 sample.sampleName）"""
+    current: List[Any] = [obj]
+    for part in path.split("."):
+        nxt: List[Any] = []
+        for node in current:
+            if isinstance(node, dict) and part in node:
+                nxt.append(node.get(part))
+            elif isinstance(node, list):
+                for item in node:
+                    if isinstance(item, dict) and part in item:
+                        nxt.append(item.get(part))
+        current = nxt
+        if not current:
+            return []
+    return current
+
+
+def _texts(value: Any) -> List[str]:
+    """把任意取值摊平成字符串列表（对象优先取名称类子键）"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, bool):
+        return ["是" if value else "否"]
+    if isinstance(value, (int, float)):
+        return [str(value)]
+    if isinstance(value, dict):
+        for key in ("name", "code", "value", "label", "text"):
+            if key in value:
+                return _texts(value.get(key))
+        texts: List[str] = []
+        for item in value.values():
+            texts.extend(_texts(item))
+        return texts
+    if isinstance(value, (list, tuple)):
+        texts = []
+        for item in value:
+            texts.extend(_texts(item))
+        return texts
+    return [str(value)]
+
+
+def _side_texts(obj: Dict[str, Any], paths: Sequence[str]) -> Tuple[bool, List[str]]:
+    """取某一份文档中该字段的取值
+
+    返回 (是否有数据, 取值列表)：
+    - 键不存在 → 没有数据
+    - 取值为 "/"、"\\" → 视为没有数据（继续尝试下一个候选键）
+    - 取值为空字符串 → 视为**有数据**（按约定的口径）
+    """
+    for path in paths:
+        raw_values: List[Any] = _pluck(obj, path)
+        if not raw_values:
+            continue
+        texts: List[str] = []
+        for raw in raw_values:
+            texts.extend(_texts(raw))
+        kept: List[str] = [text.strip() for text in texts if not _is_blank_marker(text)]
+        if not kept:
+            continue
+        return True, kept
+    return False, []
+
+
+def _norm_token(text: str) -> str:
+    """单值归一：全角转半角、去空白、小写；纯数字统一为数值写法"""
+    token: str = unicodedata.normalize("NFKC", str(text or "")).strip()
+    token = re.sub(r"\s+", "", token).lower()
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", token):
+        try:
+            return f"{float(token):g}"
+        except ValueError:
+            return token
+    return token
+
+
+def _norm_values(values: Sequence[str]) -> List[str]:
+    """多值归一：按常见分隔符拆分后去重排序，用于集合比对"""
+    tokens: List[str] = []
+    for value in values:
+        for part in _MULTI_SEPARATORS.split(value):
+            token: str = _norm_token(part)
+            if token and token not in tokens:
+                tokens.append(token)
+    return sorted(tokens)
+
+
+def _display(values: Sequence[str]) -> str:
+    """展示原文取值（去重保序，空值显示为「空」）"""
+    shown: List[str] = []
+    for value in values:
+        text: str = str(value or "").strip()
+        if text and text not in shown:
+            shown.append(text)
+    if not shown:
+        return "空"
+    return "、".join(shown)
+
+
+def origin_views(items: Sequence[OriginBaseDataItem]) -> List[Tuple[int, str, Dict[str, Any]]]:
+    """构造原始记录视图：无原始记录入参时给一个缺位视图，保证三方仍比对一次"""
+    views: List[Tuple[int, str, Dict[str, Any]]] = []
+    for item in items:
+        file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
+        views.append((item.fileIndex, str(item.fileName or "").strip(), file_data))
+    if not views:
+        views.append((0, "", {}))
+    return views
+
+
+def _side_display(side: str, values: Tuple[bool, List[str]], exists: bool, file_name: str) -> str:
+    """单侧展示值：整侧缺数据 → 「XX文件不存在」；有数据但字段缺失 → 「未提取到」"""
+    if not exists:
+        if side == "origin" and file_name:
+            return f"{_SIDE_MISSING_TEXT[side]}（{file_name}）"
+        return _SIDE_MISSING_TEXT[side]
+    if values[0]:
+        return _display(values[1])
+    return "未提取到"
+
+
+def _detail_entry(
+    label: str,
+    values: Dict[str, Tuple[bool, List[str]]],
+    side_exists: Dict[str, bool],
+    file_name: str,
+) -> Dict[str, Any] | None:
+    """产出单条明细（「原始记录份数 × 字段」平铺），三方均无该字段时返回 None（不审核）"""
+    missing_file_sides: List[str] = [side for side in _SIDES if not side_exists[side]]
+    present_sides: List[str] = [side for side in _SIDES if values[side][0]]
+    if not missing_file_sides and not present_sides:
+        return None
+
+    report_text: str = _side_display("report", values["report"], side_exists["report"], file_name)
+    origin_text: str = _side_display("origin", values["origin"], side_exists["origin"], file_name)
+    entrust_text: str = _side_display("entrust", values["entrust"], side_exists["entrust"], file_name)
+    # 原始记录侧展示值需要带上所在文件名，便于定位到具体文件
+    if side_exists["origin"] and values["origin"][0] and file_name:
+        origin_text = f"{origin_text}（{file_name}）"
+
+    sub_status: str
+    summary: str
+    if missing_file_sides:
+        missing_text: str = "、".join(
+            _SIDE_MISSING_TEXT[side] + (f"（{file_name}）" if side == "origin" and file_name else "")
+            for side in missing_file_sides
+        )
+        sub_status = _SUB_SAME
+        summary = f"{missing_text}，该侧未提供数据，未参与「{label}」比对，按一致处理"
+    elif len(present_sides) < len(_SIDES):
+        missing_names: str = "、".join(_SIDE_LABEL[side] for side in _SIDES if not values[side][0])
+        sub_status = _SUB_DIFF
+        summary = f"{missing_names}未提取到「{label}」数据，判为不一致"
+    else:
+        base: List[str] = _norm_values(values[present_sides[0]][1])
+        diff_sides: List[str] = [
+            side for side in present_sides[1:] if _norm_values(values[side][1]) != base
+        ]
+        if diff_sides:
+            detail: str = "、".join(
+                f"{_SIDE_LABEL[side]}「{_display(values[side][1])}」"
+                + (f"（{file_name}）" if side == "origin" and file_name else "")
+                for side in _SIDES
+            )
+            sub_status = _SUB_DIFF
+            summary = f"三方取值不一致：{detail}"
+        else:
+            sub_status = _SUB_SAME
+            summary = f"三方一致（{_display(values[present_sides[0]][1])}）"
+
+    return {
+        "reviewContent": label,
+        "rptReviewValue": report_text,
+        "originReviewValue": origin_text,
+        "entrustReviewValue": entrust_text,
+        "subStatus": sub_status,
+        "summary": summary,
+    }
+
+
+def build_details(
+    report_data: Dict[str, Any],
+    entrust_data: Dict[str, Any],
+    views: Sequence[Tuple[int, str, Dict[str, Any]]],
+    fields: FieldSources,
+) -> List[Dict[str, Any]]:
+    """按「原始记录份数 × 字段清单」产出全部明细（index 由 build_payload 统一补齐）"""
+    entries: List[Dict[str, Any]] = []
+    for _file_index, file_name, origin_data in views:
+        side_exists: Dict[str, bool] = {
+            "report": has_content(report_data),
+            "origin": has_content(origin_data),
+            "entrust": has_content(entrust_data),
+        }
+        side_data: Dict[str, Dict[str, Any]] = {
+            "report": report_data,
+            "origin": origin_data,
+            "entrust": entrust_data,
+        }
+        for label, sources in fields:
+            values: Dict[str, Tuple[bool, List[str]]] = {
+                side: (
+                    _side_texts(side_data[side], sources[side])
+                    if side_exists[side]
+                    else (False, [])
+                )
+                for side in _SIDES
+            }
+            entry: Dict[str, Any] | None = _detail_entry(label, values, dict(side_exists), file_name)
+            if entry is not None:
+                entries.append(entry)
+    return entries
+
+
+def build_payload(
+    report_data: Dict[str, Any],
+    entrust_data: Dict[str, Any],
+    views: Sequence[Tuple[int, str, Dict[str, Any]]],
+    fields: FieldSources,
+    label: str,
+) -> Dict[str, Any]:
+    """产出完整审核 JSON：label + status（任一子项不一致即不通过）+ details（index 连续）"""
+    entries: List[Dict[str, Any]] = build_details(report_data, entrust_data, views, fields)
+    details: List[Dict[str, Any]] = []
+    for position, entry in enumerate(entries, start=1):
+        row: Dict[str, Any] = {"index": position}
+        row.update(entry)
+        details.append(row)
+    status: str = STATUS_FAIL if any(row.get("subStatus") == _SUB_DIFF for row in details) else STATUS_PASS
+    return {"label": label, "status": status, "details": details}

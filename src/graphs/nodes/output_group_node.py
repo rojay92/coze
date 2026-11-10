@@ -59,7 +59,10 @@ def output_group_node(
         originTepAudit=state.originTepAudit,
         originDateAudit=state.originDateAudit,
     )
-    entrust_review = EntrustReviewGroup(entrustAudit=state.entrustAudit)
+    entrust_review = EntrustReviewGroup(
+        entrustAudit=state.entrustAudit,
+        entrustSampleAudit=state.entrustSampleAudit,
+    )
 
     return OutputGroupOutput(
         rptReview=rpt_review,

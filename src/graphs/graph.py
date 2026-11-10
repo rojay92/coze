@@ -227,7 +227,7 @@ builder.add_edge("origin_date_logic_audit", "record_crosscheck")
 # 分支 3：仪器一致性 → 标准一致性（两者入参均只有 reportData + originRecordData，
 # 不依赖 record_crosscheck / lims_fetch_instrument 的输出），保持自成一支
 builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
-# 分支 2：委托单样品信息一致性审核（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
+# 分支 2：委托单基础信息一致性审核 → 委托单样品信息一致性审核（样品信息 10 字段三方比对，同时作为分支末尾节点）。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 # 分支 4：报告日期逻辑审核 → 报告结果一致性审核（串行仅为语义归位，两节点无数据依赖）；

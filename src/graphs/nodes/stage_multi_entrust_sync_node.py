@@ -1,20 +1,136 @@
 """
     title: 委托单样品信息一致性审核
-    desc: 委托单样品信息一致性审核（原「委托单审核结果透传」）：委托单基础信息一致性审核结果（entrustAudit）经本节点原样透传给下游汇聚与汇总，不加工不修改
+    desc: 委托单样品信息一致性审核（原「委托单审核结果透传」）：按 10 个样品信息字段对报告/原始记录（逐份）/委托单三方逐项比对，产出 entrustSampleAudit
 """
+import json
+import logging
+from typing import Any, Dict, List, Tuple
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.state import StagePassOutput, StageMultiEntrustSyncInput
+from graphs.state import OriginBaseDataItem, StageMultiEntrustSyncInput, StageMultiEntrustSyncOutput
+from graphs.nodes._audit_utils import has_content
+from graphs.nodes._entrust_compare import FieldSources, build_payload, origin_views
+
+logger = logging.getLogger(__name__)
+
+# 样品信息字段清单（自「委托单基础信息一致性审核」迁入，基础信息 7 字段仍留在该节点）
+_SAMPLE_FIELD_SOURCES: FieldSources = (
+    (
+        "样品名称",
+        {
+            "report": ("sampleName",),
+            "origin": ("sample.sampleName", "sampleName"),
+            "entrust": ("sampleName",),
+        },
+    ),
+    (
+        "样品等级",
+        {
+            "report": ("sampleLevel", "sampleGrade"),
+            "origin": ("sample.sampleLevel", "sampleLevel", "sampleGrade"),
+            "entrust": ("productQualityLevel", "sampleLevel"),
+        },
+    ),
+    (
+        "样品数量",
+        {
+            "report": ("sampleAmount", "sampleCount"),
+            "origin": ("sampleAmount", "sampleCount", "sample.sampleAmount"),
+            "entrust": ("sampleAmount", "sampleCount"),
+        },
+    ),
+    (
+        "出厂日期",
+        {
+            "report": ("factoryDate", "manufactureDate"),
+            "origin": ("factoryDate", "manufactureDate"),
+            "entrust": ("factoryDate", "manufactureDate", "productionDate"),
+        },
+    ),
+    (
+        "批号",
+        {
+            "report": ("batchNo", "batchEntrance"),
+            "origin": ("batchNo", "batchEntrance"),
+            "entrust": ("batchEntrance", "batchNo"),
+        },
+    ),
+    (
+        "代表部位",
+        {
+            "report": ("representativeParts", "representPart"),
+            "origin": ("representativeParts", "representPart"),
+            "entrust": ("representativeParts", "representPart"),
+        },
+    ),
+    (
+        "样品状态",
+        {
+            "report": ("sampleShape", "sampleState"),
+            "origin": ("sampleShape", "sampleState"),
+            "entrust": ("sampleShape", "sampleState"),
+        },
+    ),
+    (
+        "生产单位",
+        {
+            "report": ("manufacturer", "producer"),
+            "origin": ("manufacturer", "producer"),
+            "entrust": ("manufacturer", "producer"),
+        },
+    ),
+    (
+        "规格型号",
+        {
+            "report": ("specificationModel", "specModel", "specification"),
+            "origin": ("specificationModel", "specModel", "specification"),
+            "entrust": ("specificationModel", "specModel", "specification"),
+        },
+    ),
+    (
+        "龄期",
+        {
+            "report": ("agePeriod", "age"),
+            "origin": ("agePeriod", "age"),
+            "entrust": ("agePeriod", "age"),
+        },
+    ),
+)
+
+_OUTPUT_LABEL: str = "委托单样品信息一致性审核"
 
 
 def stage_multi_entrust_sync_node(
     state: StageMultiEntrustSyncInput,
     config: RunnableConfig,
     runtime: Runtime[Context],
-) -> StagePassOutput:
+) -> StageMultiEntrustSyncOutput:
     """
     title: 委托单样品信息一致性审核
-    desc: 位于「委托单基础信息一致性审核」之后、多源分组汇聚之前的透传节点（原名「委托单审核结果透传」）：委托单基础信息一致性审核结果（entrustAudit）不经本节点加工，由全局状态原样透传给 join_multi / summary_audit；本节点不读取也不修改任何审核数据，仅作等待汇聚使用（使委托单分支末尾不是 stage_multi_split 的直接子节点，满足平台并行汇聚校验）
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐项比对，输出 entrustSampleAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过。本节点同时是委托单分支的末尾节点（原「委托单审核结果透传」）
     """
-    return StagePassOutput(stage="stage_multi_entrust_sync")
+    _ = config
+    _ = runtime
+
+    sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
+
+    if not has_content(esd):
+        logger.warning("委托单样品信息一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判一致")
+
+    origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
+    views: List[Tuple[int, str, Dict[str, Any]]] = origin_views(origin_items)
+    payload: Dict[str, Any] = build_payload(sd, esd, views, _SAMPLE_FIELD_SOURCES, _OUTPUT_LABEL)
+
+    logger.info(
+        "委托单样品信息一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",
+        len(origin_items),
+        len(payload["details"]),
+        payload["status"],
+    )
+    return StageMultiEntrustSyncOutput(
+        stage="stage_multi_entrust_sync",
+        entrustSampleAudit=json.dumps(payload, ensure_ascii=False),
+    )
