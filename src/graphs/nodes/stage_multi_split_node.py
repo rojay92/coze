@@ -1,6 +1,6 @@
 """
     title: 多源数据维度分发
-    desc: 扇出委托单一致性/原始记录一致性/日期逻辑三支，纯透传不产生数据
+    desc: 扇出委托单基础信息一致性/原始记录一致性/日期逻辑三支，纯透传不产生数据
     """
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime

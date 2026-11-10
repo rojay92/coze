@@ -1,4 +1,4 @@
-"""委托单一致性审核：固定字段清单三方比对规则单测（details 契约）"""
+"""委托单基础信息一致性审核：固定字段清单三方比对规则单测（details 契约）"""
 import json
 from typing import Any, Dict, List, Optional
 
@@ -45,7 +45,7 @@ def test_contract_shape() -> None:
     """新契约：只有 label/status/details，字段齐全，无旧结构残留"""
     payload = _run({"engName": "XX工程"}, {"engName": "XX工程"}, {"engNameNew": "XX工程"})
     assert set(payload.keys()) == {"label", "status", "details"}
-    assert payload["label"] == "委托单一致性审核"
+    assert payload["label"] == "委托单基础信息一致性审核"
     assert payload["status"] in ("通过", "不通过")
     details = payload["details"]
     assert isinstance(details, list) and details

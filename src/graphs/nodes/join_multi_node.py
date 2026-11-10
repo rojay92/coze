@@ -11,6 +11,6 @@ def join_multi_node(
 ) -> StagePassOutput:
     """
     title: 多源数据结果汇聚
-    desc: 真汇聚节点：等待委托单一致性/原始记录一致性/日期逻辑三项结果齐全后输出，防止重复执行
+    desc: 真汇聚节点：等待委托单基础信息一致性/原始记录一致性/日期逻辑三项结果齐全后输出，防止重复执行
     """
     return StagePassOutput(stage="join_multi")

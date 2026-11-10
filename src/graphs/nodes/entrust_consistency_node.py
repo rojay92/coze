@@ -1,4 +1,4 @@
-"""审核节点：委托单一致性审核（委托单/原始记录/报告三方按固定字段清单逐字段比对）"""
+"""审核节点：委托单基础信息一致性审核（委托单/原始记录/报告三方按固定字段清单逐字段比对）"""
 import json
 import logging
 import re
@@ -284,7 +284,7 @@ _SUB_DIFF: str = "不一致"
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
 
-_OUTPUT_LABEL: str = "委托单一致性审核"
+_OUTPUT_LABEL: str = "委托单基础信息一致性审核"
 
 
 def _origin_views(items: Sequence[OriginBaseDataItem]) -> List[Tuple[int, str, Dict[str, Any]]]:
@@ -408,7 +408,7 @@ def _to_payload(entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
-    title: 委托单一致性审核
+    title: 委托单基础信息一致性审核
     desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 17 个固定字段（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐项比对，输出 entrustAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺，取代原 comparisons/fileItem 分组；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致（原待确认归为一致），status 只有通过/不通过（原待确认归为通过）
     integrations: LIMS系统数据获取
     """
@@ -420,14 +420,14 @@ def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableCon
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
 
     if not has_content(esd):
-        logger.warning("委托单一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判一致")
+        logger.warning("委托单基础信息一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判一致")
 
     views: List[Tuple[int, str, Dict[str, Any]]] = _origin_views(list(state.originBaseData or []))
     entries: List[Dict[str, Any]] = _detail_entries(sd, esd, views)
     payload: Dict[str, Any] = _to_payload(entries)
 
     logger.info(
-        "委托单一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",
+        "委托单基础信息一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",
         len(views),
         len(payload["details"]),
         payload["status"],

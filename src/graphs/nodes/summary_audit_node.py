@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 DIM_COVER = "封面内容审核"
 DIM_FORMAT = "文档内容格式审核"
 DIM_CONTEXT = "上下文一致性审核"
-DIM_ENTRUST = "委托单一致性审核"
+DIM_ENTRUST = "委托单基础信息一致性审核"
 DIM_RECORD = "原始记录一致性审核"
 DIM_DATE = "报告日期逻辑审核"
 DIM_ORIGIN_DATE = "原始记录日期逻辑审核"
@@ -44,7 +44,7 @@ _OUTPUT_LABELS: Dict[str, str] = {
     "originContextAudit": "原始记录内容审核",
     "originJudgAudit": "原始记录判定标准一致性审核",
     "rptDataAudit": "报告结果一致性审核",
-    "entrustAudit": "委托单一致性审核",
+    "entrustAudit": "委托单基础信息一致性审核",
 }
 _TEP_OUTPUT_LABEL: str = "温湿度逻辑性审核"
 # 合并后的 rptContextAudit 展示名（格式审核 + 上下文一致性审核 → 报告基础信息审核）
@@ -1475,7 +1475,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptCoverAudit=_ensure_label(state.rptCoverAudit, _OUTPUT_LABELS["rptCoverAudit"]),
         rptNoAudit=_ensure_label(state.rptNoAudit, _OUTPUT_LABELS["rptNoAudit"]),
         originNoAudit=_ensure_label(state.originNoAudit, _OUTPUT_LABELS["originNoAudit"]),
-        # 委托单一致性/原始记录一致性审核结果：由对应子维度结果派生输出
+        # 委托单基础信息一致性/原始记录一致性审核结果：由对应子维度结果派生输出
         originStdAudit=_ensure_label(state.originStdAudit, _OUTPUT_LABELS["originStdAudit"]),
         rptStdAudit=str(state.rptStdAudit or ""),
         rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),

@@ -218,7 +218,7 @@ builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
 builder.add_edge("rpt_cover_audit", "join_rpt_basic")
 builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
-# 多源数据审核分组：stage_multi_split →（原始记录日期链 / 委托单一致性审核链 / 仪器+标准一致性链 / 报告结果+报告日期链 四支并列）
+# 多源数据审核分组：stage_multi_split →（原始记录日期链 / 委托单基础信息一致性审核链 / 仪器+标准一致性链 / 报告结果+报告日期链 四支并列）
 builder.add_edge("stage_multi_split", "origin_date_logic_audit")
 builder.add_edge("stage_multi_split", "entrust_consistency")
 builder.add_edge("stage_multi_split", "rpt_instrument_audit")
@@ -227,7 +227,7 @@ builder.add_edge("origin_date_logic_audit", "record_crosscheck")
 # 分支 3：仪器一致性 → 标准一致性（两者入参均只有 reportData + originRecordData，
 # 不依赖 record_crosscheck / lims_fetch_instrument 的输出），保持自成一支
 builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
-# 分支 2：委托单审核结果透传（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
+# 分支 2：委托单样品信息一致性审核（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
 # 分支 4：报告日期逻辑审核 → 报告结果一致性审核（串行仅为语义归位，两节点无数据依赖）；
@@ -249,7 +249,7 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-# 多源分组：四条分支末尾（报告结果一致性审核 / 温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
+# 多源分组：四条分支末尾（报告结果一致性审核 / 温湿度逻辑审核 / 委托单样品信息一致性审核 / 标准一致性）放进同一条 list 边收拢
 builder.add_edge(
     ["rpt_data_audit", "record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"],
     "join_multi",
