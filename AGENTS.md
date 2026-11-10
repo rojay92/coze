@@ -1031,3 +1031,15 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **降级分支**：无原始记录 → 比对报告值与行内分项值重算平均值，`originReviewValue=""`、重算值写入 `summary`；结果行抽取不到 / 原始记录全部不可解析 → `status=通过` 且 `details=[]`（原因只写日志）
 - **代码落点**：`rpt_data_audit_node` 新增 `_content_label/_unique_rows/_origin_text_of/_fail_item/_renumber`，重写 `_details_with_origin/_details_without_origin/_payload`，删除 `_summary_of` 与 `build_grouped_result` 调用；`_result_guard.py` 重写（按 `subStatus` 复核：数值实际一致 / 原文无证据的条目不成立直接剔除并重编 index、重算 status，rule 为 `R-NUM-EQUAL`/`R-EVIDENCE-MISSING`）；`evidence_guard_node._guard_payload` 删除 `rptDataAudit` 分组分支；`summary_audit._parse_result_audit` 改按 `subStatus/reviewContent/summary` 生成问题项、总述由条数派生，`rpt_data_raw` 直接取字符串；`state.py` 7 处字段描述同步
 - **验证**：`pytest src/tests` 516 项全通过（`test_rpt_data_audit.py` 重写为契约用例：只保留不通过项、跨文件合并取值、单侧缺失、无原始记录 `originReviewValue` 留空、index 连续、guard 三类规则、汇总解析）
+
+### 2026-02 汇总维度对齐 rptDataAudit 新契约（1 类 + N 处）
+- **问题条目文本**（`summary_audit_node._result_issue_text`）：改为「`样品（参数）：报告 X / 原始记录 Y（文件名）`」，不再拼接 `summary` 全文
+  - 原始记录空且 summary 含「无原始记录」→ `报告 X / 重算 Z（无原始记录）`（`_RECOMPUTE_VALUE_RE` 从 summary 提取重算值）
+  - 仅报告侧有值 → `报告 X / 原始记录 缺失`；仅原始记录侧有值 → `报告 缺失 / 原始记录 Y（文件名）`
+  - summary 含「人工复核/无法解析」→ 追加「（建议人工复核）」；整条截断 120 字
+- **排序与去重**：按 `index` 升序（`_result_item_index`），同一 `reviewContent` 只计一次
+- **总述**：`检测结果一致性审核不通过：共 N 项不一致（涉及 M 个样品）`；通过 → `检测结果与原始记录一致`（不区分「无原始记录」，按确认口径默认不引入 `source` 字段）
+- **类/处口径**：`DIM_RESULT` 改为 **1 类 + N 处**（`place_count`），从「其他维度」折算中单独拆出；其余维度维持每 issue 1 类 1 处
+- **降级兜底**：`status=不通过` 但 details 为空 → 补一条「检测结果一致性审核未通过（明细缺失）」，保证不通过必有可见原因
+- **返回结构**：`_parse_result_audit` 新增 `items`（结构化明细透传）与 `place_count`
+- **验证**：`pytest src/tests` 519 项全通过（新增缺失侧/无原始记录重算文案、index 排序去重、不通过无明细四类用例）；`test_run` 通过，`rptResult` 保持「共 10 类问题、合计 10 处」（1 条不一致时类处口径不变，≥2 条时体现 1 类 N 处）

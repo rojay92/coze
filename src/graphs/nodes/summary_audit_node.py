@@ -988,6 +988,47 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
     }
 
 
+_RECOMPUTE_VALUE_RE: re.Pattern[str] = re.compile(r"重算为\s*([^，,。；;\s]+)")
+
+
+def _result_item_index(item: Dict[str, Any]) -> int:
+    """取报告结果一致性审核条目的 index，用于汇总排序（非数字按 0 处理）"""
+    try:
+        return int(str(item.get("index", "") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _result_issue_text(item: Dict[str, Any]) -> str:
+    """报告结果一致性审核的问题条目文本：样品（参数）：报告 X / 原始记录 Y（文件名）
+
+    - 两侧都有取值 → `报告 X / 原始记录 Y（文件名）`；
+    - 原始记录空 → 按 summary 区分「无原始记录（重算）」与「原始记录缺失」；
+    - summary 含人工复核/无法解析提示 → 追加括注；整条截断到 120 字。
+    """
+    content: str = str(item.get("reviewContent", "") or "").strip() or "检测结果"
+    rpt_value: str = str(item.get("rptReviewValue", "") or "").strip()
+    origin_value: str = str(item.get("originReviewValue", "") or "").strip()
+    summary: str = str(item.get("summary", "") or "").strip()
+
+    body: str
+    if origin_value:
+        body = f"报告 {rpt_value or '缺失'} / 原始记录 {origin_value}"
+    elif "无原始记录" in summary:
+        recomputed_match = _RECOMPUTE_VALUE_RE.search(summary)
+        recomputed: str = recomputed_match.group(1).strip() if recomputed_match else ""
+        body = f"报告 {rpt_value or '缺失'} / 重算 {recomputed or '见说明'}（无原始记录）"
+    elif rpt_value:
+        body = f"报告 {rpt_value} / 原始记录 缺失"
+    else:
+        body = "报告 缺失 / 原始记录 缺失"
+
+    text: str = f"{content}：{body}"
+    if "人工复核" in summary or "无法解析" in summary:
+        text = f"{text}（建议人工复核）"
+    return text[:120]
+
+
 def _parse_result_audit(raw: Any) -> Dict[str, Any]:
     """解析报告结果一致性审核 JSON（label + status + details），转为审核维度结果
 
@@ -1015,32 +1056,48 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
         [item for item in raw_details if isinstance(item, dict)] if isinstance(raw_details, list) else []
     )
 
+    fail_items: List[Dict[str, Any]] = []
     issues: List[str] = []
-    for item in items:
+    seen_content: set = set()
+    for item in sorted(items, key=_result_item_index):
         sub_status: str = str(item.get("subStatus", "") or "").strip()
         if sub_status and "不通过" not in sub_status and "不符合" not in sub_status and "不一致" not in sub_status:
             continue
         content: str = str(item.get("reviewContent", "") or "").strip() or "检测结果"
-        summary: str = str(item.get("summary", "") or "").strip()
-        issues.append(f"{content}：{summary}" if summary else f"{content}：检测结果不一致")
+        if content in seen_content:
+            continue
+        seen_content.add(content)
+        fail_items.append(item)
+        issues.append(_result_issue_text(item))
 
     status_text: str = str(payload.get("status", "") or "").strip()
     if status_text not in ("通过", "不通过", "待确认", "不合规"):
         status_text = "不通过" if issues else "通过"
     if issues and status_text == "通过":
         status_text = "不通过"
+    # 结论不通过但明细缺失：补一条可见原因，避免「不通过却无问题条目」
+    if status_text in ("不通过", "不合规") and not issues:
+        issues.append("检测结果一致性审核未通过（明细缺失）")
 
     overall: str
     if issues:
-        overall = f"共 {len(issues)} 项检测结果与原始记录不一致"
-    elif status_text in ("不通过", "不合规"):
-        overall = "检测结果一致性审核未通过"
+        samples: List[str] = []
+        for item in fail_items:
+            content: str = str(item.get("reviewContent", "") or "").strip()
+            sample: str = content.split("（")[0].strip() if "（" in content else ""
+            if sample and sample not in samples:
+                samples.append(sample)
+        overall = f"检测结果一致性审核不通过：共 {len(issues)} 项不一致"
+        if samples:
+            overall = f"{overall}（涉及 {len(samples)} 个样品）"
     else:
-        overall = "未发现检测结果不一致"
+        overall = "检测结果与原始记录一致"
     return {
         "passed": not issues and status_text == "通过",
         "status": status_text,
         "issues": issues,
+        "items": fail_items,
+        "place_count": len(issues),
         "overall_summary": overall,
     }
 
@@ -1444,9 +1501,16 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     content_before = len(_content_issues(rpt_content_payload)) + len(
         _content_issues(_parse_content_audit(state.rptContextAudit))
     )
-    other_issues = max(0, len(total_issues) - content_before)
-    issue_classes = content_classes + other_issues
-    issue_places = content_places + other_issues
+    # 报告结果一致性审核：1 类问题 + N 处（每条不一致计 1 处），需从「其他维度」中单独拆出
+    result_r = _dim_result(sub_details_all, DIM_RESULT)
+    result_issues = [str(issue).strip() for issue in _extract_issues(result_r) if str(issue).strip()]
+    result_places = int(result_r.get("place_count", 0) or 0) if isinstance(result_r, dict) else 0
+    if result_places <= 0:
+        result_places = len(result_issues)
+    result_classes = 1 if result_issues else 0
+    other_issues = max(0, len(total_issues) - content_before - len(result_issues))
+    issue_classes = content_classes + other_issues + result_classes
+    issue_places = content_places + other_issues + result_places
 
     if pending_items and failed_cats:
         rpt_result = (

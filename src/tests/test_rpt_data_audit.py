@@ -365,16 +365,99 @@ def test_summary_parse_result_audit() -> None:
     parsed: Dict[str, Any] = _parse_result_audit(raw)
     assert parsed["status"] == "不通过"
     assert parsed["passed"] is False
-    assert len(parsed["issues"]) == 1
-    assert "坚固性" in parsed["issues"][0]
-    assert "不一致" in parsed["issues"][0]
-    assert "1 项" in parsed["overall_summary"]
+    # 问题条目：样品（参数）：报告 X / 原始记录 Y（文件名），不再重复 summary 全文
+    assert parsed["issues"] == ["YP-001（坚固性）：报告 4% / 原始记录 3%（原始记录-1.pdf）"]
+    assert parsed["place_count"] == 1
+    assert len(parsed["items"]) == 1
+    assert parsed["overall_summary"] == "检测结果一致性审核不通过：共 1 项不一致（涉及 1 个样品）"
 
 
 def test_summary_parse_result_audit_passed() -> None:
     parsed: Dict[str, Any] = _parse_result_audit(_result_payload([], status="通过"))
     assert parsed["passed"] is True
     assert parsed["issues"] == []
-    assert parsed["overall_summary"] == "未发现检测结果不一致"
+    assert parsed["place_count"] == 0
+    assert parsed["overall_summary"] == "检测结果与原始记录一致"
     assert _parse_result_audit("") == {}
     assert _parse_result_audit("[1,2,3]") == {}
+
+
+def test_summary_result_issue_text_missing_sides() -> None:
+    raw: str = _result_payload(
+        [
+            {
+                "index": 1,
+                "reviewContent": "YP-001（坚固性）",
+                "rptReviewValue": "4%",
+                "originReviewValue": "",
+                "subStatus": STATUS_FAIL,
+                "summary": "原始记录中未找到YP-001（坚固性）的检测结果",
+            },
+            {
+                "index": 2,
+                "reviewContent": "YP-002（含泥量）",
+                "rptReviewValue": "",
+                "originReviewValue": "1.2%（原始记录-1.pdf）",
+                "subStatus": STATUS_FAIL,
+                "summary": "报告中未找到YP-002（含泥量）的检测结果",
+            },
+            {
+                "index": 3,
+                "reviewContent": "YP-003（抗压强度）",
+                "rptReviewValue": "40MPa",
+                "originReviewValue": "",
+                "subStatus": STATUS_FAIL,
+                "summary": "无原始记录：按报告内分项值重算为 35.57MPa，与报告结果 40MPa 不一致",
+            },
+        ]
+    )
+    parsed: Dict[str, Any] = _parse_result_audit(raw)
+    assert parsed["issues"][0] == "YP-001（坚固性）：报告 4% / 原始记录 缺失"
+    assert parsed["issues"][1] == "YP-002（含泥量）：报告 缺失 / 原始记录 1.2%（原始记录-1.pdf）"
+    assert parsed["issues"][2] == "YP-003（抗压强度）：报告 40MPa / 重算 35.57MPa（无原始记录）"
+    assert parsed["place_count"] == 3
+    assert "涉及 3 个样品" in parsed["overall_summary"]
+
+
+def test_summary_result_issue_order_and_dedupe() -> None:
+    raw: str = _result_payload(
+        [
+            {
+                "index": 2,
+                "reviewContent": "YP-002（坚固性）",
+                "rptReviewValue": "4%",
+                "originReviewValue": "3%（原始记录-1.pdf）",
+                "subStatus": STATUS_FAIL,
+                "summary": "结果不一致",
+            },
+            {
+                "index": 1,
+                "reviewContent": "YP-001（抗压强度）",
+                "rptReviewValue": "35.6MPa",
+                "originReviewValue": "35.5MPa（原始记录-1.pdf）",
+                "subStatus": STATUS_FAIL,
+                "summary": "结果不一致",
+            },
+            {
+                "index": 3,
+                "reviewContent": "YP-001（抗压强度）",
+                "rptReviewValue": "35.6MPa",
+                "originReviewValue": "35.7MPa（原始记录-2.pdf）",
+                "subStatus": STATUS_FAIL,
+                "summary": "结果不一致",
+            },
+        ]
+    )
+    parsed: Dict[str, Any] = _parse_result_audit(raw)
+    # 按 index 升序，同一审核内容只计一次
+    assert len(parsed["issues"]) == 2
+    assert parsed["issues"][0].startswith("YP-001（抗压强度）")
+    assert parsed["place_count"] == 2
+
+
+def test_summary_result_fail_without_details() -> None:
+    parsed: Dict[str, Any] = _parse_result_audit(_result_payload([], status="不通过"))
+    assert parsed["issues"] == ["检测结果一致性审核未通过（明细缺失）"]
+    assert parsed["place_count"] == 1
+    assert parsed["status"] == "不通过"
+    assert parsed["passed"] is False
