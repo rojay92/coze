@@ -42,6 +42,35 @@ SOURCES: Tuple[Tuple[str, str], ...] = (
 MAX_CLUSTER_FIELDS = 4
 
 
+def _coding_file_status(details: Any) -> str:
+    """原始记录编号审核契约：单份结论由明细推导，任一 subStatus 不通过 → 不通过"""
+    if not isinstance(details, list):
+        return "通过"
+    for item in details:
+        if isinstance(item, dict) and str(item.get("subStatus", "")).strip() == "不通过":
+            return "不通过"
+    return "通过"
+
+
+def _apply_file_contract(
+    field_name: str, item: Dict[str, Any], patched_data: Dict[str, Any]
+) -> Dict[str, Any]:
+    """按输出变量契约补齐/清理单份文件条目的结论字段
+
+    originNoAudit 契约只保留 fileIndex/fileName/itemStatus/details，不含文件级 status/reason，
+    itemStatus 由复核后的 details 重算；其余分组变量沿用「取复核后的 status」。
+    """
+    patched_data["fileIndex"] = int(item.get("fileIndex", 0) or 0)
+    patched_data["fileName"] = str(item.get("fileName", "") or "")
+    if field_name == "originNoAudit":
+        patched_data.pop("status", None)
+        patched_data.pop("reason", None)
+        patched_data["itemStatus"] = _coding_file_status(patched_data.get("details"))
+    else:
+        patched_data["itemStatus"] = str(patched_data.get("status", item.get("itemStatus", "")) or "")
+    return patched_data
+
+
 def _load_payload(raw: Any) -> Dict[str, Any]:
     """把 JSON 字符串解析为 dict，失败返回空 dict"""
     if not isinstance(raw, str) or not raw.strip():
@@ -161,6 +190,9 @@ def evidence_guard_node(
             except (TypeError, ValueError):
                 pass
             parsed_global["fileItem"] = []
+            if field_name == "originNoAudit":
+                # 该输出变量契约不含 reason，失败原因只写日志
+                parsed_global.pop("reason", None)
             return json.dumps(parsed_global, ensure_ascii=False), acts_global, stats_global
 
         new_items: List[Dict[str, Any]] = []
@@ -186,9 +218,7 @@ def evidence_guard_node(
                     patched_data = parsed
             except (TypeError, ValueError):
                 patched_data = dict(sub_payload)
-            patched_data["fileIndex"] = int(item.get("fileIndex", 0) or 0)
-            patched_data["fileName"] = str(item.get("fileName", "") or "")
-            patched_data["itemStatus"] = str(patched_data.get("status", item.get("itemStatus", "")) or "")
+            patched_data = _apply_file_contract(field_name, item, patched_data)
             new_items.append(patched_data)
             merged_actions.extend(sub_actions)
             for key in merged_stats:

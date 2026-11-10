@@ -189,8 +189,24 @@ def _coding_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
+def _coding_file_prefix(item: Dict[str, Any]) -> str:
+    """原始记录明细带 fileIndex/fileName 时，为问题文案加定位前缀"""
+    file_name = str(item.get("fileName", "") or "").strip()
+    try:
+        file_index = int(item.get("fileIndex", 0) or 0)
+    except (TypeError, ValueError):
+        file_index = 0
+    if file_index and file_name:
+        return f"第{file_index}份《{file_name}》"
+    if file_index:
+        return f"第{file_index}份"
+    if file_name:
+        return f"《{file_name}》"
+    return ""
+
+
 def _coding_issues(payloads: List[Dict[str, Any]]) -> List[str]:
-    """编码审核问题清单（报告侧 rptNoAudit 新契约 + 原始记录侧 originNoAudit 旧结构兼容）"""
+    """编码审核问题清单（两侧统一新契约，兼容旧结构 type/value/match）"""
     issues: List[str] = []
     for payload in payloads:
         for item in _coding_items(payload):
@@ -207,21 +223,23 @@ def _coding_issues(payloads: List[Dict[str, Any]]) -> List[str]:
             )
             value = str(item.get("reviewValue", "") or item.get("value", "") or "").strip()
             summary = str(item.get("summary", "") or item.get("Summary", "") or "").strip()
+            file_prefix = _coding_file_prefix(item)
             if value:
-                issues.append(f"{code_type} {value} 不符合编码规则：{summary or '未知原因'}")
+                issues.append(f"{file_prefix}{code_type} {value} 不符合编码规则：{summary or '未知原因'}")
             else:
-                issues.append(f"{code_type} 不符合编码规则：{summary or '未知原因'}")
+                issues.append(f"{file_prefix}{code_type} 不符合编码规则：{summary or '未知原因'}")
     return issues
 
 
 def _coding_status(payloads: List[Dict[str, Any]]) -> str:
-    """编码审核状态：任一侧不通过即不通过；任一侧待确认则待确认"""
+    """编码审核状态：任一侧不通过即不通过；空结论的一侧（如无原始记录）不参与判定"""
     statuses = [str(payload.get("status", "") or "").strip() for payload in payloads]
-    if "不通过" in statuses:
+    valid_statuses = [status for status in statuses if status]
+    if not valid_statuses:
+        return ""
+    if "不通过" in valid_statuses:
         return "不通过"
-    if any(status == "待确认" for status in statuses):
-        return "待确认"
-    if all(status == "通过" for status in statuses):
+    if all(status == "通过" for status in valid_statuses):
         return "通过"
     return "待确认"
 

@@ -36,12 +36,13 @@ def build_grouped_result(
     file_items: List[Dict[str, Any]],
     default_status: str = "",
     reason: str = "",
+    emit_reason: bool = True,
 ) -> str:
     """组装按文件分组的审核结果 JSON 字符串
 
     file_items 每项必须含 fileIndex/fileName/itemStatus，其余字段（details/comparisons 等）原样保留。
     顶层 status 取各份最差，供汇总侧沿用「取最差」逻辑；file_items 为空时可传 default_status/reason
-    表示"无文件可审"的顶层结论。
+    表示"无文件可审"的顶层结论；emit_reason=False 时不写入 reason（用于契约里不含 reason 的输出变量）。
     """
     normalized: List[Dict[str, Any]] = []
     for item in file_items:
@@ -64,7 +65,7 @@ def build_grouped_result(
         "status": status,
         FILE_ITEM_KEY: normalized,
     }
-    if reason and not normalized:
+    if emit_reason and reason and not normalized:
         payload["reason"] = reason
     return json.dumps(payload, ensure_ascii=False)
 
