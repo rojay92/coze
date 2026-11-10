@@ -26,6 +26,7 @@
 | issue_reduce | `nodes/issue_reduce_node.py` | task | **问题融合裁决（长文档审核第 3 层）**：归一 field/type/scope、按「字段+类型+摘要」去重、把页码类与页眉页脚类系统性问题按类型各合并为一条（摘要保留页范围）、按起始页排序，输出 `chunkIssues`（`match` 统一为「不通过」）+ 补齐 `scan_issue_count`/`issue_by_scope` 的 `scanCoverage`，供 `rpt_format_audit`（scope=format/language）与 `rpt_context_audit`（scope=context）直接消费 | - | - |
 | rpt_context_audit | `nodes/context_audit_node.py` | agent | **报告上下文一致性审核**：替代原关键信息一致性审核：大模型核查 `reportData` 中各关键字段（编号/单位/名称/日期/数值等）在 `reportText` 全文重复出现时取值是否一致；输出 `rptContextAudit`（JSON 字符串：`label`=报告上下文一致性审核 + `status` + `details[{index,reviewContent,reviewValue,subStatus,summary}]`，与 `rptContentAudit` 结构一致；`status/subStatus` 仅取 通过/不通过，原「待确认」归一为通过）；报告全文为空→结论归一为通过、`details=[]`，无关键数据→`通过`；**额外内置仪器设备「名称—编号」配对确定性核查**（`_check_equipment_consistency`，覆盖「全站仪（5M，ZDJC-F2771）」这类括号写法与仪器表格行，代码结论优先并与大模型结果去重合并） | - | `config/context_audit_llm_cfg.json` |
 | entrust_consistency | `nodes/entrust_consistency_node.py` | task | 委托单一致性审核（**已恢复注册主图**）：入参 `{reportData, entrustData, originBaseData}`，按 **17 个固定字段**（工程名称、委托单位、建设单位、施工单位、监理单位、检测项目、检测参数、样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）对**报告/原始记录/委托单三方**逐项比对；输出 `entrustAudit`（JSON 字符串：`label`(=委托单一致性审核) + `status`(通过/不通过) + `details[{index,reviewContent,rptReviewValue,originReviewValue,entrustReviewValue,subStatus,summary}]`）；`details` 按「原始记录份数 × 字段」**平铺**（原 `fileItem` 分组与 `comparisons` 已删除，`reviewContent`←dimension、`rptReviewValue`←reportValue、`originReviewValue`←originValue **并在值后追加「（fileName）」标明所在原始记录文件**、`entrustReviewValue`←entrustValue、`subStatus`←comparisons.status 二值化为 一致/不一致（原「待确认」归为一致）、`summary`=一致/不一致原因）；`status` 只有 通过/不通过（原「待确认」归为通过）；**整侧数据缺失**（`has_content` 判定，含无原始记录入参）时该侧取值写「报告文件不存在」/「原始记录文件不存在」/「委托单文件不存在」（原始记录侧带文件名）、`subStatus=一致` 并在 summary 说明「该侧未提供数据，未参与比对，按一致处理」；字段级缺失写「未提取到」判不一致；三侧文件都在但该字段三方皆空则不产出该项；**汇总节点已输出该变量**（`SummaryAuditOutput.entrustAudit` / `GraphOutput.entrustAudit`） | - | - |
+| output_group | `nodes/output_group_node.py` | task | **输出分组（工作流终节点）**：把 `summary` 产出的 14 个扁平审核结果收拢为三个分组对象——`rptReview`（7 个 rpt 开头 Audit 结尾变量）、`originReview`（6 个 origin 开头 Audit 结尾变量）、`entrustReview`（`entrustAudit`），组内**保留原字段名**；纯字段搬运，不解析、不判定、不改变任何结论；`GraphOutput` 由 20 个扁平变量收敛为 9 个顶层变量（3 分组 + `rptResult`/`DateAudit`/`InvalidRpt`/`InvalidOrg`/`InvalidQual`/`inputError`） | - | - |
 | rpt_data_audit | `nodes/rpt_data_audit_node.py` | agent | **报告结果一致性审核**（多源数据审核分组第 4 支）：入参 `reportText` + `reportData` + `originTexts`（按文件分组）；**报告侧结果行只抽一次，逐份抽取各原始记录的结果行分别与报告比对**（模型按「原文逐字片段 `raw`」抽取，`raw` 去空白回验失败整行丢弃；模型不可用时退化为 `tools/result_rows_extract` 规则抽取），再由代码做「样品+检测项目」归一化对齐与数值比对（`values_close` 容差、多分项值时按平均值对齐），单侧缺失 → `match=false` + note「缺失」；无原始记录时按行内分项值重算平均值比对；**抽不到结果行 → `通过` + 说明**（不做无证据判罚）；输出 `rptDataAudit`（**fileItem 分组 JSON**，固定 `label=报告结果一致性审核`） | - | `config/rpt_data_audit_llm_cfg.json` |
 | stage_multi_data_sync | `nodes/stage_multi_data_sync_node.py` | task | 「多源数据审核」第 4 支末端透传节点：只为让该分支与其它三支深度一致（均为 3 层），供同一条 list 边收拢，不读写任何状态字段 | - | - |
 | record_crosscheck | `nodes/record_crosscheck_node.py` | agent | **温湿度逻辑审核**（节点标题；id/文件名/配置未改）：**只审核温湿度是否符合要求**，**入参只保留 `reportData` + `originTexts`（按文件分组）**；**输出只有 `originTepAudit`**，为**fileItem 分组 JSON 字符串**（`{"label":"温湿度逻辑性审核","status":各份最差,"fileItem":[{"fileIndex","fileName","itemStatus","details":[{"index","tempActual","tempRequired","subStatus","summary"}]}]}`，一份原始记录一个 fileItem，温度与湿度各占一条 detail —— `tempActual`/`tempRequired` 承载该检查项（温度或湿度）的实际值与标准要求值，具体项由 summary 文案标注）；原始记录原文由 `originTexts` 提供（fileText 为全文或 `cache://` 引用，节点内解引用），按份调用 `config/record_crosscheck_env_llm_cfg.json` 只做抽取（`file_name`/`standard_source`/`temp_required`/`humidity_required`/`records[]`），区间解析与比较全部由 `tools/env_condition_extract.py` 代码完成（支持 `20±2℃`/`20℃~24℃`/`≤80%`/`≥45%` 等写法，标准编号连字符不误判），**实际值或检测依据条款中的温湿度要求取不到时按通过处理（`subStatus`=通过，summary 说明原因）**，**多时段记录取最差**；details 展开与汇总由 `nodes/_env_audit.py`（`build_tep_details`/`env_audit_parts`）实现；无有效原始记录时输出 `fileItem=[]` + `reason`（不判不合规） | - | `config/record_crosscheck_env_llm_cfg.json` |
@@ -185,9 +186,18 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → eviden
 
 **不要做的事**：① 不要把 `join_*` 当装饰删除；② 不要为了"结构清爽"把四类分组改成子图 —— 子图在画布上只显示一个方块、内部不可见，排障与演示都更差。
 
-### 工作流输出变量（结束节点，与资源库 Report_Approval2_R 一致）
-共 17 个业务变量（**变量名以本工作流为准，历史对齐资源库 `Report_Approval2_R`，已按需求收敛，资源库侧不再同步**）：1 个数组 `DateAudit` + 16 个字符串（`originTepAudit` 已由数组改为 fileItem 分组 JSON 字符串） `originDevAudit/rptDevAudit/originJudgAudit/InvalidOrg/rptContextAudit/originContextAudit/rptResult/originStdAudit/rptStdAudit/rptNoAudit/originNoAudit/InvalidRpt/rptDateAudit/rptCoverAudit/rptDataAudit/inputError`。**`reportUrl` 已随「审核结果网页展示」节点删除；`rptContentAudit` 已与 `rptContextAudit` 合并为单一 `rptContextAudit` 输出；原 `DataAudit`（数据一致性问题清单）与 `rptDataAudit`（数据一致性结论文本）均已删除**，该维度结论仅以 `entrustAudit`/`originRecordAudit`（结构化 JSON）承载。
-由 `summary_audit_node.py` 从四类分组 sub_details 生成，映射关系：
+### 工作流输出变量（结束节点，已按命名规则分组）
+
+输出结构收敛为 **9 个顶层变量**（`GraphOutput`，由终节点 `output_group` 收拢，组内保留原字段名）：
+
+| 顶层变量 | 类型 | 组内字段 |
+|---------|------|---------|
+| `rptReview`（报告审核） | `RptReviewGroup` | `rptCoverAudit` / `rptNoAudit` / `rptStdAudit` / `rptDateAudit` / `rptDataAudit` / `rptContextAudit` / `rptDevAudit`（7 个「rpt 开头 + Audit 结尾」） |
+| `originReview`（原始记录审核） | `OriginReviewGroup` | `originNoAudit` / `originStdAudit` / `originContextAudit` / `originDevAudit` / `originJudgAudit` / `originTepAudit`（6 个「origin 开头 + Audit 结尾」） |
+| `entrustReview`（委托单审核） | `EntrustReviewGroup` | `entrustAudit`（「entrust 开头 + Audit 结尾」） |
+| `rptResult` / `DateAudit` / `InvalidRpt` / `InvalidOrg` / `InvalidQual` / `inputError` | `str` / `List[str]` | 无分组归属，保留顶层不动 |
+
+数据流：`summary_audit_node` 产出扁平结论 → `output_group_node` 按上表搬运到三组 → `END`。**下游调用方取值路径变更**（如 `rptCoverAudit` → `rptReview.rptCoverAudit`）。以下为各变量明细说明（均指组内/顶层同名字段）：
 
 | 输出变量 | 来源审核维度 |
 |---------|------------|
@@ -906,3 +916,10 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **汇总接入**：新增输出 `SummaryAuditOutput.entrustAudit` 与 `GraphOutput.entrustAudit`（结束节点可见），`_OUTPUT_LABELS` 增加 `entrustAudit`；`summary_audit._parse_crosscheck_audit` 新增 details 解析分支（`details[].subStatus=不一致` → issues，`status` 取二值），保留旧 `comparisons`/`fileItem` 兼容分支
 - **代码落点**：`nodes/entrust_consistency_node.py`（新增 `_SIDE_MISSING_TEXT`/`_origin_views`/`_side_display`/`_detail_entry`/`_detail_entries`/`_to_payload`，删除 `_field_compare_item`/`_missing_entrust_payload`/`_covers_all_sides`/`_matched_from_values` 与 `build_payload`/`build_grouped_result` 调用；`_FIELD_SOURCES`/`_side_texts`/`_display`/`_norm_values` 保留）；`state.py`（6 处 `entrustAudit` 描述同步 + `SummaryAuditOutput`/`GraphOutput` 新增字段）；`nodes/summary_audit_node.py`（输出与解析）
 - **验证**：`pytest src/tests` 468 项全通过（`test_entrust_consistency_fields.py` 重写：17 条明细平铺、`（fileName）` 后缀、三方不一致/一致文案、委托单缺失归一为一致、无原始记录「原始记录文件不存在」、`GraphOutput` 覆盖校验）；`test_run` 端到端 `entrustAudit` 输出 17 条明细、`entrustReviewValue=委托单文件不存在`、`subStatus=一致`、`status=通过`，最终输出已包含该变量
+
+### 2026-02 输出变量按命名规则分组（方案 A：结构重构）
+- **需求**：审核结果汇总的输出变量按命名规则分三组——报告侧「rpt 开头 + Audit 结尾」→ `rptReview`、原始记录侧「origin 开头 + Audit 结尾」→ `originReview`、委托单侧「entrust 开头 + Audit 结尾」→ `entrustReview`；组内**保留原字段名**（不加/不减前缀）
+- **结构**：`GraphOutput` 由 20 个扁平变量收敛为 9 个顶层变量 = 3 个分组（`RptReviewGroup`/`OriginReviewGroup`/`EntrustReviewGroup`，共 14 个审核字段）+ 6 个无分组归属的特殊字段（`rptResult`/`DateAudit`/`InvalidRpt`/`InvalidOrg`/`InvalidQual`/`inputError`，按确认口径留在顶层不动）
+- **实现**：`state.py` 新增三个分组 BaseModel（定义前置在 `GlobalState` 之前）与 `OutputGroupInput`/`OutputGroupOutput`，`GlobalState` 增加三个分组通道字段；新增 `nodes/output_group_node.py`（纯字段搬运，不解析不判定）；主图末端 `summary → output_group → END`，节点数 22→23
+- **兼容性**：`GlobalState` 内部仍保留全部扁平字段，节点间数据流与所有审核结论零变化；**对外输出取值路径变更**（如 `rptCoverAudit` → `rptReview.rptCoverAudit`），外部调用方/前端需同步
+- **验证**：`pytest src/tests` 468 项全通过（`test_graph_contract.test_graph_output_fields_have_producer` 改为校验「3 分组 + 6 顶层」且分组子字段与汇总产出字段一一对应）；`test_run` 端到端输出为 `rptResult/DateAudit/InvalidQual/InvalidOrg/InvalidRpt/inputError + rptReview{rptCoverAudit…rptDevAudit} + originReview{originNoAudit…originTepAudit} + entrustReview{entrustAudit}`，各 `label`/`status`/`details` 内容与改造前一致

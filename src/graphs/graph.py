@@ -1,7 +1,7 @@
 """审核报告工作流 - 主图编排
 
 流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录基础数据抽取/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，12个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）→ 结束
-（原「审核结果网页展示」节点已移除，summary 为工作流终节点。）
+（原「审核结果网页展示」节点已移除，summary 产出扁平审核结论，output_group 收拢为 rptReview/originReview/entrustReview 三组后作为工作流终节点。）
 """
 from langgraph.graph import StateGraph, END
 from graphs.state import (
@@ -59,6 +59,7 @@ from graphs.nodes.qualif_scope_fetch_node import qualif_scope_fetch_node
 from graphs.nodes.report_seal_fetch_node import report_seal_fetch_node
 from graphs.nodes.stage_qualification_link_node import stage_qualification_link_node
 from graphs.nodes.summary_audit_node import summary_audit_node
+from graphs.nodes.output_group_node import output_group_node
 from graphs.nodes.evidence_guard_node import evidence_guard_node
 # 分组汇聚透传节点（保证 summary 只执行一次）
 from graphs.nodes.join_basic_node import join_basic_node
@@ -152,6 +153,7 @@ builder.add_node("join_multi", join_multi_node)
 builder.add_node("join_compliance", join_compliance_node)
 builder.add_node("evidence_guard", evidence_guard_node)  # 证据复核（结论-依据一致性校验，不改动各审核节点实现）
 builder.add_node("summary", summary_audit_node)
+builder.add_node("output_group", output_group_node)  # 输出分组：扁平审核结果 → rptReview/originReview/entrustReview
 
 # ---- 边编排 ----
 builder.set_entry_point("input_validate")
@@ -261,6 +263,7 @@ builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"
 builder.add_edge(["join_basic", "join_multi", "join_compliance", "qualification_audit"], "evidence_guard")
 builder.add_edge("evidence_guard", "summary")
 # 汇总为工作流最后一个节点（审核结果网页展示节点已移除）
-builder.add_edge("summary", END)
+builder.add_edge("summary", "output_group")
+builder.add_edge("output_group", END)
 
 main_graph = builder.compile()

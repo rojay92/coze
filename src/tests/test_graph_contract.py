@@ -25,8 +25,11 @@ from graphs.nodes.report_extract_group_node import report_extract_group_node
 from graphs.nodes.summary_audit_node import summary_audit_node
 from graphs.state import (
     CoverExtractInput,
+    EntrustReviewGroup,
     NumberExtractOutput,
+    OriginReviewGroup,
     ReportExtractGroupInput,
+    RptReviewGroup,
     SummaryAuditInput,
 )
 
@@ -221,31 +224,33 @@ def test_graph_output_fields_have_producer() -> None:
     output_fields = set(graph_module.GraphOutput.model_fields.keys())
     nodes = set(graph_module.main_graph.nodes.keys())
     assert "summary" in nodes
-    # 汇总节点负责产出绝大多数审核结论字段
-    produced = {
-        "rptResult",
+    assert "output_group" in nodes
+    # 汇总节点负责产出 6 个无分组归属的顶层字段
+    produced = {"rptResult", "DateAudit", "InvalidQual", "InvalidOrg", "InvalidRpt", "inputError"}
+    # 输出分组节点负责产出三个分组字段
+    produced |= {"rptReview", "originReview", "entrustReview"}
+    missing = output_fields - produced
+    assert not missing, f"GraphOutput 存在无节点产出的字段: {sorted(missing)}"
+
+    # 分组结构：组内沿用原字段名，子字段必须与汇总节点产出的扁平审核字段一一对应
+    assert set(RptReviewGroup.model_fields) == {
         "rptCoverAudit",
         "rptNoAudit",
-        "originNoAudit",
-        "originStdAudit",
         "rptStdAudit",
         "rptDateAudit",
         "rptDataAudit",
-        "DateAudit",
         "rptContextAudit",
+        "rptDevAudit",
+    }
+    assert set(OriginReviewGroup.model_fields) == {
+        "originNoAudit",
+        "originStdAudit",
         "originContextAudit",
         "originDevAudit",
-        "rptDevAudit",
         "originJudgAudit",
         "originTepAudit",
-        "entrustAudit",
-        "InvalidQual",
-        "InvalidOrg",
-        "InvalidRpt",
-        "inputError",
     }
-    missing = output_fields - produced
-    assert not missing, f"GraphOutput 存在无节点产出的字段: {sorted(missing)}"
+    assert set(EntrustReviewGroup.model_fields) == {"entrustAudit"}
 
 
 def test_cover_extract_has_cover_branch() -> None:
