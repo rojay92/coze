@@ -35,6 +35,7 @@ def output_group_node(
         rptDataAudit=state.rptDataAudit,
         rptContextAudit=state.rptContextAudit,
         rptDevAudit=state.rptDevAudit,
+        rptQualificationAudit=state.rptQualificationAudit,
     )
     origin_review = OriginReviewGroup(
         originNoAudit=state.originNoAudit,

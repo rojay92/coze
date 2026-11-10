@@ -241,6 +241,7 @@ def test_graph_output_fields_have_producer() -> None:
         "rptDataAudit",
         "rptContextAudit",
         "rptDevAudit",
+        "rptQualificationAudit",
     }
     assert set(OriginReviewGroup.model_fields) == {
         "originNoAudit",

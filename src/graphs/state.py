@@ -63,7 +63,7 @@ class OriginNoDataItem(BaseModel):
 
 
 class RptReviewGroup(BaseModel):
-    """报告审核分组（组内保留原字段名，对应「rpt 开头 + Audit 结尾」的 7 个输出变量）"""
+    """报告审核分组（组内保留原字段名，对应「rpt 开头 + Audit 结尾」的 8 个输出变量）"""
 
     rptCoverAudit: str = Field(default="", description="报告封面审核结果（JSON 字符串）")
     rptNoAudit: str = Field(default="", description="报告编号合规性审核结果（JSON 字符串）")
@@ -72,6 +72,7 @@ class RptReviewGroup(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串）")
     rptContextAudit: str = Field(default="", description="报告基础信息审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,checkDate,validityDate,subStatus,summary]）")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label: 审核项名称, status: 通过/不通过, details: [{index, reviewContent: 领域/检测项目/检测参数, reviewValue: LIMS 报告印章值, subStatus: 通过/不通过, summary: 说明}]}）")
 
 
 class OriginReviewGroup(BaseModel):
@@ -209,7 +210,7 @@ class GraphInput(BaseModel):
 class GraphOutput(BaseModel):
     """工作流输出（9 个顶层变量：6 个特殊字段 + 3 个审核分组）
 
-    - 报告侧「rpt 开头 + Audit 结尾」的 7 个变量 → rptReview
+    - 报告侧「rpt 开头 + Audit 结尾」的 8 个变量（含 dict 型的 rptQualificationAudit）→ rptReview
     - 原始记录侧「origin 开头 + Audit 结尾」的 6 个变量 → originReview
     - 委托单侧「entrust 开头 + Audit 结尾」的变量 → entrustReview
     - rptResult / DateAudit / InvalidRpt / InvalidOrg / InvalidQual / inputError 无分组归属，保留顶层
@@ -929,6 +930,7 @@ class OutputGroupInput(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果")
     rptContextAudit: str = Field(default="", description="报告基础信息审核结果")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label, status, details}）")
     originNoAudit: str = Field(default="", description="原始记录编号合规性审核结果")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果")
     originContextAudit: str = Field(default="", description="原始记录内容审核结果")
