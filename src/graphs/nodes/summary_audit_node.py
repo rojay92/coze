@@ -29,6 +29,7 @@ DIM_DATE = "日期逻辑审核"
 DIM_RESULT = "报告结果一致性审核"
 DIM_INSTRUMENT = "仪器适配与超期审核"
 DIM_STANDARD = "标准适配及废止审核"
+DIM_ORIGIN_STANDARD = "原始记录标准一致性审核"
 DIM_CODING = "编码合规审核"
 DIM_QUALIFICATION = "检测项目与参数资质范围审核"
 
@@ -621,10 +622,9 @@ def _worse_status(*statuses: str) -> str:
     return max(valid, key=lambda item: _STATUS_RANK.get(item, 1))
 
 
-def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
-    """解析标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）JSON，汇总为单个审核维度结果"""
+def _parse_std_audit(std_raw: str) -> Dict[str, Any]:
+    """解析报告侧标准有效性审核（rptStdAudit）：按 details 的 subStatus 判定，与原始记录标准一致性互不相关"""
     issues: List[str] = []
-    pending = False
 
     std_obj: Dict[str, Any] = {}
     if isinstance(std_raw, str) and std_raw.strip().startswith("{"):
@@ -635,21 +635,36 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             logger.warning("rptStdAudit（标准有效性审核）非合法 JSON，忽略该维度结果")
 
-    std_status = str(std_obj.get("status", "") or "").strip()
-    if std_status == "不通过":
-        review = std_obj.get("standard_review")
-        if isinstance(review, list):
-            for item in review:
-                if not isinstance(item, dict):
-                    continue
-                code = str(item.get("standard_code", "") or "").strip()
-                summary = str(item.get("summary", "") or "").strip()
-                if summary:
-                    issues.append(f"{code}：{summary}" if code else summary)
-        if not issues:
-            issues.append(str(std_obj.get("overall_summary", "") or "标准有效性审核不通过"))
-    elif std_status in ("需确认", "待确认", "无法确认"):
-        pending = True
+    std_status: str = str(std_obj.get("status", "") or "").strip()
+    details: Any = std_obj.get("details")
+    if isinstance(details, list):
+        for row in details:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("subStatus", "") or "").strip() != "无效":
+                continue
+            content: str = str(row.get("reviewContent", "") or "").strip()
+            note: str = str(row.get("summary", "") or "").strip()
+            body: str = note or "标准有效性审核判定无效"
+            issues.append(f"{content}：{body}" if content else body)
+    if not issues and std_status == "不通过":
+        issues.append("标准有效性审核不通过（未提供无效明细）")
+
+    overall: str = "；".join(issues) if issues else "标准均现行有效且适配检测项目"
+    return {
+        "passed": not issues,
+        "issues": issues,
+        "status": "不通过" if issues else "通过",
+        "overall_summary": overall,
+        "reason": "",
+        "pending": [],
+        "checks": [],
+    }
+
+
+def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
+    """解析原始记录检测标准一致性审核（originStdAudit）：与报告侧标准有效性审核互不相关，单独构成一个维度"""
+    issues: List[str] = []
 
     rpt_obj: Dict[str, Any] = {}
     if isinstance(rpt_raw, str) and rpt_raw.strip().startswith("{"):
@@ -660,50 +675,35 @@ def _parse_std_audit(std_raw: str, rpt_raw: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             logger.warning("originStdAudit（原始记录检测标准一致性审核）非合法 JSON，忽略该维度结果")
 
-    rpt_status = str(rpt_obj.get("status", "") or "").strip()
-    rpt_details = rpt_obj.get("details")
-    added_origin_issue = False
+    rpt_status: str = str(rpt_obj.get("status", "") or "").strip()
+    rpt_details: Any = rpt_obj.get("details")
+    added_issue: bool = False
     if isinstance(rpt_details, list):
         for row in rpt_details:
             if not isinstance(row, dict):
                 continue
             if str(row.get("subStatus", "") or "").strip() != "不一致":
                 continue
-            note = str(row.get("summary", "") or "").strip()
-            rpt_value = str(row.get("rptReviewValue", "") or "").strip()
-            org_value = str(row.get("originReviewValue", "") or "").strip()
-            file_name = str(row.get("fileName", "") or "").strip()
-            body = note or f"报告「{rpt_value}」与原始记录「{org_value}」检测依据标准不一致"
+            note: str = str(row.get("summary", "") or "").strip()
+            rpt_value: str = str(row.get("rptReviewValue", "") or "").strip()
+            org_value: str = str(row.get("originReviewValue", "") or "").strip()
+            file_name: str = str(row.get("fileName", "") or "").strip()
+            body: str = note or f"报告「{rpt_value}」与原始记录「{org_value}」检测依据标准不一致"
             if file_name:
                 body = f"{file_name}｜{body}"
             issues.append(body)
-            added_origin_issue = True
-    if not added_origin_issue and rpt_status == "不通过":
+            added_issue = True
+    if not added_issue and rpt_status == "不通过":
         issues.append("原始记录检测依据标准与报告不一致")
-    # 结论二值化后不再存在「待确认」：无法比对的条目已归并为一致，无需计入待确认
 
-    if issues:
-        status_text = "不通过"
-        overall = "；".join(issues)
-    elif pending:
-        status_text = "待确认"
-        reasons: List[str] = []
-        for obj in (std_obj, rpt_obj):
-            reason_text = str(obj.get("reason", "") or obj.get("overall_summary", "") or obj.get("summary", "") or "").strip()
-            if obj.get("status") in ("待确认", "需确认", "无法确认", "无法判定") and reason_text and reason_text not in reasons:
-                reasons.append(reason_text)
-        overall = "；".join(reasons) or "标准审核无法确认（缺少标准台账或文件无效），建议人工复核"
-    else:
-        status_text = "通过"
-        overall = "标准均现行有效且适配检测项目"
-
+    overall: str = "；".join(issues) if issues else "原始记录检测依据标准与报告一致"
     return {
         "passed": not issues,
         "issues": issues,
-        "status": status_text,
+        "status": "不通过" if issues else "通过",
         "overall_summary": overall,
-        "reason": overall if status_text == "待确认" else "",
-        "pending": [overall] if status_text == "待确认" else [],
+        "reason": "",
+        "pending": [],
         "checks": [],
     }
 
@@ -1161,7 +1161,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 11 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度
+    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度；报告侧标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）互不相关、已拆为两个独立子维度：前者构成「标准适配及废止审核」（按 details 的 subStatus 判定，结论二值化），后者新增「原始记录标准一致性审核」子维度归入多源数据审核分组
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1236,8 +1236,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else {}
     )
 
-    # 11 个子维度审核结果
-    std_dim = _parse_std_audit(state.rptStdAudit, origin_std_raw)
+    # 12 个子维度审核结果
+    # 报告侧标准有效性审核（rptStdAudit）与原始记录标准一致性审核（originStdAudit）互不相关，各自构成独立维度
+    std_dim = _parse_std_audit(state.rptStdAudit)
+    origin_std_dim = _parse_origin_std_audit(origin_std_raw)
     dev_dim = _parse_dev_audit(state.rptDevAudit, origin_dev_raw)
     # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
     # originTepAudit 为 fileItem 分组 JSON；无有效文件明细时不参与汇总
@@ -1261,6 +1263,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("基础信息审核", DIM_CONTEXT, _parse_content_audit(state.rptContextAudit)),
         ("多源数据审核", DIM_ENTRUST, _parse_crosscheck_audit(entrust_raw)),
         ("多源数据审核", DIM_RECORD, record_dim),
+        ("多源数据审核", DIM_ORIGIN_STANDARD, origin_std_dim),
         ("多源数据审核", DIM_DATE, _parse_date_audit(rpt_date_raw)),
         ("多源数据审核", DIM_RESULT, _parse_result_audit(rpt_data_raw)),
         ("合规性审核", DIM_CODING, coding_dim),

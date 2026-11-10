@@ -153,8 +153,8 @@ def test_standard_audit_falls_back_to_judg_standards_and_empty_date() -> None:
     assert out.standardCodes == ["GB/T 50107-2010"]
 
 
-def test_lims_fetch_standard_outputs_rpt_std_audit(monkeypatch) -> None:
-    """LIMS 标准台账取数失败：仅输出 rptStdAudit，状态为待确认，不误判通过"""
+def test_lims_fetch_standard_error_lims_is_pass(monkeypatch) -> None:
+    """LIMS 取数失败：details 为空、status 按通过处理（不阻断），产物仅含 label/status/details"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
         lambda check_date, standard_codes: {"status": "error", "message": "接口失败", "data": []},
@@ -165,18 +165,15 @@ def test_lims_fetch_standard_outputs_rpt_std_audit(monkeypatch) -> None:
         _DummyRuntime(),
     )
     payload = _payload(out.rptStdAudit)
+    assert set(payload.keys()) == {"label", "status", "details"}
     assert payload["label"] == "标准有效性审核"
-    assert payload["status"] == "待确认"
-    assert payload["standard_review"] == []
-    assert payload["test_date"] == "2023-07-15"
-    assert payload["standard_codes"] == ["JGJ/T 23-2011"]
-    assert payload["lims_status"] == "error"
-    assert "接口失败" in payload["reason"]
+    assert payload["status"] == "通过"
+    assert payload["details"] == []
     assert list(out.model_dump().keys()) == ["rptStdAudit"]
 
 
 def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
-    """检测日期与标准编号皆空：不调用接口，输出待确认说明"""
+    """检测日期与标准编号皆空：不调用接口，输出通过且无明细"""
     called: list = []
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
@@ -185,8 +182,59 @@ def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
     out = lims_fetch_standard_node(LimsFetchStandardInput(checkDate="", standardCodes=[]), None, _DummyRuntime())
     payload = _payload(out.rptStdAudit)
     assert called == []
-    assert payload["lims_status"] == "empty"
-    assert payload["standards"] == []
+    assert payload["status"] == "通过"
+    assert payload["details"] == []
+
+
+def test_lims_fetch_standard_maps_status_to_details(monkeypatch) -> None:
+    """标准状态映射：0现行/2待废止→有效，1待实施/3已废止→无效，未识别→有效；任一无效→不通过"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
+        lambda check_date, standard_codes: {
+            "status": "ok",
+            "message": "",
+            "data": [
+                {
+                    "standardCode": "GB 50204-2015",
+                    "standardName": "混凝土结构工程施工质量验收规范",
+                    "standardStatus": "0",
+                },
+                {
+                    "standardCode": "JGJ/T 23-2011",
+                    "standardName": "回弹法检测混凝土抗压强度技术规程",
+                    "standardStatus": 3,
+                },
+                {
+                    "standardCode": "GB/T 50081-2019",
+                    "standardName": "混凝土物理力学性能试验方法标准",
+                    "standardStatus": "2",
+                },
+                {"standardCode": "GB 50204-2015", "standardName": "GB 50204-2015", "standardStatus": "0"},
+                {"standardCode": "GB 175-2007", "standardName": "通用硅酸盐水泥", "standardStatus": ""},
+            ],
+        },
+    )
+    out = lims_fetch_standard_node(
+        LimsFetchStandardInput(checkDate="2023-07-15", standardCodes=["GB 50204-2015"]),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptStdAudit)
+    details = payload["details"]
+    assert payload["status"] == "不通过"
+    assert [item["index"] for item in details] == [1, 2, 3, 4, 5]
+    assert details[0]["reviewContent"] == "混凝土结构工程施工质量验收规范（GB 50204-2015）"
+    assert details[0]["checkDate"] == "2023-07-15"
+    assert details[0]["standardStatus"] == "现行"
+    assert details[0]["subStatus"] == "有效"
+    assert details[1]["standardStatus"] == "已废止"
+    assert details[1]["subStatus"] == "无效"
+    assert details[2]["standardStatus"] == "待废止"
+    assert details[2]["subStatus"] == "有效"
+    # 标准名称与标准号相同时不重复拼接
+    assert details[3]["reviewContent"] == "GB 50204-2015"
+    assert details[4]["standardStatus"] == "未知"
+    assert details[4]["subStatus"] == "有效"
 
 
 def test_lims_fetch_instrument_empty_lims_is_pass(monkeypatch) -> None:
