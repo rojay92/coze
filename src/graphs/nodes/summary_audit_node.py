@@ -190,13 +190,23 @@ def _coding_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _coding_issues(payloads: List[Dict[str, Any]]) -> List[str]:
-    """编码审核问题清单（报告侧 + 原始记录侧）"""
+    """编码审核问题清单（报告侧 rptNoAudit 新契约 + 原始记录侧 originNoAudit 旧结构兼容）"""
     issues: List[str] = []
     for payload in payloads:
         for item in _coding_items(payload):
-            code_type = str(item.get("type", "") or "").strip() or "编号"
-            value = str(item.get("value", "") or "").strip()
-            summary = str(item.get("Summary", "") or item.get("summary", "") or "").strip()
+            sub_status = str(item.get("subStatus", "") or "").strip()
+            legacy_match = str(item.get("match", "") or "").strip()
+            if sub_status:
+                if sub_status != "不通过":
+                    continue
+            elif legacy_match and legacy_match != "不通过":
+                continue
+            code_type = (
+                str(item.get("reviewContent", "") or item.get("type", "") or "").strip()
+                or "编号"
+            )
+            value = str(item.get("reviewValue", "") or item.get("value", "") or "").strip()
+            summary = str(item.get("summary", "") or item.get("Summary", "") or "").strip()
             if value:
                 issues.append(f"{code_type} {value} 不符合编码规则：{summary or '未知原因'}")
             else:

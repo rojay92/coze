@@ -103,6 +103,46 @@ def _filter_failures(details: Any) -> List[Dict[str, str]]:
     return items
 
 
+def _build_rpt_details(raw_items: Any) -> List[Dict[str, Any]]:
+    """把大模型返回的 details 全量映射为报告侧明细（每类编号一条，含通过项）"""
+    details: List[Dict[str, Any]] = []
+    if not isinstance(raw_items, list):
+        return details
+    seen: set[tuple[str, str]] = set()
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        code_type = _normalize_type(raw.get("type"))
+        value = str(raw.get("value", "") or "").strip()
+        match = _normalize_match(raw.get("match"))
+        summary = str(raw.get("Summary", "") or raw.get("summary", "") or "").strip()
+        key = (code_type, value)
+        if key in seen:
+            continue
+        seen.add(key)
+        sub_status = "通过" if match == "通过" else "不通过"
+        details.append({
+            "index": len(details) + 1,
+            "reviewContent": code_type,
+            "reviewValue": value,
+            "subStatus": sub_status,
+            "summary": summary or ("符合编码规则" if sub_status == "通过" else "不符合编码规则"),
+        })
+    return details
+
+
+def _rpt_payload(
+    details: List[Dict[str, Any]], pending: bool = False, reason: str = ""
+) -> Dict[str, Any]:
+    """报告侧结果：status 二值化（通过/不通过），失败原因只写日志不进产物"""
+    if pending:
+        if reason:
+            logger.warning(f"编码规则审核(报告侧)未能完成审核：{reason}，按通过处理")
+        return {"details": [], "status": "通过"}
+    invalid = sum(1 for item in details if str(item.get("subStatus", "")).strip() == "不通过")
+    return {"details": details, "status": "不通过" if invalid else "通过"}
+
+
 def _side_payload(items: List[Dict[str, str]], pending: bool = False, reason: str = "") -> Dict[str, Any]:
     """组装单侧结果：{details, status[, reason]}"""
     if pending:
@@ -125,12 +165,13 @@ def _audit_side(
     rule_text: str,
     number_data: Any,
     side_name: str,
+    rpt_style: bool = False,
 ) -> Dict[str, Any]:
-    """审核单侧编号：返回 {details, status} 字典"""
+    """审核单侧编号：返回 {details, status} 字典（rpt_style=True 时走报告侧新契约）"""
     text = _format_data_numbers(number_data)
     if not text:
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
-        return _side_payload([])
+        return _rpt_payload([]) if rpt_style else _side_payload([])
 
     result, llm_error = safe_call_review_llm(
         ctx, config, {"rule": rule_text, "reportNo": text}
@@ -138,15 +179,27 @@ def _audit_side(
 
     if llm_error:
         logger.error(f"编码规则审核({side_name})调用大模型失败: {llm_error}")
-        return _side_payload([], pending=True, reason=f"大模型调用失败：{llm_error}")
+        fail_reason = f"大模型调用失败：{llm_error}"
+        return (
+            _rpt_payload([], pending=True, reason=fail_reason)
+            if rpt_style
+            else _side_payload([], pending=True, reason=fail_reason)
+        )
     if not isinstance(result, dict) or result.get("raw"):
         logger.warning(
             f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"
         )
-        return _side_payload([], pending=True, reason="大模型未返回有效 JSON，无法判定编码合规性")
+        invalid_json_reason = "大模型未返回有效 JSON，无法判定编码合规性"
+        return (
+            _rpt_payload([], pending=True, reason=invalid_json_reason)
+            if rpt_style
+            else _side_payload([], pending=True, reason=invalid_json_reason)
+        )
 
-    items = _filter_failures(result.get("details"))
-    return _side_payload(items)
+    raw_items = result.get("details")
+    if rpt_style:
+        return _rpt_payload(_build_rpt_details(raw_items))
+    return _side_payload(_filter_failures(raw_items))
 
 
 def coding_audit_node(
@@ -156,7 +209,7 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 中的编号审核结果输出到 rptNoAudit，originNoData 中的编号审核结果输出到 originNoAudit；每侧独立调用 LLM，无规则时该侧待确认，无编号时该侧通过；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；reportNoData 审核结果输出到 rptNoAudit（JSON：label=报告编号合规性审核 + status(通过/不通过) + details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}]，每类编号一条含通过项，无规则/无编号时 status=通过 且 details 为空、失败原因仅写日志）；originNoData 审核结果输出到 originNoAudit（fileItem 分组结构，无规则时待确认，暂未改造细节契约）；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -179,7 +232,7 @@ def coding_audit_node(
         if business_type:
             reason += f"（领域名称lyName: {business_type}）"
         logger.warning(f"编码规则审核跳过: {reason}")
-        pending: Dict[str, Any] = _side_payload([], pending=True, reason=reason)
+        pending: Dict[str, Any] = _rpt_payload([], pending=True, reason=reason)
         return CodingAuditOutput(
             rptNoAudit=_to_json(pending, _LABEL_RPT),
             originNoAudit=(
@@ -190,9 +243,16 @@ def coding_audit_node(
         )
 
     # 分别审核两侧（原始记录侧仅在存在有效原始记录时审核）
-    report_payload = _audit_side(ctx, config, rule_text, state.reportNoData, "报告侧")
+    report_payload = _audit_side(
+        ctx, config, rule_text, state.reportNoData, "报告侧", rpt_style=True
+    )
+    report_invalid = sum(
+        1
+        for item in report_payload["details"]
+        if str(item.get("subStatus", "")).strip() == "不通过"
+    )
     logger.info(
-        f"编码规则审核完成: 报告侧 {len(report_payload['details'])} 项不通过（{report_payload['status']}）"
+        f"编码规则审核完成: 报告侧 {len(report_payload['details'])} 类编号（不通过 {report_invalid} 项，结论 {report_payload['status']}）"
     )
     if not origin_available:
         logger.info("未提供有效原始记录，不输出原始记录编号审核结果")

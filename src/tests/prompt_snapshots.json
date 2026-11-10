@@ -5,7 +5,7 @@
   "chunk_prescreen_llm_cfg.json:up": "2eb7e9ae44f7fc2233c386f93079482dab76061693f965020151f9a8d3ea54af",
   "chunk_scan_llm_cfg.json:sp": "96d9952733fa8ed679f6dda8d8188dbfea9b480411384e122dbdc9ef76c5e78c",
   "chunk_scan_llm_cfg.json:up": "70af97bec294a336655ebe6536062d7b26f55fce8cf70974504be4a4621a9cca",
-  "coding_audit_llm_cfg.json:sp": "1317e766afe3c49944653e82a6e813436d374d13a1059a5f1ae0d1bbf6d8088e",
+  "coding_audit_llm_cfg.json:sp": "2c4443c652ae347f72fd0c185716be7f6720030ce5a0aaf6a23e9cff9c588256",
   "coding_audit_llm_cfg.json:up": "0841537b1641ee0c80c50bfab9d4bdce0f442fdee0cf1dc0eacbc239e1324d11",
   "context_audit_llm_cfg.json:sp": "a86fc2b2323de1f2cb5b46952bf39e50d4e1dad42e34f02105380522886b0df9",
   "context_audit_llm_cfg.json:up": "4811a637194b33f29668650cd33be14e11bbb0159403002ede7d715fb53de049",
