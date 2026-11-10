@@ -114,7 +114,7 @@ builder.add_node("chunk_scan", chunk_scan_node, metadata={"type": "looparray", "
 builder.add_node("issue_reduce", issue_reduce_node)
 builder.add_node("stage_basic_split", stage_basic_split_node)
 # 多源数据审核分组
-builder.add_node("rpt_date_logic_audit", rpt_date_logic_audit_node)  # 报告日期逻辑审核（原「日期逻辑审核」改名，位置迁至报告结果一致性审核之后）
+builder.add_node("rpt_date_logic_audit", rpt_date_logic_audit_node)  # 报告日期逻辑审核（原「日期逻辑审核」改名，位于报告结果一致性审核之前）
 builder.add_node("origin_date_logic_audit", origin_date_logic_audit_node)  # 原始记录日期逻辑审核（逐份审核原始记录自身日期链）
 builder.add_node("entrust_consistency", entrust_consistency_node)
 builder.add_node(
@@ -230,10 +230,10 @@ builder.add_edge("rpt_instrument_audit", "rpt_standard_audit")
 # 分支 2：委托单审核结果透传（占位透传），使委托单分支末尾不是 stage_multi_split 的直接子节点。
 # 平台校验器要求「汇聚目标只能由一条 list 边收拢，且 list 内不能同时混入分组的直接子节点与更深层节点」
 builder.add_edge("entrust_consistency", "stage_multi_entrust_sync")
-# 分支 4：报告结果一致性审核 → 报告日期逻辑审核（串行仅为语义归位，两节点无数据依赖）；
-# 报告结果一致性审核不再需要末端透传，由报告日期逻辑审核作为该分支末端汇聚
-builder.add_edge("stage_multi_split", "rpt_data_audit")
-builder.add_edge("rpt_data_audit", "rpt_date_logic_audit")
+# 分支 4：报告日期逻辑审核 → 报告结果一致性审核（串行仅为语义归位，两节点无数据依赖）；
+# 报告结果一致性审核不需要末端透传，由它作为该分支末端汇聚
+builder.add_edge("stage_multi_split", "rpt_date_logic_audit")
+builder.add_edge("rpt_date_logic_audit", "rpt_data_audit")
 
 # 合规性审核分组：stage_compliance_split → 3 条并行分支（编码 2 节点 / 仪器 2 节点：报告仪器数据组装→LIMS 取数 / 标准 2 节点：报告标准数据组装→LIMS 台账取数）
 builder.add_edge("stage_compliance_split", "coding_rule_fetch")
@@ -249,9 +249,9 @@ builder.add_edge("report_seal_fetch", "qualif_scope_fetch")
 builder.add_edge("qualif_scope_fetch", "qualification_audit")
 
 # 11 个子维度审核结果：先按分组汇聚到各组收集器（透传，仅等待）
-# 多源分组：四条分支末尾（报告日期逻辑审核 / 温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
+# 多源分组：四条分支末尾（报告结果一致性审核 / 温湿度逻辑审核 / 委托单审核结果透传 / 标准一致性）放进同一条 list 边收拢
 builder.add_edge(
-    ["rpt_date_logic_audit", "record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"],
+    ["rpt_data_audit", "record_crosscheck", "stage_multi_entrust_sync", "rpt_standard_audit"],
     "join_multi",
 )
 # 合规性分组：三条分支末尾收拢（code/仪器台账取数/标准有效性，均非 stage_compliance_split 的直接子节点）

@@ -331,12 +331,14 @@ def test_extract_branch_topology() -> None:
 
 
 def test_multi_audit_topology() -> None:
-    """报告日期逻辑审核迁到报告结果一致性审核之后；原始记录日期逻辑审核位于温湿度审核之前；
+    """报告日期逻辑审核位于报告结果一致性审核之前；原始记录日期逻辑审核位于温湿度审核之前；
     报告结果一致性审核的透传节点已删除。"""
     graph_module = _import_graph()
     edges = {tuple(edge) for edge in graph_module.builder.edges}
-    assert ("rpt_data_audit", "rpt_date_logic_audit") in edges
-    assert ("stage_multi_split", "rpt_date_logic_audit") not in edges
+    assert ("rpt_date_logic_audit", "rpt_data_audit") in edges
+    assert ("stage_multi_split", "rpt_date_logic_audit") in edges
+    assert ("stage_multi_split", "rpt_data_audit") not in edges
+    assert ("rpt_data_audit", "rpt_date_logic_audit") not in edges
     assert ("stage_multi_split", "date_logic_audit") not in edges
     assert ("stage_multi_split", "origin_date_logic_audit") in edges
     assert ("origin_date_logic_audit", "record_crosscheck") in edges
@@ -347,7 +349,7 @@ def test_multi_audit_topology() -> None:
     for sources, target in graph_module.builder.waiting_edges:
         waiting.setdefault(target, set()).update(sources)
     assert waiting.get("join_multi") == {
-        "rpt_date_logic_audit",
+        "rpt_data_audit",
         "record_crosscheck",
         "stage_multi_entrust_sync",
         "rpt_standard_audit",
