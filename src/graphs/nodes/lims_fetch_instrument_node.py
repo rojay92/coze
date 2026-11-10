@@ -160,12 +160,12 @@ def _overall_status(details: List[Dict[str, Any]]) -> str:
     return _STATUS_PASS
 
 
-def _overall_summary(
+def _log_summary(
     details: List[Dict[str, Any]],
     lims_status: str,
     message: str,
 ) -> str:
-    """批次说明：有明细时统计有效/无效台数，无明细时说明取数情况并提示人工复核"""
+    """批次说明文本：仅用于日志留痕，不写入 rptDevAudit 产物"""
     if details:
         valid_count: int = sum(1 for row in details if str(row.get("subStatus", "") or "") == _SUB_VALID)
         invalid_count: int = len(details) - valid_count
@@ -187,26 +187,13 @@ def _overall_summary(
     return f"LIMS 未返回仪器台账数据（{detail_text}），未执行仪器有效性判定，需人工复核；按通过处理（不阻断）"
 
 
-def _build_payload(
-    check_date: str,
-    equipment_codes: List[str],
-    instruments: List[Dict[str, Any]],
-    lims_status: str,
-    message: str,
-) -> Dict[str, Any]:
-    """把 LIMS 取数结果组装为 rptDevAudit（label + status + details，一项设备一条明细）"""
+def _build_payload(check_date: str, instruments: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """把 LIMS 取数结果组装为 rptDevAudit（仅 label + status + details，一项设备一条明细）"""
     details: List[Dict[str, Any]] = _build_details(instruments, check_date)
-    overall: str = _overall_summary(details, lims_status, message)
     return {
         "label": _LABEL,
         "status": _overall_status(details),
         "details": details,
-        "test_date": check_date,
-        "equipment_codes": equipment_codes,
-        "equipment": instruments,
-        "lims_status": lims_status or "empty",
-        "overall_summary": overall,
-        "reason": overall,
     }
 
 
@@ -217,7 +204,7 @@ def lims_fetch_instrument_node(
 ) -> LimsFetchInstrumentOutput:
     """
     title: 仪器获取(LIMS)
-    desc: 入参为 {checkDate, equipmentCodes}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串：label=仪器有效性审核 + status(通过/不通过) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效),summary]）。LIMS 返回数组每一项设备对应一条明细；status 只要有任一设备检定无效即为不通过；LIMS 返回空或接口失败时 details 为空、status 按通过处理（不阻断）并在 overall_summary 中说明需人工复核。
+    desc: 入参为 {checkDate, equipmentCodes}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串，仅含三个字段：label=仪器有效性审核 + status(通过/不通过) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效),summary]）。LIMS 返回数组每一项设备对应一条明细；status 只要有任一设备检定无效即为不通过；LIMS 返回空或接口失败时 details 为空、status 按通过处理（不阻断），取数失败原因仅记录运行日志、不写入产物。
     integrations: Coze工作流
     """
     check_date: str = (state.checkDate or "").strip()
@@ -235,16 +222,15 @@ def lims_fetch_instrument_node(
     lims_status: str = str(detail.get("status") or "empty")
     message: str = str(detail.get("message") or "")
 
-    payload: Dict[str, Any] = _build_payload(
-        check_date=check_date,
-        equipment_codes=equipment_codes,
-        instruments=instruments,
-        lims_status=lims_status,
-        message=message,
+    payload: Dict[str, Any] = _build_payload(check_date=check_date, instruments=instruments)
+    raw_details: Any = payload.get("details")
+    payload_details: List[Dict[str, Any]] = (
+        [row for row in raw_details if isinstance(row, dict)] if isinstance(raw_details, list) else []
     )
+    note: str = _log_summary(payload_details, lims_status, message)
     logger.info(
-        f"仪器获取(LIMS)完成，status={lims_status}, 台账{len(instruments)}台, "
-        f"明细{len(payload.get('details', []))}条, 结论={payload.get('status')}"
+        f"仪器获取(LIMS)完成，lims_status={lims_status}, 台账{len(instruments)}台, "
+        f"明细{len(payload_details)}条, 结论={payload.get('status')}, 说明：{note}"
     )
 
     return LimsFetchInstrumentOutput(rptDevAudit=json.dumps(payload, ensure_ascii=False))

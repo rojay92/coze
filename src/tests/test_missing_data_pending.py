@@ -189,8 +189,8 @@ def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
     assert payload["standards"] == []
 
 
-def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:
-    """LIMS 取数失败：details 为空、status 按通过处理（不阻断），并在 overall_summary 说明需人工复核"""
+def test_lims_fetch_instrument_empty_lims_is_pass(monkeypatch) -> None:
+    """LIMS 取数失败：details 为空、status 按通过处理（不阻断），产物仅含 label/status/details"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
         lambda check_date, equipment_codes: {"status": "error", "message": "接口失败", "data": []},
@@ -206,9 +206,7 @@ def test_lims_fetch_instrument_outputs_pending_dev_audit(monkeypatch) -> None:
     assert payload["label"] == "仪器有效性审核"
     assert payload["status"] == "通过"
     assert payload["details"] == []
-    assert payload["test_date"] == "2023-07-15"
-    assert payload["equipment_codes"] == ["ZDJC-IV-FJ0368"]
-    assert "接口失败" in payload["overall_summary"]
+    assert set(payload.keys()) == {"label", "status", "details"}
 
 
 def test_lims_fetch_instrument_maps_details(monkeypatch) -> None:
@@ -257,7 +255,7 @@ def test_lims_fetch_instrument_maps_details(monkeypatch) -> None:
     assert details[1]["reviewContent"] == "电子天平（ZDJC-IV-FJ0369）"
     assert details[1]["validityDate"] == "2023-01-05"
     assert details[1]["subStatus"] == "无效"
-    assert "无效 1 台" in payload["overall_summary"]
+    assert set(payload.keys()) == {"label", "status", "details"}
 
 
 def test_rpt_instrument_audit_no_origin_is_pass() -> None:

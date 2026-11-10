@@ -757,7 +757,8 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
                 body = f"{label}：{detail}" if label else detail
                 issues.append(f"{dev_tag}｜{body}")
         if len(issues) == issues_before:
-            issues.append(f"{dev_tag}｜{str(dev_obj.get('overall_summary', '') or '仪器有效性审核不通过')}")
+            # rptDevAudit 仅保留 label/status/details，无明细可引用时使用固定兜底文案
+            issues.append(f"{dev_tag}｜仪器有效性审核不通过（未获取到可判定明细）")
     elif dev_status in ("待确认", "需确认", "不合规"):
         pending = True
 
@@ -816,11 +817,11 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         overall = "；".join(reasons) or "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
     else:
         status_text = "通过"
-        overall = (
-            rpt_pass_summary
-            or str(dev_obj.get("overall_summary", "") or "").strip()
-            or "报告与原始记录仪器设备一致"
-        )
+        # rptDevAudit 仅保留 label/status/details，不再有 overall_summary，通过说明按明细台数生成
+        dev_pass_summary: str = ""
+        if dev_detail_rows:
+            dev_pass_summary = f"仪器有效性审核通过（共核对 {len(dev_detail_rows)} 台仪器，均检定有效）"
+        overall = rpt_pass_summary or dev_pass_summary or "报告与原始记录仪器设备一致"
 
     labels: List[str] = []
     if dev_obj:
