@@ -252,6 +252,8 @@ def test_graph_output_fields_have_producer() -> None:
         "originTepAudit",
     }
     assert set(EntrustReviewGroup.model_fields) == {"entrustAudit"}
+    # 对外输出契约统一为 JSON 字符串（含原为 dict 的资质范围审核结果）
+    assert RptReviewGroup.model_fields["rptQualificationAudit"].annotation is str
 
 
 def test_cover_extract_has_cover_branch() -> None:

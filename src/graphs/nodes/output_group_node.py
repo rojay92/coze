@@ -6,6 +6,9 @@
 - 「entrust 开头 + Audit 结尾」 → entrustReview
 其余无分组归属的字段（rptResult / DateAudit / InvalidRpt / InvalidOrg / InvalidQual / inputError）保留在顶层。
 """
+import json
+from typing import Any
+
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
@@ -16,6 +19,16 @@ from graphs.state import (
     OutputGroupOutput,
     RptReviewGroup,
 )
+
+
+def _as_json_text(raw: Any) -> str:
+    """把 dict 型审核结果统一序列化为 JSON 字符串（空值返回空串，与其它审核变量契约一致）"""
+    if not isinstance(raw, dict) or not raw:
+        return ""
+    try:
+        return json.dumps(raw, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return ""
 
 
 def output_group_node(
@@ -35,7 +48,7 @@ def output_group_node(
         rptDataAudit=state.rptDataAudit,
         rptContextAudit=state.rptContextAudit,
         rptDevAudit=state.rptDevAudit,
-        rptQualificationAudit=state.rptQualificationAudit,
+        rptQualificationAudit=_as_json_text(state.rptQualificationAudit),
     )
     origin_review = OriginReviewGroup(
         originNoAudit=state.originNoAudit,
