@@ -872,7 +872,7 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
 
 def _parse_date_audit(raw: str) -> Dict[str, Any]:
-    """解析日期逻辑审核 JSON（rules + status + suggestions + tsummary），转为审核维度结果"""
+    """解析报告日期逻辑审核 JSON（label + status + details），转为审核维度结果"""
     payload: Dict[str, Any] = {}
     if isinstance(raw, str) and raw.strip().startswith("{"):
         try:
@@ -882,25 +882,23 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
         except json.JSONDecodeError:
             logger.warning("rptDateAudit 非合法 JSON，忽略日期逻辑审核结果")
 
+    details: List[Dict[str, Any]] = []
+    raw_details: Any = payload.get("details")
+    if isinstance(raw_details, list):
+        details = [row for row in raw_details if isinstance(row, dict)]
+
     issues: List[str] = []
-    rules = payload.get("rules")
-    if isinstance(rules, list):
-        for item in rules:
-            if not isinstance(item, dict):
-                continue
-            rule_status = str(item.get("status", "") or "").strip()
-            if rule_status == "通过":
-                continue
-            rule_id = str(item.get("id", "") or "").strip()
-            rule_name = str(item.get("name", "") or "").strip()
-            summary = str(item.get("summary", "") or "").strip()
-            actual = str(item.get("actual", "") or "").strip()
-            detail = summary or actual or f"日期逻辑不成立（{rule_status or '无法判定'}）"
-            label = f"{rule_name}" if rule_name else rule_id
-            if label:
-                issues.append(f"{label}：{detail}")
-            else:
-                issues.append(detail)
+    failed_count: int = 0
+    for row in details:
+        sub_status = str(row.get("subStatus", "") or "").strip()
+        if sub_status == "通过":
+            continue
+        failed_count += 1
+        content = str(row.get("reviewContent", "") or "").strip()
+        summary = str(row.get("summary", "") or "").strip()
+        review_value = str(row.get("reviewValue", "") or "").strip()
+        detail = summary or review_value or "日期先后逻辑不成立"
+        issues.append(f"{content}：{detail}" if content else detail)
 
     status_text = str(payload.get("status", "") or "").strip()
     if not status_text:
@@ -908,16 +906,23 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     if status_text in ("无法判定", "待确认"):
         status_text = "待确认"
 
-    overall = str(payload.get("tsummary", "") or "").strip()
-    if not overall:
-        overall = "；".join(issues) if issues else "日期逻辑审核已完成"
+    # 新格式已不含 tsummary，整体说明按 details 聚合生成
+    if details:
+        if failed_count:
+            overall = f"共审核 {len(details)} 项日期逻辑，不通过 {failed_count} 项：" + "；".join(issues)
+        else:
+            overall = f"日期逻辑审核通过（共审核 {len(details)} 项）"
+    elif payload:
+        overall = "无可比日期组合，本次不进行日期逻辑审核"
+    else:
+        overall = "日期逻辑审核未执行"
 
     return {
         "passed": status_text == "通过",
         "issues": issues,
         "status": status_text,
         "overall_summary": overall,
-        "checks": rules if isinstance(rules, list) else [],
+        "checks": details,
     }
 
 
@@ -1269,7 +1274,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     origin_std_raw: str = collapse_grouped_payload(state.originStdAudit)
     origin_judg_raw: str = collapse_grouped_payload(state.originJudgAudit)
     origin_dev_raw: str = collapse_grouped_payload(state.originDevAudit)
-    rpt_date_raw: str = collapse_grouped_payload(state.rptDateAudit)
+    rpt_date_raw: str = str(state.rptDateAudit or "").strip()
     rpt_data_raw: str = collapse_grouped_payload(state.rptDataAudit)
     entrust_raw: str = collapse_grouped_payload(state.entrustAudit)
 

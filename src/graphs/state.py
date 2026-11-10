@@ -68,7 +68,7 @@ class RptReviewGroup(BaseModel):
     rptCoverAudit: str = Field(default="", description="报告封面审核结果（JSON 字符串）")
     rptNoAudit: str = Field(default="", description="报告编号合规性审核结果（JSON 字符串）")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串）")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,reviewValue,subStatus,summary]）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串）")
     rptContextAudit: str = Field(default="", description="报告基础信息审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,checkDate,validityDate,subStatus,summary]）")
@@ -148,7 +148,7 @@ class GlobalState(BaseModel):
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
     # ---- 多源数据审核 ----
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：label=委托单一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 17 个固定字段对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status(通过/不通过，取各条最差) + details[{index 全局连续序号,reviewContent(日期逻辑规则名称),reviewValue(实际日期对，来源于原始记录时标注「原始记录《文件名》」),subStatus(通过/不通过),summary(不通过原因/通过说明)}]；拿报告日期逐份与各份原始记录日期比对，明细按序号连续拼接，仅两端日期都可解析的规则才输出）")
     originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
@@ -182,7 +182,7 @@ class GlobalState(BaseModel):
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「标准名称（标准号）」),originReviewValue(原始记录侧「标准名称（标准号）」),subStatus(一致/不一致),summary}]}]）")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，由标准数据获取(LIMS)节点产出；label=标准有效性审核 + status(通过/不通过) + details[index,reviewContent(标准名称（标准号）),checkDate,standardStatus(现行/待实施/待废止/已废止),subStatus(有效/无效),summary]；standardStatus=0现行/2待废止→有效，1待实施/3已废止→无效，未识别按有效处理；全部有效→通过，任一无效→不通过，LIMS 无数据→通过且 details 为空）")
-    DateAudit: List[str] = Field(default=[], description="报告日期逻辑审核问题清单（由 rptDateAudit.rules 中未通过项派生）")
+    DateAudit: List[str] = Field(default=[], description="报告日期逻辑审核问题清单（由 rptDateAudit.details 中 subStatus=不通过 的条目派生，格式「规则名称：原因」）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     rptContentAudit: str = Field(default="", description='报告文档内容格式审核结果（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
     originContextAudit: str = Field(default="", description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
@@ -504,7 +504,7 @@ class RptDateLogicAuditInput(BaseModel):
 
 class RptDateLogicAuditOutput(BaseModel):
     """报告日期逻辑审核节点输出"""
-    rptDateAudit: str = Field(..., description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核：status + audited_dates 实际可解析的日期 + rules[id,name,expected,actual,status,summary] 已审核规则 + suggestions + tsummary）。只有两端日期都可解析的规则才纳入审核，缺失规则不输出；一条可比规则都没有时 status=通过")
+    rptDateAudit: str = Field(..., description="报告日期逻辑性审核结果（JSON 字符串：{label:'报告日期逻辑性审核', status:'通过/不通过', details:[{index:全局连续序号, reviewContent:日期逻辑规则名称(原 rules.name), reviewValue:实际日期对(原 rules.actual，来源于原始记录时标注「原始记录《文件名》」), subStatus:'通过/不通过'(原 rules.status), summary:不通过原因(原 rules.summary)，通过项固定为「日期先后逻辑符合要求」}]}；拿报告日期逐份与各份原始记录日期比对，明细按序号连续拼接；只有两端日期都可解析的规则才输出，缺失规则不出现在 details；无原始记录时按报告+委托单审核一次、明细放顶层 details，无可比规则时 status=通过 且 details=[]")
 
 
 class OriginDateLogicAuditInput(BaseModel):
@@ -641,7 +641,7 @@ class StageBasicSplitInput(BaseModel):
 class StageMultiSplitInput(BaseModel):
     """多源数据审核分组节点输入"""
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：label=委托单一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 17 个固定字段对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status + details[index,reviewContent,reviewValue,subStatus,summary]）")
 
 
 
@@ -704,7 +704,7 @@ class SummaryAuditInput(BaseModel):
     # 多源数据审核（4 个子维度）
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：label=委托单一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 17 个固定字段对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：status + details[index,reviewContent,reviewValue,subStatus,summary]；reviewValue 中来源于原始记录的日期带「原始记录《文件名》」标注）")
     originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     # 合规性审核（3 个子维度）
@@ -732,7 +732,7 @@ class SummaryAuditOutput(BaseModel):
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")
     originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「标准名称（标准号）」),originReviewValue(原始记录侧「标准名称（标准号）」),subStatus(一致/不一致),summary}]}]）")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串，由标准数据获取(LIMS)节点产出；label=标准有效性审核 + status(通过/不通过) + details[index,reviewContent(标准名称（标准号）),checkDate,standardStatus(现行/待实施/待废止/已废止),subStatus(有效/无效),summary]；standardStatus=0现行/2待废止→有效，1待实施/3已废止→无效，未识别按有效处理；全部有效→通过，任一无效→不通过，LIMS 无数据→通过且 details 为空）")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结论（JSON 字符串，label=报告日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结论（JSON 字符串，label=报告日期逻辑性审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,subStatus,summary]）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     DateAudit: List[str] = Field(default=[], description="日期逻辑审核问题清单")
     rptContextAudit: str = Field(default="", description='报告文档内容格式审核 + 报告上下文一致性审核的合并结果（JSON 字符串：{"label":"报告基础信息审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；同 reviewValue 合并为一条、status 取两侧最差；context_audit 先写入原始上下文结论，汇总节点覆盖写入合并结果）')
@@ -935,7 +935,7 @@ class OutputGroupInput(BaseModel):
     rptCoverAudit: str = Field(default="", description="报告封面审核结果")
     rptNoAudit: str = Field(default="", description="报告编号合规性审核结果")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果")
-    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串：label + status + details[index,reviewContent,reviewValue,subStatus,summary]）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果")
     rptContextAudit: str = Field(default="", description="报告基础信息审核结果")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果")

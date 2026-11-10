@@ -168,3 +168,51 @@ def audit_rules(
             rule_results, overall, list(audited_dates.keys()), listed_prefix, source_desc
         ),
     }
+
+
+# details 形态下「通过项」的固定说明文案
+PASS_DETAIL_SUMMARY: str = "日期先后逻辑符合要求"
+
+# details 形态下「不通过项」在 summary 缺失时的兜底说明
+FAIL_DETAIL_SUMMARY: str = "日期先后逻辑不成立"
+
+
+def rules_to_details(
+    rules: Any,
+    start_index: int = 1,
+    pass_summary: str = PASS_DETAIL_SUMMARY,
+) -> List[Dict[str, Any]]:
+    """把 audit_rules 产出的 rules 明细转为通用 details 形态（页面/契约统一结构）
+
+    字段映射：name→reviewContent、actual→reviewValue、status→subStatus（仅 通过/不通过）、
+    summary 保留不通过原因，通过项统一填 pass_summary；index 从 start_index 起连续编号，
+    便于把多份原始记录的明细拼成一个扁平列表。
+    """
+    details: List[Dict[str, Any]] = []
+    if not isinstance(rules, list):
+        return details
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        sub_status: str = "通过" if safe_str(rule.get("status")) == "通过" else "不通过"
+        summary: str = safe_str(rule.get("summary"))
+        if not summary:
+            summary = pass_summary if sub_status == "通过" else FAIL_DETAIL_SUMMARY
+        details.append(
+            {
+                "index": start_index + len(details),
+                "reviewContent": safe_str(rule.get("name")),
+                "reviewValue": safe_str(rule.get("actual")),
+                "subStatus": sub_status,
+                "summary": summary,
+            }
+        )
+    return details
+
+
+def worst_detail_status(details: Sequence[Dict[str, Any]]) -> str:
+    """按 details 的 subStatus 取最差结论：任一「不通过」→ 不通过，否则通过"""
+    for detail in details:
+        if safe_str(detail.get("subStatus")) == "不通过":
+            return "不通过"
+    return "通过"

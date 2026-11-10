@@ -1,9 +1,14 @@
-"""审核节点：报告日期逻辑审核（委托日期 / 成型日期 / 收样日期 / 试验日期 / 报告日期的先后逻辑关系）
+"""审核节点：报告日期逻辑审核（拿报告的日期逐份与每份原始记录的日期做先后逻辑比对）
 
-取值口径：**只用三份结构化数据取数**（报告 `reportData`、原始记录 `originRecordData`、委托单 `entrustData`），
-按「报告 > 原始记录 > 委托单」的优先级补全各日期键，不读取报告正文。
+取值口径：**只用三份结构化数据取数**（报告 `reportData`、各份原始记录 `originBaseData[].fileData`、
+委托单 `entrustData`），不读取报告正文。成型日期/收样日期/委托日期/报告日期来自报告（缺失时回落委托单），
+试验日期优先取**该份原始记录**的 `testDate`/`testStartDate`（该份缺失时才回落报告的 `testDate`），
+因此每份原始记录的比对结论彼此独立。
+
 审核规则按实际能取到的日期动态适配：只有规则两端日期都能解析成功的规则才纳入审核，
-缺失/无法解析的规则直接跳过；一条可比规则都没有时判「通过」并说明原因。
+缺失/无法解析的规则直接跳过；一份可比规则都没有时顶层仍判「通过」。
+输出 `rptDateAudit` 为扁平 details 结构（label + status + details），多份原始记录的明细按序号连续拼接，
+`reviewValue` 中来源于原始记录的日期会标注 `（原始记录《文件名》）`。
 """
 import json
 import logging
@@ -13,9 +18,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginBaseDataItem, RptDateLogicAuditInput, RptDateLogicAuditOutput
-from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_utils import first_str
-from graphs.nodes._date_audit_helper import audit_rules, pick
+from graphs.nodes._date_audit_helper import audit_rules, pick, rules_to_details, safe_str, worst_detail_status
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +39,21 @@ _RULES: Tuple[Tuple[str, str, str, str, str], ...] = (
 _OUTPUT_LABEL: str = "报告日期逻辑性审核"
 
 
+def _origin_source_label(file_name: str) -> str:
+    """原始记录侧取值的来源标签：带文件名，便于在 reviewValue 中区分是哪一份记录"""
+    name: str = safe_str(file_name)
+    return f"原始记录《{name}》" if name else "原始记录"
+
+
 def _audit_dates(
     sd: Dict[str, Any],
     ed: Dict[str, Any],
     od: Dict[str, Any],
+    file_name: str = "",
 ) -> Dict[str, Any]:
-    """对一组（报告/委托单 + 单份原始记录）数据执行日期逻辑审核，返回该份结论"""
+    """对一组（报告/委托单 + 单份原始记录）数据执行日期逻辑审核，返回该份规则明细"""
+    origin_source: str = _origin_source_label(file_name)
+
     # 委托日期：委托单 entrustDate
     entrust_date, entrust_src = pick((("委托单", first_str(ed.get("entrustDate"), ed.get("委托日期"))),))
     # 成型日期：报告 formDate > 委托单 moldingDate
@@ -51,11 +64,11 @@ def _audit_dates(
     receive_date, receive_src = pick(
         (("报告", first_str(sd.get("receiveDate"))), ("委托单", first_str(ed.get("sampleReceiveTime"))))
     )
-    # 试验/检测日期：报告 testDate > 该份原始记录 testDate > 该份原始记录 testStartDate
+    # 试验日期：该份原始记录 testDate/testStartDate 优先（逐份比对），该份缺失时回落报告 testDate
     test_date, test_src = pick(
         (
+            (origin_source, first_str(od.get("testDate"), od.get("testStartDate"))),
             ("报告", first_str(sd.get("testDate"))),
-            ("原始记录", first_str(od.get("testDate"), od.get("testStartDate"))),
         )
     )
     # 报告日期只可能来自报告
@@ -75,7 +88,17 @@ def _audit_dates(
         "testDate": test_src,
         "reportDate": report_src,
     }
-    return audit_rules(date_value, date_source, _RULES, "三份数据", "报告、原始记录、委托单")
+    return audit_rules(date_value, date_source, _RULES, "该份原始记录", "报告、该份原始记录、委托单")
+
+
+def _build_payload(details: List[Dict[str, Any]]) -> str:
+    """组装输出 JSON 字符串：label + status(取最差) + details"""
+    payload: Dict[str, Any] = {
+        "label": _OUTPUT_LABEL,
+        "status": worst_detail_status(details),
+        "details": details,
+    }
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def rpt_date_logic_audit_node(
@@ -85,7 +108,7 @@ def rpt_date_logic_audit_node(
 ) -> RptDateLogicAuditOutput:
     """
     title: 报告日期逻辑审核
-    desc: 只用 reportData、entrustData 与 originBaseData 中各份原始记录的结构化数据取委托日期/成型日期/收样日期/试验日期/报告日期（报告优先、其次该份原始记录、再次委托单，不读报告正文）；对每一份原始记录单独审核日期逻辑，结果不跨文件合并，按文件分组输出 rptDateAudit（JSON 字符串：label=报告日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,audited_dates,date_sources,rules,suggestions,tsummary}]）；只有规则两端日期都可解析时才审核，缺失的规则直接跳过，一份内无可比规则时该份判「通过」；无原始记录时按报告+委托单审核一次且 fileItem 为空
+    desc: 拿报告的日期逐份与每份原始记录的日期做先后逻辑比对。只用 reportData、entrustData 与 originBaseData 中各份原始记录的结构化数据取数（成型/收样/委托/报告日期取报告，缺失回落委托单；试验日期取该份原始记录，缺失回落报告），不读报告正文；只有规则两端日期都能解析才审核，缺失规则跳过；按文件逐份审核后把各份明细拼成一个扁平列表，输出 rptDateAudit（JSON 字符串：label=报告日期逻辑性审核 + status(通过/不通过，取最差) + details[{index 全局连续序号, reviewContent(日期逻辑规则名称), reviewValue(实际日期对，来源于原始记录时标注「原始记录《文件名》」), subStatus(通过/不通过), summary(不通过原因/通过说明)}]）；无原始记录时按报告+委托单审核一次并把明细放在顶层 details
     """
     ctx = runtime.context
     _ = config
@@ -96,32 +119,29 @@ def rpt_date_logic_audit_node(
 
     items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     if not items:
-        single: Dict[str, Any] = _audit_dates(sd, ed, {})
-        payload_absent: Dict[str, Any] = {
-            "label": _OUTPUT_LABEL,
-            "status": single.get("status", ""),
-            "audited_dates": single.get("audited_dates", {}),
-            "date_sources": single.get("date_sources", {}),
-            "rules": single.get("rules", []),
-            "suggestions": single.get("suggestions", "无"),
-            "tsummary": single.get("tsummary", ""),
-            "fileItem": [],
-        }
-        logger.info("报告日期逻辑审核完成（无原始记录）：status=%s", payload_absent.get("status"))
-        return RptDateLogicAuditOutput(rptDateAudit=json.dumps(payload_absent, ensure_ascii=False))
+        conclusion: Dict[str, Any] = _audit_dates(sd, ed, {})
+        details_absent: List[Dict[str, Any]] = rules_to_details(conclusion.get("rules"))
+        logger.info(
+            "报告日期逻辑审核完成（无原始记录）：status=%s，明细 %d 条",
+            worst_detail_status(details_absent),
+            len(details_absent),
+        )
+        return RptDateLogicAuditOutput(rptDateAudit=_build_payload(details_absent))
 
-    file_items: List[Dict[str, Any]] = []
+    details: List[Dict[str, Any]] = []
     for item in items:
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
-        conclusion: Dict[str, Any] = _audit_dates(sd, ed, file_data)
-        conclusion["fileIndex"] = item.fileIndex
-        conclusion["fileName"] = item.fileName
-        conclusion["itemStatus"] = str(conclusion.get("status", "") or "")
-        file_items.append(conclusion)
+        file_name: str = first_str(item.fileName)
+        conclusion_one: Dict[str, Any] = _audit_dates(sd, ed, file_data, file_name)
+        details.extend(
+            rules_to_details(conclusion_one.get("rules"), start_index=len(details) + 1)
+        )
 
+    status_text: str = worst_detail_status(details)
     logger.info(
-        "报告日期逻辑审核完成：共 %d 份，各份结论 %s",
+        "报告日期逻辑审核完成：共 %d 份原始记录，明细 %d 条，status=%s",
         len(items),
-        [row.get("itemStatus") for row in file_items],
+        len(details),
+        status_text,
     )
-    return RptDateLogicAuditOutput(rptDateAudit=build_grouped_result(_OUTPUT_LABEL, file_items))
+    return RptDateLogicAuditOutput(rptDateAudit=_build_payload(details))
