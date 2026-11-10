@@ -1,23 +1,29 @@
 """报告结果一致性审核结果的证据复核
 
-与其它审核结果（non_compliant_items / details 文本型 match）不同，本结果的 `match` 是**布尔**，
-且契约只允许 `status=通过/不通过`，因此单独实现复核，避免通用复核器把布尔 match 当文本处理：
+与其它审核结果不同，本结果的 `details` **只保留 subStatus=不通过 的条目**，且契约只允许
+`status=通过/不通过`，因此单独实现复核（不改动审核节点本身）：
 
-1. **缺证据剔除**：`match=false` 的条目，其 `rptResult` 数值必须在报告全文中出现、
-   `orgResult` 数值必须在原始记录全文中出现；取不到证据的条目按假阳性剔除；
-2. **数值纠正**：条目被判不一致，但两侧数值实际相等（容差内）时，纠正为一致并改写说明；
-3. **状态重算**：剔除/纠正后重算 `status` 与 `summary`，保持契约不变（通过/不通过）。
+1. **数值实际一致 → 移除**：条目被判不通过，但报告侧与原始记录侧数值实际相等（容差内）时，
+   该不通过项不成立，直接剔除；
+2. **缺原文证据 → 移除**：报告侧数值必须在报告全文中出现、原始记录侧数值必须在原始记录全文中出现
+   （原始记录取值带「（文件名）」括注，取数值前先剥离），取不到证据的条目不成立，直接剔除；
+3. **状态重算**：剔除后按剩余条目重算 status（仍有不通过项 → 不通过，否则通过），
+   保持契约不变（label + status + details，无顶层 summary）。
 """
 import json
 import logging
 import re
 from typing import Any, Dict, List, Tuple
 
-from tools.result_rows_extract import numeric_of, values_close
+from tools.result_rows_extract import values_close
 
 logger = logging.getLogger(__name__)
 
 _NUMBER_RE: re.Pattern[str] = re.compile(r"-?\d+(?:\.\d+)?")
+# 原始记录取值里的文件名括注：「值（文件名）」/「值(文件名)」，取数值前剥离，避免文件名中的数字被当结果
+_FILE_SUFFIX_RE: re.Pattern[str] = re.compile(r"[（(][^（）()]*[）)]")
+# 不通过语义（兼容历史写法）
+_FAIL_MARKERS: Tuple[str, ...] = ("不通过", "不符合", "不一致", "不合格")
 
 
 def _load_payload(raw: Any) -> Dict[str, Any]:
@@ -44,12 +50,52 @@ def _numbers_in(text: str) -> List[float]:
     return result
 
 
-def _value_evidenced(value: Any, text_numbers: List[float]) -> bool:
-    """结果值能否在原文数值集合中找到证据（数值容差比对）"""
-    if numeric_of(value) is None:
-        # 文本型结果（如「无裂纹」）：无法确定性核验，不做剔除，交由人工
+def _value_numbers(value: Any) -> List[float]:
+    """从结果取值中提取数值：先剥离「（文件名）」括注，再取全部数值"""
+    text: str = _FILE_SUFFIX_RE.sub("", str(value or ""))
+    numbers: List[float] = []
+    for match in _NUMBER_RE.finditer(text):
+        try:
+            numbers.append(float(match.group(0)))
+        except ValueError:
+            continue
+    return numbers
+
+
+def _evidenced(value: Any, text_numbers: List[float]) -> bool:
+    """结果值能否在原文数值集合中找到证据（非数值结果无法确定性核验，视为有证据）"""
+    numbers: List[float] = _value_numbers(value)
+    if not numbers:
         return True
-    return any(values_close(value, number) for number in text_numbers)
+    if not text_numbers:
+        return True
+    return any(any(values_close(number, candidate) for candidate in text_numbers) for number in numbers)
+
+
+def _is_fail(item: Dict[str, Any]) -> bool:
+    """条目是否为不通过（兼容历史 match 布尔/字符串写法）"""
+    sub_status: str = str(item.get("subStatus", "") or "").strip()
+    if sub_status:
+        return any(marker in sub_status for marker in _FAIL_MARKERS)
+    match_value: Any = item.get("match")
+    if isinstance(match_value, bool):
+        return not match_value
+    if isinstance(match_value, str):
+        return match_value.strip().lower() not in ("true", "一致", "通过", "")
+    return True
+
+
+def _numeric_equal(rpt_value: Any, origin_value: Any) -> bool:
+    """两侧取值中是否存在容差内相等的数值（原始记录多值时任一命中即视为一致）"""
+    rpt_numbers: List[float] = _value_numbers(rpt_value)
+    org_numbers: List[float] = _value_numbers(origin_value)
+    if not rpt_numbers or not org_numbers:
+        return False
+    return any(
+        values_close(rpt_number, org_number)
+        for rpt_number in rpt_numbers
+        for org_number in org_numbers
+    )
 
 
 def guard_result_audit_json(
@@ -58,7 +104,7 @@ def guard_result_audit_json(
     origin_texts: List[str],
 ) -> Tuple[str, List[Dict[str, Any]], Dict[str, int]]:
     """复核报告结果一致性审核结果，返回 (修正后 JSON, 留痕, 统计)"""
-    stats: Dict[str, int] = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
+    stats: Dict[str, int] = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0, "corrected": 0}
     payload: Dict[str, Any] = _load_payload(raw)
     if not payload:
         return str(raw or ""), [], stats
@@ -72,58 +118,58 @@ def guard_result_audit_json(
     actions: List[Dict[str, Any]] = []
     kept: List[Dict[str, Any]] = []
 
-    for index, item in enumerate(details):
+    for position, item in enumerate(details, start=1):
         if not isinstance(item, dict):
             continue
         stats["total"] += 1
         current: Dict[str, Any] = dict(item)
-        match_value: Any = current.get("match")
-        # 兼容上游把 match 写成字符串的形式
-        if isinstance(match_value, str):
-            current["match"] = match_value.strip() in ("true", "True", "一致", "通过")
-            match_value = current["match"]
-        if match_value is not False:
-            kept.append(current)
-            stats["kept"] += 1
+        content: str = str(current.get("reviewContent", "") or "")
+        rpt_value: Any = current.get("rptReviewValue", "")
+        org_value: Any = current.get("originReviewValue", "")
+
+        if not _is_fail(current):
+            # 契约只保留不通过项；历史数据中的通过项直接丢弃，避免混入
+            stats["rejected"] += 1
             continue
 
-        rpt_value: Any = current.get("rptResult", "")
-        org_value: Any = current.get("orgResult", "")
-        # 1) 数值实际一致 → 纠正为一致（避免模型/抽取错位导致的假不一致）
-        if str(org_value or "").strip() and numeric_of(rpt_value) is not None and numeric_of(org_value) is not None:
-            if values_close(rpt_value, org_value):
-                current["match"] = True
-                current["note"] = f"经证据复核：报告结果与原始记录结果数值一致（{rpt_value}）"
-                kept.append(current)
-                stats["kept"] += 1
-                actions.append(
-                    {
-                        "aNo": index + 1,
-                        "field": str(current.get("testItem", "") or ""),
-                        "action": "keep",
-                        "rule": "R-NUM-EQUAL",
-                        "reason": "不一致条目经复核两侧数值一致，纠正为一致",
-                    }
-                )
-                continue
+        # 1) 两侧数值实际一致 → 不通过项不成立，移除
+        if _numeric_equal(rpt_value, org_value):
+            stats["rejected"] += 1
+            stats["corrected"] += 1
+            actions.append(
+                {
+                    "aNo": int(current.get("index", position) or position),
+                    "field": content,
+                    "action": "reject",
+                    "rule": "R-NUM-EQUAL",
+                    "reason": "报告结果与原始记录结果数值实际一致，判定为一致后移除此不通过项",
+                    "detail": {
+                        "rptReviewValue": str(rpt_value or ""),
+                        "originReviewValue": str(org_value or ""),
+                    },
+                }
+            )
+            continue
 
-        # 2) 缺原文证据 → 剔除（假阳性）
-        rpt_evidenced: bool = _value_evidenced(rpt_value, report_numbers) if str(rpt_value or "").strip() else True
+        # 2) 缺原文证据 → 移除（假阳性）
+        rpt_evidenced: bool = (
+            _evidenced(rpt_value, report_numbers) if str(rpt_value or "").strip() else True
+        )
         org_evidenced: bool = (
-            _value_evidenced(org_value, origin_numbers) if str(org_value or "").strip() and origin_numbers else True
+            _evidenced(org_value, origin_numbers) if str(org_value or "").strip() else True
         )
         if not rpt_evidenced or not org_evidenced:
             stats["rejected"] += 1
             actions.append(
                 {
-                    "aNo": index + 1,
-                    "field": str(current.get("testItem", "") or ""),
+                    "aNo": int(current.get("index", position) or position),
+                    "field": content,
                     "action": "reject",
                     "rule": "R-EVIDENCE-MISSING",
-                    "reason": "不一致条目引用的结果值在原文中无对应证据，按假阳性剔除",
+                    "reason": "不通过项引用的结果值在原文中无对应证据，按假阳性剔除",
                     "detail": {
-                        "rptResult": str(rpt_value or ""),
-                        "orgResult": str(org_value or ""),
+                        "rptReviewValue": str(rpt_value or ""),
+                        "originReviewValue": str(org_value or ""),
                         "rptEvidenced": rpt_evidenced,
                         "orgEvidenced": org_evidenced,
                     },
@@ -137,23 +183,18 @@ def guard_result_audit_json(
     if not actions:
         return str(raw or ""), [], stats
 
-    failed: List[Dict[str, Any]] = [item for item in kept if item.get("match") is False]
-    status: str = "不通过" if failed else "通过"
-    summary: str = str(payload.get("summary", "") or "").strip()
-    if failed:
-        summary = summary or f"共 {len(failed)} 项检测结果不一致"
-    else:
-        removed: int = stats["rejected"]
-        summary = (
-            f"经证据复核：原 {removed} 项不一致条目缺少原文证据已剔除，本次判定通过"
-            if removed
-            else "经证据复核：检测结果一致"
-        )
-    patched: Dict[str, Any] = dict(payload)
-    patched["details"] = kept
-    patched["status"] = status
-    patched["summary"] = summary
-    patched.setdefault("label", "报告结果一致性审核")
+    status: str = "不通过" if kept else "通过"
+    # 剔除条目后重编 index，保持「从 1 开始连续」的契约
+    renumbered: List[Dict[str, Any]] = []
+    for position, item in enumerate(kept, start=1):
+        entry: Dict[str, Any] = {"index": position}
+        entry.update({key: value for key, value in item.items() if key != "index"})
+        renumbered.append(entry)
+    patched: Dict[str, Any] = {
+        "label": str(payload.get("label", "") or "报告结果一致性审核"),
+        "status": status,
+        "details": renumbered,
+    }
     try:
         return json.dumps(patched, ensure_ascii=False), actions, stats
     except (TypeError, ValueError):

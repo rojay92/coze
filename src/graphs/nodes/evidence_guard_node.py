@@ -152,15 +152,15 @@ def evidence_guard_node(
     total_stats = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
     guarded: Dict[str, str] = {}
 
-    # 报告结果一致性审核的 match 是布尔值且契约只允许 通过/不通过，走专用复核器
+    # 报告结果一致性审核的 details 只保留不通过项、结论只允许 通过/不通过，走专用复核器
     origin_texts: List[str] = [text for _, text in read_origin_texts(state.originTexts)]
 
     def _guard_payload(field_name: str, label: str, raw: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
         """单份/分组两种形态统一复核：分组形态逐份复核后重组 fileItem"""
-        is_result: bool = field_name == "rptDataAudit"
+        if field_name == "rptDataAudit":
+            # 该输出变量已是「扁平 details」契约，无需按文件分组重排
+            return guard_result_audit_json(raw, report_text, origin_texts)
         if not is_grouped_payload(raw):
-            if is_result:
-                return guard_result_audit_json(raw, report_text, origin_texts)
             return guard_audit_json(raw, label, clusters, report_text)
 
         try:
@@ -174,14 +174,9 @@ def evidence_guard_node(
                 key: value for key, value in data.items() if key != "fileItem"
             }
             sub_raw_global: str = json.dumps(sub_payload_global, ensure_ascii=False)
-            if is_result:
-                patched_global, acts_global, stats_global = guard_result_audit_json(
-                    sub_raw_global, report_text, origin_texts
-                )
-            else:
-                patched_global, acts_global, stats_global = guard_audit_json(
-                    sub_raw_global, label, clusters, report_text
-                )
+            patched_global, acts_global, stats_global = guard_audit_json(
+                sub_raw_global, label, clusters, report_text
+            )
             parsed_global: Dict[str, Any] = dict(sub_payload_global)
             try:
                 maybe_global: Any = json.loads(patched_global) if patched_global else {}
@@ -207,10 +202,7 @@ def evidence_guard_node(
                 if key not in ("fileIndex", "fileName", "itemStatus")
             }
             sub_raw: str = json.dumps(sub_payload, ensure_ascii=False)
-            if is_result:
-                patched, sub_actions, sub_stats = guard_result_audit_json(sub_raw, report_text, origin_texts)
-            else:
-                patched, sub_actions, sub_stats = guard_audit_json(sub_raw, label, clusters, report_text)
+            patched, sub_actions, sub_stats = guard_audit_json(sub_raw, label, clusters, report_text)
             patched_data: Dict[str, Any] = {}
             try:
                 parsed: Any = json.loads(patched) if patched else {}

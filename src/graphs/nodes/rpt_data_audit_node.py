@@ -2,9 +2,12 @@
 
 业务口径（与需求确认一致）：
 - 多源数据审核分组下的并列分支，独立产出输出变量 `rptDataAudit`（JSON 字符串）；
-- 有原始记录：按「样品编号 + 检测项目」对齐两侧结果，逐项判定一致/不一致/单侧缺失（match=false + note 含「缺失」）；
-- 无原始记录：比对报告结果与「按报告内分项值重算 / 判定依据限值」的符合性，输出 `rptResult`（报告结果及重新计算结果）；
-- **结果行完全抽取不到或原始记录不可解析时，直接判定通过**并说明原因（status 只允许 通过/不通过）；
+- 输出契约：`{label, status(通过/不通过), details[{index, reviewContent, rptReviewValue, originReviewValue, subStatus, summary}]}`，
+  `details` **只保留 subStatus=不通过 的条目**，无顶层 summary、无 fileItem 分组；
+- 有原始记录：各份原始记录的结果行合并后按「样品 + 检测参数」唯一对齐（同一样品同一参数合并取值并括注来源文件名），
+  单侧缺失记为不通过；
+- 无原始记录：比对报告结果与「按报告内分项值重算」的代表值，`originReviewValue` 留空、重算值写入 `summary`；
+- **结果行完全抽取不到时直接判定通过**（details 为空，status 只允许 通过/不通过）；
 - **结果行抽取交给模型**（原文逐字片段 `raw` 回验，回验失败直接丢弃，防幻觉），
   对齐与数值一致性一律由 `tools.result_rows_extract` 确定性比对，模型不参与判定；
 - 输出固定带 `label=报告结果一致性审核`。
@@ -22,7 +25,6 @@ from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._env_source import resolve_env_sources
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.state import RptDataAuditInput, RptDataAuditOutput, OriginRecordText
-from graphs.nodes._file_item import build_grouped_result
 from tools.result_rows_extract import (
     extract_result_rows,
     match_result,
@@ -83,24 +85,66 @@ def _load_origin_texts(origin_record_data: Any) -> List[str]:
     return [text for text in texts if text and text.strip()]
 
 
-def _pick_label(sample: str, item: str) -> str:
-    """条目可读名称：检测参数X（样品Y）"""
-    item_text: str = item or "检测结果"
+def _content_label(sample: str, item: str) -> str:
+    """条目审核内容：样品（检测参数）"""
+    item_text: str = str(item or "").strip() or "检测结果"
     sample_text: str = str(sample or "").strip()
-    return f"{item_text}（样品 {sample_text}）" if sample_text else item_text
+    return f"{sample_text}（{item_text}）" if sample_text else item_text
+
+
+def _origin_text_of(candidates: List[Dict[str, Any]]) -> str:
+    """原始记录侧取值文本：值（文件名），多值用「、」连接，重复值去重"""
+    parts: List[str] = []
+    for candidate in candidates:
+        value: str = str(candidate.get("value", "") or "").strip()
+        if not value:
+            continue
+        file_name: str = str(candidate.get("file_name", "") or "").strip()
+        text: str = f"{value}（{file_name}）" if file_name else value
+        if text not in parts:
+            parts.append(text)
+    return "、".join(parts)
+
+
+def _unique_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """按「样品 + 检测参数」去重（同一样品同一参数全局唯一，保留首次出现）"""
+    unique: List[Dict[str, Any]] = []
+    seen: set = set()
+    for row in rows:
+        item: str = normalize_item(row.get("test_item", ""))
+        if not item:
+            continue
+        sample: str = str(row.get("sample", "") or "").strip()
+        key: str = f"{sample}|{item}"
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    return unique
+
+
+def _fail_item(content: str, rpt_value: str, origin_value: str, summary: str) -> Dict[str, Any]:
+    """构造一条不通过明细（index 由 _renumber 统一编号）"""
+    return {
+        "reviewContent": content,
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": STATUS_FAIL,
+        "summary": summary,
+    }
 
 
 def _details_with_origin(
     rpt_rows: List[Dict[str, Any]],
     org_rows: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """有原始记录：按「样品+检测项目」确定性比对两侧结果
+    """有原始记录：各份原始记录结果行合并后按「样品+检测参数」确定性比对
 
-    - 两侧都有：数值按容差比对（原始记录多值取任一命中或平均值命中）；
-    - 仅报告侧有：match=false + note「缺失」；
-    - 仅原始记录侧有：以报告侧缺失记录，match=false + note「缺失」。
+    - 同一样品同一参数在多份原始记录中出现时合并取值，并括注来源文件名；
+    - 两侧都有且一致 → 不输出；数值无法解析为可比值的按一致处理（不做无证据判罚）；
+    - 仅报告侧有 / 仅原始记录侧有 → 不通过，summary 说明缺失侧；
+    返回值只含 subStatus=不通过 的条目（index 由调用方统一编号）。
     """
-    details: List[Dict[str, Any]] = []
     # 原始记录按 样品|项目 与 项目 两种键归组，缺样品时退化为按项目对齐
     org_by_key: Dict[str, List[Dict[str, Any]]] = {}
     org_by_item: Dict[str, List[Dict[str, Any]]] = {}
@@ -112,92 +156,57 @@ def _details_with_origin(
         org_by_key.setdefault(f"{sample}|{item}", []).append(row)
         org_by_item.setdefault(item, []).append(row)
 
+    details: List[Dict[str, Any]] = []
     consumed: set = set()
-    for row in rpt_rows:
+    for row in _unique_rows(rpt_rows):
         item: str = normalize_item(row.get("test_item", ""))
-        if not item:
-            continue
         sample: str = str(row.get("sample", "") or "").strip()
+        content: str = _content_label(sample, str(row.get("test_item", "") or ""))
+        rpt_value: str = str(row.get("value", "") or "")
         candidates: List[Dict[str, Any]] = list(org_by_key.get(f"{sample}|{item}", []))
         if not candidates:
             candidates = list(org_by_item.get(item, []))
-        label: str = _pick_label(sample, str(row.get("test_item", "") or ""))
-        rpt_value: str = str(row.get("value", "") or "")
         if not candidates:
             details.append(
-                {
-                    "sample": sample,
-                    "testItem": str(row.get("test_item", "") or ""),
-                    "orgResult": "",
-                    "rptResult": rpt_value,
-                    "match": False,
-                    "note": f"检测参数{label}结果缺失：原始记录中未找到对应结果",
-                }
+                _fail_item(content, rpt_value, "", f"原始记录中未找到{content}的检测结果")
             )
             continue
         for candidate in candidates:
             consumed.add(id(candidate))
+        org_text: str = _origin_text_of(candidates)
         org_values: List[str] = [str(candidate.get("value", "") or "") for candidate in candidates]
         verdict: Optional[bool] = match_result(rpt_value, org_values)
-        if verdict is None:
-            # 两侧都无法解析为可比值：按一致处理，避免无证据判罚
-            details.append(
-                {
-                    "sample": sample,
-                    "testItem": str(row.get("test_item", "") or ""),
-                    "orgResult": "/".join([value for value in org_values if value]),
-                    "rptResult": rpt_value,
-                    "match": True,
-                    "note": "检测参数结果无法解析为可比数值，按一致处理并建议人工复核",
-                }
-            )
+        if verdict is None or verdict:
+            # 一致或两侧无法解析为可比数值：不输出（不做无证据判罚）
             continue
-        org_text: str = "、".join([value for value in org_values if value]) or "（无）"
         details.append(
-            {
-                "sample": sample,
-                "testItem": str(row.get("test_item", "") or ""),
-                "orgResult": org_text,
-                "rptResult": rpt_value,
-                "match": bool(verdict),
-                "note": (
-                    f"检测参数{label}结果一致"
-                    if verdict
-                    else f"检测参数{label}结果不一致：报告 {rpt_value}，原始记录 {org_text}"
-                ),
-            }
+            _fail_item(
+                content,
+                rpt_value,
+                org_text,
+                f"报告结果 {rpt_value} 与原始记录结果 {org_text or '（空）'} 不一致",
+            )
         )
 
-    # 原始记录有、报告缺失的情况同样属于结果不一致（报告应体现全部结果）
-    for item, rows in org_by_item.items():
-        for row in rows:
-            if id(row) in consumed:
-                continue
-            sample: str = str(row.get("sample", "") or "").strip()
-            org_value: str = str(row.get("value", "") or "")
-            label: str = _pick_label(sample, str(row.get("test_item", "") or ""))
-            details.append(
-                {
-                    "sample": sample,
-                    "testItem": str(row.get("test_item", "") or ""),
-                    "orgResult": org_value,
-                    "rptResult": "",
-                    "match": False,
-                    "note": f"检测参数{label}结果缺失：报告中未找到对应结果",
-                }
-            )
+    # 原始记录有、报告缺失：同样属于结果不一致（报告应体现全部结果）
+    for row in _unique_rows(org_rows):
+        item: str = normalize_item(row.get("test_item", ""))
+        sample: str = str(row.get("sample", "") or "").strip()
+        candidates: List[Dict[str, Any]] = list(org_by_key.get(f"{sample}|{item}", []))
+        if not candidates or any(id(candidate) in consumed for candidate in candidates):
+            continue
+        for candidate in candidates:
+            consumed.add(id(candidate))
+        content = _content_label(sample, str(row.get("test_item", "") or ""))
+        details.append(
+            _fail_item(content, "", _origin_text_of(candidates), f"报告中未找到{content}的检测结果")
+        )
     return _sort_details(details)
 
 
 def _sort_details(details: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """结果条目稳定排序：样品 → 检测项目，便于人工比对"""
-    return sorted(
-        details,
-        key=lambda item: (
-            str(item.get("sample", "") or ""),
-            normalize_item(item.get("testItem", "")),
-        ),
-    )
+    """结果条目稳定排序：按审核内容（样品 → 检测参数）排序，便于人工比对"""
+    return sorted(details, key=lambda item: str(item.get("reviewContent", "") or ""))
 
 
 def _chunks(text: str) -> List[str]:
@@ -326,76 +335,55 @@ def _recompute(row: Dict[str, Any]) -> Tuple[Optional[float], str]:
 def _details_without_origin(rpt_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """无原始记录：报告结果 vs 由报告内分项值重算的代表值（确定性）
 
-    - 行内有 ≥2 个分项值 → 重算平均值并与报告结果比对（容差内一致 / 不一致）；
-    - 无分项值可重算 → 按符合处理并注明无重算依据（不做无证据判罚）。
+    - 行内有 ≥2 个分项值 → 重算平均值并与报告结果比对，不一致才输出（originReviewValue 留空、重算值写入 summary）；
+    - 无分项值可重算 → 按符合处理（不做无证据判罚，不输出）。
     """
     details: List[Dict[str, Any]] = []
-    for row in rpt_rows:
+    for row in _unique_rows(rpt_rows):
         sample: str = str(row.get("sample", "") or "").strip()
-        item_text: str = str(row.get("test_item", "") or "")
+        content: str = _content_label(sample, str(row.get("test_item", "") or ""))
         rpt_value: str = str(row.get("value", "") or "")
         recomputed, unit = _recompute(row)
         if recomputed is None:
-            details.append(
-                {
-                    "sample": sample,
-                    "testItem": item_text,
-                    "rptResult": rpt_value,
-                    "match": True,
-                    "note": "符合：报告内未列出可重算的分项值，结果按符合处理（建议人工复核计算过程）",
-                }
-            )
             continue
         recomputed_text: str = f"{recomputed:.6g}{unit}"
-        matched: bool = values_close(rpt_value, recomputed_text)
+        if values_close(rpt_value, recomputed_text):
+            continue
         details.append(
-            {
-                "sample": sample,
-                "testItem": item_text,
-                "rptResult": f"{rpt_value}（重算 {recomputed_text}）",
-                "match": matched,
-                "note": (
-                    f"符合：报告结果 {rpt_value} 与按分项值重算的 {recomputed_text} 一致"
-                    if matched
-                    else f"不符合：报告结果 {rpt_value} 与按分项值重算的 {recomputed_text} 不一致"
-                ),
-            }
+            _fail_item(
+                content,
+                rpt_value,
+                "",
+                f"无原始记录：按报告内分项值重算为 {recomputed_text}，与报告结果 {rpt_value} 不一致",
+            )
         )
     return _sort_details(details)
 
 
 def _status_of(details: List[Dict[str, Any]]) -> str:
-    """任一结果不一致即不通过"""
-    if any(item.get("match") is False for item in details):
+    """details 只保留不通过项：有任一条目即整体不通过"""
+    if any(str(item.get("subStatus", "") or "").strip() == STATUS_FAIL for item in details):
         return STATUS_FAIL
     return STATUS_PASS
 
 
-def _summary_of(details: List[Dict[str, Any]], has_origin: bool, fallback: str = "") -> str:
-    """生成总述：一致 / 不一致清单（fallback 用于抽不到结果的说明）"""
-    if fallback:
-        return fallback
-    failed: List[Dict[str, Any]] = [item for item in details if item.get("match") is False]
-    if not failed:
-        if has_origin:
-            return "所有样品检测结果与原始记录一致"
-        return "报告检测结果经重算/依据核对均符合要求"
-    samples: List[str] = []
-    for item in failed:
-        sample: str = str(item.get("sample", "") or "").strip()
-        if sample and sample not in samples:
-            samples.append(sample)
-    scope: str = f"，涉及样品 {'、'.join(samples)}" if samples else ""
-    return f"共 {len(failed)} 项检测结果不一致{scope}"
+def _renumber(details: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """按输出顺序重编 index（从 1 开始连续）"""
+    numbered: List[Dict[str, Any]] = []
+    for position, item in enumerate(details, start=1):
+        entry: Dict[str, Any] = {"index": position}
+        entry.update(item)
+        numbered.append(entry)
+    return numbered
 
 
-def _payload(status: str, summary: str, details: List[Dict[str, Any]]) -> str:
-    """组装输出变量 JSON（固定注入 label）"""
+def _payload(details: List[Dict[str, Any]]) -> str:
+    """组装输出变量 JSON：label + status + details（无顶层 summary，index 连续）"""
+    numbered: List[Dict[str, Any]] = _renumber(details)
     payload: Dict[str, Any] = {
         "label": OUTPUT_LABEL,
-        "status": status,
-        "summary": summary,
-        "details": details,
+        "status": _status_of(numbered),
+        "details": numbered,
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -407,7 +395,7 @@ def rpt_data_audit_node(
 ) -> RptDataAuditOutput:
     """
     title: 报告结果一致性审核
-    desc: 报告侧结果行只抽取一次（多份报告已合并）；原始记录侧按 originTexts 中的每一份文件分别单独抽取结果行，并与报告结果逐份比对（按样品+检测项目，单侧缺失记为不一致并标注「缺失」），结果不跨文件合并，按文件分组输出 rptDataAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,summary,details}]）；原始记录为空时退化为「报告结果 vs 报告内分项值重算」的单份结论（fileItem 为空）；结果行完全抽取不到或原始记录不可解析时按通过并说明原因
+    desc: 报告侧结果行只抽取一次（多份报告已合并），各份原始记录的结果行也逐份抽取后**合并比对**（同一样品同一检测参数唯一，取值括注来源文件名）；按「样品+检测参数」确定性判定，只输出不通过项，契约固定为 JSON 字符串「label=报告结果一致性审核 + status(通过/不通过) + details[{index,reviewContent(样品（检测参数）),rptReviewValue(报告结果),originReviewValue(原始记录结果（文件名）),subStatus(通过/不通过),summary(不通过原因)}]」；原始记录为空时退化为「报告结果 vs 报告内分项值重算」，originReviewValue 留空、重算值写入 summary；结果行完全抽取不到时按通过（details 为空）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -434,58 +422,45 @@ def rpt_data_audit_node(
     )
 
     if not rpt_rows:
-        reason: str = "未从报告中抽取到可解析的检测结果行，本次按通过处理"
-        logger.info("报告结果一致性审核：%s", reason)
-        payload_absent: Dict[str, Any] = {
-            "label": OUTPUT_LABEL,
-            "status": STATUS_PASS,
-            "summary": reason,
-            "details": [],
-            "fileItem": [],
-        }
-        return RptDataAuditOutput(rptDataAudit=json.dumps(payload_absent, ensure_ascii=False))
+        logger.info("报告结果一致性审核：未从报告中抽取到可解析的检测结果行，本次按通过处理")
+        return RptDataAuditOutput(rptDataAudit=_payload([]))
 
     if not origin_records:
         details_none: List[Dict[str, Any]] = _details_without_origin(rpt_rows)
-        status_none: str = _status_of(details_none)
-        payload_none: Dict[str, Any] = {
-            "label": OUTPUT_LABEL,
-            "status": status_none,
-            "summary": _summary_of(details_none, False),
-            "details": details_none,
-            "fileItem": [],
-        }
-        return RptDataAuditOutput(rptDataAudit=json.dumps(payload_none, ensure_ascii=False))
+        logger.info(
+            "报告结果一致性审核：无原始记录，按报告内分项值重算，不通过项=%d",
+            len(details_none),
+        )
+        return RptDataAuditOutput(rptDataAudit=_payload(details_none))
 
-    file_items: List[Dict[str, Any]] = []
+    # 合并各份原始记录的结果行（同名条目由 _details_with_origin 按样品+参数合并取值）
+    org_rows_all: List[Dict[str, Any]] = []
     for record in origin_records:
         origin_text: str = read_doc_text(record.fileText)
         org_rows: List[Dict[str, Any]] = _extract_rows_llm(
             ctx, config, origin_text, f"origin{record.fileIndex}", fallback_sample
         )
         if not org_rows:
-            conclusion: Dict[str, Any] = {
-                "itemStatus": STATUS_PASS,
-                "status": STATUS_PASS,
-                "summary": "该份原始记录未解析出可比的检测结果行，本次按通过处理",
-                "details": [],
-            }
-        else:
-            details_file: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows)
-            status_file: str = _status_of(details_file)
-            conclusion = {
-                "itemStatus": status_file,
-                "status": status_file,
-                "summary": _summary_of(details_file, True),
-                "details": details_file,
-            }
-        conclusion["fileIndex"] = record.fileIndex
-        conclusion["fileName"] = record.fileName
-        file_items.append(conclusion)
+            logger.info(
+                "报告结果一致性审核：第 %d 份原始记录未解析出结果行，跳过该份",
+                record.fileIndex,
+            )
+            continue
+        file_name: str = str(record.fileName or f"原始记录{record.fileIndex}").strip()
+        for row in org_rows:
+            merged_row: Dict[str, Any] = dict(row)
+            merged_row["file_name"] = file_name
+            org_rows_all.append(merged_row)
 
+    if not org_rows_all:
+        logger.info("报告结果一致性审核：原始记录均未解析出可比的检测结果行，本次按通过处理")
+        return RptDataAuditOutput(rptDataAudit=_payload([]))
+
+    details: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows_all)
     logger.info(
-        "报告结果一致性审核完成：共 %d 份，各份结论 %s",
-        len(file_items),
-        [row.get("itemStatus") for row in file_items],
+        "报告结果一致性审核完成：不通过项=%d（报告结果行=%d，原始记录结果行=%d）",
+        len(details),
+        len(rpt_rows),
+        len(org_rows_all),
     )
-    return RptDataAuditOutput(rptDataAudit=build_grouped_result(OUTPUT_LABEL, file_items))
+    return RptDataAuditOutput(rptDataAudit=_payload(details))

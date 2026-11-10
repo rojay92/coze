@@ -989,9 +989,11 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _parse_result_audit(raw: Any) -> Dict[str, Any]:
-    """解析报告结果一致性审核 JSON（status + summary + details），转为审核维度结果
+    """解析报告结果一致性审核 JSON（label + status + details），转为审核维度结果
 
-    details 中 `match` 为布尔：`match=false` 视为一条已确认问题（不一致/缺失）。
+    契约：details 只保留 `subStatus=不通过` 的条目，字段为
+    index / reviewContent / rptReviewValue / originReviewValue / subStatus / summary；
+    无顶层 summary，总述由问题条数派生。
     """
     if isinstance(raw, dict):
         payload: Dict[str, Any] = raw
@@ -1015,16 +1017,12 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
 
     issues: List[str] = []
     for item in items:
-        match_value: Any = item.get("match")
-        if isinstance(match_value, str):
-            match_value = match_value.strip() in ("true", "True", "一致", "通过")
-        if match_value is not False:
+        sub_status: str = str(item.get("subStatus", "") or "").strip()
+        if sub_status and "不通过" not in sub_status and "不符合" not in sub_status and "不一致" not in sub_status:
             continue
-        sample: str = str(item.get("sample", "") or "").strip()
-        test_item: str = str(item.get("testItem", "") or "").strip() or "检测结果"
-        note: str = str(item.get("note", "") or "").strip()
-        prefix: str = f"{test_item}（样品{sample}）" if sample else test_item
-        issues.append(f"{prefix}：{note}" if note else f"{prefix}：检测结果不一致")
+        content: str = str(item.get("reviewContent", "") or "").strip() or "检测结果"
+        summary: str = str(item.get("summary", "") or "").strip()
+        issues.append(f"{content}：{summary}" if summary else f"{content}：检测结果不一致")
 
     status_text: str = str(payload.get("status", "") or "").strip()
     if status_text not in ("通过", "不通过", "待确认", "不合规"):
@@ -1032,9 +1030,13 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
     if issues and status_text == "通过":
         status_text = "不通过"
 
-    overall: str = str(payload.get("summary", "") or "").strip()
-    if not issues and status_text in ("不通过", "不合规") and overall:
-        issues.append(overall)
+    overall: str
+    if issues:
+        overall = f"共 {len(issues)} 项检测结果与原始记录不一致"
+    elif status_text in ("不通过", "不合规"):
+        overall = "检测结果一致性审核未通过"
+    else:
+        overall = "未发现检测结果不一致"
     return {
         "passed": not issues and status_text == "通过",
         "status": status_text,
@@ -1279,7 +1281,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     origin_judg_raw: str = collapse_grouped_payload(state.originJudgAudit)
     origin_dev_raw: str = collapse_grouped_payload(state.originDevAudit)
     rpt_date_raw: str = str(state.rptDateAudit or "").strip()
-    rpt_data_raw: str = collapse_grouped_payload(state.rptDataAudit)
+    # 报告结果一致性审核已改为扁平 details 契约（label+status+details），不再存在 fileItem 分组
+    rpt_data_raw: str = str(state.rptDataAudit or "")
     entrust_context_raw: str = collapse_grouped_payload(state.entrustContextAudit)
     entrust_param_raw: str = collapse_grouped_payload(state.entrustParamAudit)
     entrust_sample_raw: str = collapse_grouped_payload(state.entrustSampleAudit)

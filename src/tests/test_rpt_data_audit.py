@@ -1,7 +1,7 @@
 """报告结果一致性审核（rptDataAudit）单元测试
 
-覆盖确定性部分：结果行抽取、数值比对、两侧比对明细、无原始记录重算基线、
-状态/总述归一、证据复核（假阳性剔除与数值纠正）以及汇总节点维度解析。
+覆盖确定性部分：结果行抽取、数值比对、两侧比对明细（只保留不通过项）、
+多文件合并取值、无原始记录重算基线、状态/index 契约、证据复核以及汇总节点维度解析。
 不发起任何大模型调用。
 """
 import json
@@ -11,17 +11,17 @@ from graphs.nodes._result_guard import guard_result_audit_json
 from graphs.nodes.rpt_data_audit_node import (
     STATUS_FAIL,
     STATUS_PASS,
+    _content_label,
     _details_with_origin,
     _details_without_origin,
     _payload,
     _recompute,
+    _renumber,
     _rows_from_llm,
     _status_of,
-    _summary_of,
 )
 from graphs.nodes.summary_audit_node import _parse_result_audit
 from tools.result_rows_extract import (
-    extract_recompute_candidates,
     extract_result_rows,
     match_result,
     values_close,
@@ -41,10 +41,31 @@ ORIGIN_TEXT: str = """原始记录 第1页 共1页
 坚固性：3%
 """
 
+FILE_A: str = "原始记录-1.pdf"
+FILE_B: str = "原始记录-2.pdf"
+
+DETAIL_KEYS: set = {
+    "reviewContent",
+    "rptReviewValue",
+    "originReviewValue",
+    "subStatus",
+    "summary",
+}
+
 
 def _rows(text: str, source: str) -> List[Dict[str, Any]]:
     """抽取结果行（测试辅助）"""
     return extract_result_rows(text, source)
+
+
+def _tagged(rows: List[Dict[str, Any]], file_name: str) -> List[Dict[str, Any]]:
+    """给原始记录结果行打上来源文件名（测试辅助）"""
+    tagged: List[Dict[str, Any]] = []
+    for row in rows:
+        merged: Dict[str, Any] = dict(row)
+        merged["file_name"] = file_name
+        tagged.append(merged)
+    return tagged
 
 
 def test_extract_result_rows_basic() -> None:
@@ -68,34 +89,88 @@ def test_values_close_and_match_result() -> None:
     assert match_result("", ["3%"]) is None
 
 
-def test_details_with_origin_mismatch_and_missing() -> None:
+def test_content_label() -> None:
+    assert _content_label("YP-001", "坚固性") == "YP-001（坚固性）"
+    assert _content_label("", "坚固性") == "坚固性"
+
+
+def test_details_with_origin_only_failures() -> None:
     details: List[Dict[str, Any]] = _details_with_origin(
         _rows(REPORT_TEXT, "report"),
-        _rows(ORIGIN_TEXT, "origin1"),
+        _tagged(_rows(ORIGIN_TEXT, "origin1"), FILE_A),
     )
-    by_item: Dict[str, Dict[str, Any]] = {str(item["testItem"]): item for item in details}
-    strong: Dict[str, Any] = next(value for key, value in by_item.items() if "抗压强度" in key)
-    solid: Dict[str, Any] = next(value for key, value in by_item.items() if "坚固性" in key)
-    assert strong["match"] is True
-    assert "一致" in str(strong["note"])
-    assert solid["match"] is False
-    assert "不一致" in str(solid["note"])
-    assert set(["sample", "testItem", "orgResult", "rptResult", "match", "note"]) <= set(solid.keys())
+    # 抗压强度一致 → 不输出；坚固性 4% vs 3% → 不通过
+    solid_items: List[Dict[str, Any]] = [
+        item for item in details if "坚固性" in str(item["reviewContent"])
+    ]
+    assert len(solid_items) == 1
+    solid: Dict[str, Any] = solid_items[0]
+    assert set(solid.keys()) == DETAIL_KEYS
+    assert solid["reviewContent"] == "YP-001（坚固性）"
+    assert solid["subStatus"] == STATUS_FAIL
+    assert solid["rptReviewValue"].startswith("4")
+    assert "3%" in solid["originReviewValue"]
+    assert FILE_A in solid["originReviewValue"]
+    assert "不一致" in solid["summary"]
+    assert not any("抗压强度" in str(item["reviewContent"]) for item in details)
 
 
 def test_details_with_origin_missing_side() -> None:
-    # 报告侧独有项：原始记录缺失 → match=false + note 含「缺失」
     rpt_rows: List[Dict[str, Any]] = [
         {"sample": "YP-002", "test_item": "含泥量", "value": "1.2%"}
     ]
     org_rows: List[Dict[str, Any]] = [
-        {"sample": "YP-002", "test_item": "泥块含量", "value": "0.3%"}
+        {"sample": "YP-002", "test_item": "泥块含量", "value": "0.3%", "file_name": FILE_A}
     ]
     details: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows)
     assert len(details) == 2
-    for item in details:
-        assert item["match"] is False
-        assert "缺失" in str(item["note"])
+    missing_origin: List[Dict[str, Any]] = [
+        item for item in details if item["originReviewValue"] == ""
+    ]
+    missing_report: List[Dict[str, Any]] = [
+        item for item in details if item["rptReviewValue"] == ""
+    ]
+    assert len(missing_origin) == 1
+    assert "原始记录中未找到" in missing_origin[0]["summary"]
+    assert len(missing_report) == 1
+    assert "报告中未找到" in missing_report[0]["summary"]
+    assert FILE_A in missing_report[0]["originReviewValue"]
+
+
+def test_details_with_origin_merges_same_item_across_files() -> None:
+    org_rows: List[Dict[str, Any]] = _tagged(
+        _rows(ORIGIN_TEXT, "origin1"), FILE_A
+    ) + _tagged(_rows(ORIGIN_TEXT, "origin2"), FILE_B)
+    passed: List[Dict[str, Any]] = _details_with_origin(
+        [{"sample": "YP-001", "test_item": "坚固性", "value": "3%"}], org_rows
+    )
+    # 两侧一致 → 坚固性不输出（同名条目跨文件合并后任一命中即一致）
+    assert [item for item in passed if "坚固性" in str(item["reviewContent"])] == []
+
+    failed: List[Dict[str, Any]] = _details_with_origin(
+        [{"sample": "YP-001", "test_item": "坚固性", "value": "4%"}], org_rows
+    )
+    solid_failed: List[Dict[str, Any]] = [
+        item for item in failed if "坚固性" in str(item["reviewContent"])
+    ]
+    assert len(solid_failed) == 1
+    origin_value: str = str(solid_failed[0]["originReviewValue"])
+    assert FILE_A in origin_value and FILE_B in origin_value
+    assert origin_value.count("3%") == 2
+
+
+def test_details_with_origin_dedupes_duplicate_report_rows() -> None:
+    rpt_rows: List[Dict[str, Any]] = [
+        {"sample": "YP-001", "test_item": "坚固性", "value": "4%"},
+        {"sample": "YP-001", "test_item": "坚固性", "value": "4%"},
+    ]
+    details: List[Dict[str, Any]] = _details_with_origin(
+        rpt_rows, _tagged(_rows(ORIGIN_TEXT, "origin1"), FILE_A)
+    )
+    solid_items: List[Dict[str, Any]] = [
+        item for item in details if "坚固性" in str(item["reviewContent"])
+    ]
+    assert len(solid_items) == 1
 
 
 def test_rows_from_llm_requires_raw_evidence() -> None:
@@ -137,15 +212,26 @@ def test_details_without_origin_recompute() -> None:
     text: str = "抗压强度 35.1 35.6 36.0 平均值 35.57MPa\n坚固性：4%"
     rpt_rows: List[Dict[str, Any]] = _rows_from_llm(payload, "report", text)
     details: List[Dict[str, Any]] = _details_without_origin(rpt_rows)
-    by_item: Dict[str, Dict[str, Any]] = {str(item["testItem"]): item for item in details}
-    # 分项值 ≥2 → 重算平均值并与报告结果比对，一致
-    assert by_item["抗压强度"]["match"] is True
-    assert "重算" in str(by_item["抗压强度"]["rptResult"])
-    # 无可重算分项值 → 按符合处理
-    assert by_item["坚固性"]["match"] is True
-    assert "未列出可重算的分项值" in str(by_item["坚固性"]["note"])
-    for item in details:
-        assert "orgResult" not in item
+    # 重算一致 + 无可重算分项值 → 均按符合处理，不输出
+    assert details == []
+
+
+def test_details_without_origin_mismatch() -> None:
+    text: str = "抗压强度 35.1 35.6 36.0 平均值 40MPa"
+    payload: Dict[str, Any] = {
+        "rows": [
+            {"sample": "YP-003", "testItem": "抗压强度", "value": "40MPa", "raw": text}
+        ]
+    }
+    rpt_rows: List[Dict[str, Any]] = _rows_from_llm(payload, "report", text)
+    details: List[Dict[str, Any]] = _details_without_origin(rpt_rows)
+    assert len(details) == 1
+    item: Dict[str, Any] = details[0]
+    assert set(item.keys()) == DETAIL_KEYS
+    # 无原始记录时原始记录侧留空，重算值写入 summary
+    assert item["originReviewValue"] == ""
+    assert item["subStatus"] == STATUS_FAIL
+    assert "重算" in item["summary"]
 
 
 def test_recompute_average() -> None:
@@ -163,47 +249,69 @@ def test_recompute_average() -> None:
     assert _recompute({"value": "4%", "numeric": 4.0, "values": [4.0], "unit": "%"}) == (None, "")
 
 
-def test_status_and_summary() -> None:
-    passed: List[Dict[str, Any]] = [{"sample": "A", "testItem": "x", "match": True}]
-    failed: List[Dict[str, Any]] = [
-        {"sample": "A", "testItem": "x", "match": True},
-        {"sample": "B", "testItem": "y", "match": False},
-    ]
-    assert _status_of(passed) == STATUS_PASS
-    assert _status_of(failed) == STATUS_FAIL
-    assert _summary_of(passed, True) == "所有样品检测结果与原始记录一致"
-    assert "1 项检测结果不一致" in _summary_of(failed, True)
-    assert "涉及样品 B" in _summary_of(failed, True)
-    assert _summary_of([], False, fallback="未抽取到结果行") == "未抽取到结果行"
+def test_status_of_and_renumber() -> None:
+    assert _status_of([]) == STATUS_PASS
+    assert _status_of([{"subStatus": STATUS_PASS}]) == STATUS_PASS
+    assert _status_of([{"subStatus": STATUS_FAIL}]) == STATUS_FAIL
+    numbered: List[Dict[str, Any]] = _renumber(
+        [
+            {"reviewContent": "A（x）", "subStatus": STATUS_FAIL},
+            {"reviewContent": "B（y）", "subStatus": STATUS_FAIL},
+        ]
+    )
+    assert [item["index"] for item in numbered] == [1, 2]
 
 
 def test_payload_contract() -> None:
-    raw: str = _payload(STATUS_PASS, "所有样品检测结果与原始记录一致", [])
+    raw: str = _payload(
+        [
+            {
+                "reviewContent": "YP-001（坚固性）",
+                "rptReviewValue": "4%",
+                "originReviewValue": "3%（原始记录-1.pdf）",
+                "subStatus": STATUS_FAIL,
+                "summary": "报告结果 4% 与原始记录结果 3% 不一致",
+            }
+        ]
+    )
     payload: Dict[str, Any] = json.loads(raw)
+    # 契约：label + status + details，无顶层 summary、无 fileItem
+    assert set(payload.keys()) == {"label", "status", "details"}
     assert payload["label"] == "报告结果一致性审核"
-    assert payload["status"] == STATUS_PASS
-    assert payload["details"] == []
+    assert payload["status"] == STATUS_FAIL
+    assert payload["details"][0]["index"] == 1
+    assert set(payload["details"][0].keys()) == DETAIL_KEYS | {"index"}
+
+    empty: Dict[str, Any] = json.loads(_payload([]))
+    assert empty["status"] == STATUS_PASS
+    assert empty["details"] == []
+
+
+def _fail_item(index: int, content: str, rpt_value: str, origin_value: str) -> Dict[str, Any]:
+    """构造一条不通过明细（测试辅助）"""
+    return {
+        "index": index,
+        "reviewContent": content,
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": STATUS_FAIL,
+        "summary": "结果不一致",
+    }
+
+
+def _result_payload(items: List[Dict[str, Any]], status: str = "不通过") -> str:
+    """构造报告结果一致性审核输出（测试辅助）"""
+    return json.dumps(
+        {"label": "报告结果一致性审核", "status": status, "details": items},
+        ensure_ascii=False,
+    )
 
 
 def test_guard_rejects_item_without_evidence() -> None:
-    payload: Dict[str, Any] = {
-        "label": "报告结果一致性审核",
-        "status": "不通过",
-        "summary": "共 1 项检测结果不一致",
-        "details": [
-            {
-                "sample": "YP-001",
-                "testItem": "坚固性",
-                "orgResult": "99%",
-                "rptResult": "88%",
-                "match": False,
-                "note": "检测参数坚固性结果不一致",
-            }
-        ],
-    }
-    patched, actions, stats = guard_result_audit_json(
-        json.dumps(payload, ensure_ascii=False), REPORT_TEXT, [ORIGIN_TEXT]
+    raw: str = _result_payload(
+        [_fail_item(1, "YP-001（坚固性）", "88%", "99%（原始记录-1.pdf）")]
     )
+    patched, actions, stats = guard_result_audit_json(raw, REPORT_TEXT, [ORIGIN_TEXT])
     result: Dict[str, Any] = json.loads(patched)
     assert stats["rejected"] == 1
     assert actions and actions[0]["rule"] == "R-EVIDENCE-MISSING"
@@ -212,87 +320,61 @@ def test_guard_rejects_item_without_evidence() -> None:
 
 
 def test_guard_keeps_evidenced_mismatch() -> None:
-    payload: Dict[str, Any] = {
-        "label": "报告结果一致性审核",
-        "status": "不通过",
-        "summary": "共 1 项检测结果不一致",
-        "details": [
-            {
-                "sample": "YP-001",
-                "testItem": "坚固性",
-                "orgResult": "3%",
-                "rptResult": "4%",
-                "match": False,
-                "note": "检测参数坚固性结果不一致",
-            }
-        ],
-    }
-    patched, actions, stats = guard_result_audit_json(
-        json.dumps(payload, ensure_ascii=False), REPORT_TEXT, [ORIGIN_TEXT]
+    raw: str = _result_payload(
+        [_fail_item(1, "YP-001（坚固性）", "4%", "3%（原始记录-1.pdf）")]
     )
+    patched, actions, _stats = guard_result_audit_json(raw, REPORT_TEXT, [ORIGIN_TEXT])
     result: Dict[str, Any] = json.loads(patched)
-    # 两侧数值都在原文中出现 → 证据充分，保留不一致
+    # 两侧数值都在原文中出现 → 证据充分，保留不通过
     assert result["status"] == "不通过"
     assert len(result["details"]) == 1
+    assert result["details"][0]["subStatus"] == STATUS_FAIL
     assert not actions
 
 
-def test_guard_fixes_numeric_equal_mismatch() -> None:
-    payload: Dict[str, Any] = {
-        "label": "报告结果一致性审核",
-        "status": "不通过",
-        "summary": "共 1 项检测结果不一致",
-        "details": [
-            {
-                "sample": "YP-001",
-                "testItem": "抗压强度",
-                "orgResult": "35.6MPa",
-                "rptResult": "35.6MPa",
-                "match": False,
-                "note": "误判不一致",
-            }
-        ],
-    }
-    patched, actions, _stats = guard_result_audit_json(
-        json.dumps(payload, ensure_ascii=False), REPORT_TEXT, [ORIGIN_TEXT]
+def test_guard_removes_numeric_equal_mismatch() -> None:
+    raw: str = _result_payload(
+        [_fail_item(1, "YP-001（抗压强度）", "35.6MPa", "35.6MPa（原始记录-1.pdf）")]
     )
+    patched, actions, _stats = guard_result_audit_json(raw, REPORT_TEXT, [ORIGIN_TEXT])
     result: Dict[str, Any] = json.loads(patched)
-    assert result["details"][0]["match"] is True
+    # 数值实际一致 → 不通过项不成立，移除并重算 status
     assert result["status"] == "通过"
+    assert result["details"] == []
     assert actions and actions[0]["rule"] == "R-NUM-EQUAL"
 
 
-def test_summary_parse_result_audit() -> None:
-    raw: str = _payload(
-        STATUS_FAIL,
-        "共 1 项检测结果不一致",
+def test_guard_renumbers_after_removal() -> None:
+    raw: str = _result_payload(
         [
-            {
-                "sample": "YP-001",
-                "testItem": "坚固性",
-                "orgResult": "4%",
-                "rptResult": "3%",
-                "match": False,
-                "note": "检测参数坚固性结果不一致",
-            },
-            {
-                "sample": "YP-001",
-                "testItem": "抗压强度",
-                "orgResult": "35.6MPa",
-                "rptResult": "35.6MPa",
-                "match": True,
-                "note": "检测参数抗压强度结果一致",
-            },
-        ],
+            _fail_item(1, "YP-001（抗压强度）", "35.6MPa", "35.6MPa（原始记录-1.pdf）"),
+            _fail_item(2, "YP-001（坚固性）", "4%", "3%（原始记录-1.pdf）"),
+        ]
+    )
+    patched, _actions, _stats = guard_result_audit_json(raw, REPORT_TEXT, [ORIGIN_TEXT])
+    result: Dict[str, Any] = json.loads(patched)
+    assert len(result["details"]) == 1
+    assert result["details"][0]["index"] == 1
+    assert "坚固性" in str(result["details"][0]["reviewContent"])
+
+
+def test_summary_parse_result_audit() -> None:
+    raw: str = _result_payload(
+        [_fail_item(1, "YP-001（坚固性）", "4%", "3%（原始记录-1.pdf）")]
     )
     parsed: Dict[str, Any] = _parse_result_audit(raw)
     assert parsed["status"] == "不通过"
     assert parsed["passed"] is False
     assert len(parsed["issues"]) == 1
     assert "坚固性" in parsed["issues"][0]
-    assert "YP-001" in parsed["issues"][0]
+    assert "不一致" in parsed["issues"][0]
+    assert "1 项" in parsed["overall_summary"]
 
 
-def test_summary_parse_result_audit_empty() -> None:
+def test_summary_parse_result_audit_passed() -> None:
+    parsed: Dict[str, Any] = _parse_result_audit(_result_payload([], status="通过"))
+    assert parsed["passed"] is True
+    assert parsed["issues"] == []
+    assert parsed["overall_summary"] == "未发现检测结果不一致"
     assert _parse_result_audit("") == {}
     assert _parse_result_audit("[1,2,3]") == {}
