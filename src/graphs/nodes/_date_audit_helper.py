@@ -85,8 +85,12 @@ def audit_rules(
     rules: Sequence[DateRule],
     listed_prefix: str,
     source_desc: str,
+    with_source: bool = True,
 ) -> Dict[str, Any]:
-    """按规则清单比对日期，返回该组数据的统一结论（status/audited_dates/date_sources/rules/suggestions/tsummary）"""
+    """按规则清单比对日期，返回该组数据的统一结论（status/audited_dates/date_sources/rules/suggestions/tsummary）
+
+    with_source=False 时，规则 actual/summary 不再标注日期来源（用于只审单一数据源自身的场景）
+    """
     parsed: Dict[str, Optional[date]] = {key: parse_date(value) for key, value in date_value.items()}
     present: Dict[str, str] = {
         key: value for key, value in date_value.items() if parsed.get(key) is not None
@@ -117,13 +121,22 @@ def audit_rules(
         status, note = judge(left_parsed, right_parsed)
         statuses.append(status)
 
-        actual = f"{left_label}{left_raw}（{left_from}），{right_label}{right_raw}（{right_from}）"
+        if with_source:
+            actual = f"{left_label}{left_raw}（{left_from}），{right_label}{right_raw}（{right_from}）"
+        else:
+            actual = f"{left_label}{left_raw}，{right_label}{right_raw}"
         summary: Optional[str]
         if status == "不通过":
-            summary = (
-                f"{left_label} {left_raw}（{left_from}）晚于 {right_label} {right_raw}（{right_from}），"
-                f"不符合「{expected}」"
-            )
+            if with_source:
+                summary = (
+                    f"{left_label} {left_raw}（{left_from}）晚于 {right_label} {right_raw}（{right_from}），"
+                    f"不符合「{expected}」"
+                )
+            else:
+                summary = (
+                    f"{left_label} {left_raw} 晚于 {right_label} {right_raw}，"
+                    f"不符合「{expected}」"
+                )
             suggestions.append(f"核实{rule_name}")
         else:
             summary = note

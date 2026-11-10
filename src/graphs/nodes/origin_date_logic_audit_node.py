@@ -37,15 +37,39 @@ _OUTPUT_LABEL: str = "原始记录日期逻辑性审核"
 _DATE_KEYS: Tuple[str, ...] = ("testStartDate", "testEndDate", "testDate", "recordDate")
 
 
-def _audit_origin_file(file_data: Dict[str, Any]) -> Dict[str, Any]:
-    """审核单份原始记录自身的日期链，返回该份结论"""
+def _origin_details(file_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """审核单份原始记录自身的日期链，返回该份的编号明细（全量，含通过项）"""
     date_value: Dict[str, str] = {
         key: first_str(file_data.get(key)) for key in _DATE_KEYS
     }
     date_source: Dict[str, str] = {
         key: ("原始记录" if value else "") for key, value in date_value.items()
     }
-    return audit_rules(date_value, date_source, _ORIGIN_RULES, "该份原始记录", "该份原始记录")
+    conclusion: Dict[str, Any] = audit_rules(
+        date_value, date_source, _ORIGIN_RULES, "该份原始记录", "该份原始记录", with_source=False
+    )
+
+    details: List[Dict[str, Any]] = []
+    raw_rules: Any = conclusion.get("rules")
+    if not isinstance(raw_rules, list):
+        return details
+    for rule in raw_rules:
+        if not isinstance(rule, dict):
+            continue
+        sub_status: str = "通过" if first_str(rule.get("status")) == "通过" else "不通过"
+        summary: str = first_str(rule.get("summary"))
+        if not summary:
+            summary = "日期先后逻辑符合要求" if sub_status == "通过" else "日期先后逻辑不成立"
+        details.append(
+            {
+                "index": len(details) + 1,
+                "reviewContent": first_str(rule.get("name")),
+                "reviewValue": first_str(rule.get("actual")),
+                "subStatus": sub_status,
+                "summary": summary,
+            }
+        )
+    return details
 
 
 def origin_date_logic_audit_node(
@@ -55,7 +79,7 @@ def origin_date_logic_audit_node(
 ) -> OriginDateLogicAuditOutput:
     """
     title: 原始记录日期逻辑审核
-    desc: 逐份读取 originBaseData 中每份原始记录自身的 testStartDate/testEndDate/testDate/recordDate，只审核该份记录内部的日期链（试验开始≤试验结束、试验开始≤检测日期、试验结束≤检测日期、检测日期≤记录日期），不引用报告日期与委托单日期、不跨文件合并；规则两端日期都能解析才审核，缺失规则跳过，一份内无可比规则判「通过」；按文件分组输出 originDateAudit（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,audited_dates,date_sources,rules,suggestions,tsummary}]）；无原始记录时输出空字符串
+    desc: 逐份读取 originBaseData 中每份原始记录自身的 testStartDate/testEndDate/testDate/recordDate，只审核该份记录内部的日期链（试验开始≤试验结束、试验开始≤检测日期、试验结束≤检测日期、检测日期≤记录日期），不引用报告日期与委托单日期、不跨文件合并；规则两端日期都能解析才审核，缺失规则跳过，一份内无可比规则判「通过」；按文件分组输出 originDateAudit（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]，details 全量含通过项，reviewValue/summary 不标注日期来源）；无原始记录时输出空字符串
     """
     ctx = runtime.context
     _ = config
@@ -69,11 +93,20 @@ def origin_date_logic_audit_node(
     file_items: List[Dict[str, Any]] = []
     for item in items:
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
-        conclusion: Dict[str, Any] = _audit_origin_file(file_data)
-        conclusion["fileIndex"] = item.fileIndex
-        conclusion["fileName"] = item.fileName
-        conclusion["itemStatus"] = str(conclusion.get("status", "") or "")
-        file_items.append(conclusion)
+        details: List[Dict[str, Any]] = _origin_details(file_data)
+        item_status: str = (
+            "不通过"
+            if any(detail.get("subStatus") == "不通过" for detail in details)
+            else "通过"
+        )
+        file_items.append(
+            {
+                "fileIndex": item.fileIndex,
+                "fileName": item.fileName,
+                "itemStatus": item_status,
+                "details": details,
+            }
+        )
 
     logger.info(
         "原始记录日期逻辑审核完成：共 %d 份，各份结论 %s",

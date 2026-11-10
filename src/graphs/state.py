@@ -84,7 +84,7 @@ class OriginReviewGroup(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串）")
     originTepAudit: str = Field(default="", description="原始记录温湿度逻辑性审核结果（JSON 字符串）")
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串）")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
 
 
 class EntrustReviewGroup(BaseModel):
@@ -149,7 +149,7 @@ class GlobalState(BaseModel):
     # ---- 多源数据审核 ----
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：label=委托单一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 17 个固定字段对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：rules[id,name,expected,actual,status,summary] + status + suggestions + tsummary）")
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串，label=原始记录日期逻辑性审核；逐份审核每份原始记录自身的日期链：status + fileItem[{fileIndex,fileName,itemStatus,audited_dates,date_sources,rules,suggestions,tsummary}]，不引用报告日期与委托单日期）")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
@@ -514,7 +514,7 @@ class OriginDateLogicAuditInput(BaseModel):
 
 class OriginDateLogicAuditOutput(BaseModel):
     """原始记录日期逻辑审核节点输出"""
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串，label=原始记录日期逻辑性审核：status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,audited_dates,date_sources,rules[id,name,expected,actual,status,summary],suggestions,tsummary}]）；无原始记录时为空字符串")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
 
 
 class RptDataAuditInput(BaseModel):
@@ -705,7 +705,7 @@ class SummaryAuditInput(BaseModel):
     entrustAudit: str = Field(default="", description="委托单一致性审核结果（JSON 字符串：label=委托单一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 17 个固定字段对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串，label=报告日期逻辑性审核；字段：rules + status + suggestions + tsummary）")
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串，label=原始记录日期逻辑性审核；逐份 fileItem 明细，规则仅涉该份原始记录自身日期链）")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + summary + details[sample,testItem,orgResult,rptResult,match(bool),note]；有原始记录时按样品+检测项目比对两侧结果，无原始记录时比对报告结果与重新计算结果）")
     # 合规性审核（3 个子维度）
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,checkDate,validityDate,subStatus(有效/无效),summary}]）")
@@ -946,7 +946,7 @@ class OutputGroupInput(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果")
     originTepAudit: str = Field(default="", description="原始记录温湿度逻辑性审核结果")
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     entrustAudit: str = Field(default="", description="委托单一致性审核结果")
 
 

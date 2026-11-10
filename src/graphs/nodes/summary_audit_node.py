@@ -190,8 +190,8 @@ def _coding_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def _coding_file_prefix(item: Dict[str, Any]) -> str:
-    """原始记录明细带 fileIndex/fileName 时，为问题文案加定位前缀"""
+def _file_prefix(item: Dict[str, Any]) -> str:
+    """明细带 fileIndex/fileName 时，为问题文案加定位前缀"""
     file_name = str(item.get("fileName", "") or "").strip()
     try:
         file_index = int(item.get("fileIndex", 0) or 0)
@@ -224,7 +224,7 @@ def _coding_issues(payloads: List[Dict[str, Any]]) -> List[str]:
             )
             value = str(item.get("reviewValue", "") or item.get("value", "") or "").strip()
             summary = str(item.get("summary", "") or item.get("Summary", "") or "").strip()
-            file_prefix = _coding_file_prefix(item)
+            file_prefix = _file_prefix(item)
             if value:
                 issues.append(f"{file_prefix}{code_type} {value} 不符合编码规则：{summary or '未知原因'}")
             else:
@@ -921,6 +921,64 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     }
 
 
+def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
+    """解析原始记录日期逻辑审核 JSON（label + status + fileItem[].details），转为审核维度结果"""
+    payload: Dict[str, Any] = {}
+    if isinstance(raw, dict):
+        payload = raw
+    else:
+        text: str = str(raw or "").strip()
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (ValueError, TypeError):
+                logger.warning("原始记录日期逻辑审核结果解析失败，按空结果处理: %s", text[:200])
+    if not payload:
+        return {}
+
+    issues: List[str] = []
+    checks: List[Dict[str, Any]] = []
+    file_items: Any = payload.get("fileItem")
+    if isinstance(file_items, list):
+        for row in file_items:
+            if not isinstance(row, dict):
+                continue
+            prefix: str = _file_prefix(row)
+            details: Any = row.get("details")
+            if not isinstance(details, list):
+                continue
+            for detail in details:
+                if not isinstance(detail, dict):
+                    continue
+                sub_status: str = str(detail.get("subStatus", "") or "").strip()
+                if sub_status and sub_status != "不通过":
+                    continue
+                content: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
+                value: str = str(detail.get("reviewValue", "") or "").strip()
+                summary: str = str(detail.get("summary", "") or "").strip()
+                detail_text: str = summary or value or "日期先后逻辑不成立"
+                head: str = f"{content} {value}".strip() if value else content
+                issues.append(f"{prefix}{head}：{detail_text}")
+                checks.append(detail)
+
+    status_text: str = str(payload.get("status", "") or "").strip()
+    if not status_text:
+        status_text = "不通过" if issues else "通过"
+    if status_text in ("无法判定", "待确认"):
+        status_text = "待确认"
+    overall: str = "；".join(issues) if issues else "原始记录日期逻辑审核已完成"
+
+    return {
+        "passed": status_text == "通过",
+        "issues": issues,
+        "status": status_text,
+        "overall_summary": overall,
+        "checks": checks,
+    }
+
+
 def _parse_result_audit(raw: Any) -> Dict[str, Any]:
     """解析报告结果一致性审核 JSON（status + summary + details），转为审核维度结果
 
@@ -1294,7 +1352,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("多源数据审核", DIM_RECORD, record_dim),
         ("多源数据审核", DIM_ORIGIN_STANDARD, origin_std_dim),
         ("多源数据审核", DIM_DATE, _parse_date_audit(rpt_date_raw)),
-        ("多源数据审核", DIM_ORIGIN_DATE, _parse_date_audit(state.originDateAudit)),
+        ("多源数据审核", DIM_ORIGIN_DATE, _parse_origin_date_audit(state.originDateAudit)),
         ("多源数据审核", DIM_RESULT, _parse_result_audit(rpt_data_raw)),
         ("合规性审核", DIM_CODING, coding_dim),
         ("合规性审核", DIM_INSTRUMENT, dev_dim),
