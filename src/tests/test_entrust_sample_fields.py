@@ -284,3 +284,10 @@ def test_summary_audit_counts_sample_issues() -> None:
     parsed_good = summary_mod._parse_crosscheck_audit(json.dumps(good, ensure_ascii=False))
     assert parsed_good["status"] == "通过"
     assert parsed_good["issues"] == []
+
+
+def test_sync_output_has_no_stage_marker() -> None:
+    """输出模型只含 entrustSampleAudit，不含 stage 分支标记"""
+    from graphs.state import StageMultiEntrustSyncOutput
+
+    assert set(StageMultiEntrustSyncOutput.model_fields) == {"entrustSampleAudit"}

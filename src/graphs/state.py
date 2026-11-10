@@ -841,8 +841,7 @@ class StageMultiEntrustSyncInput(BaseModel):
 
 
 class StageMultiEntrustSyncOutput(BaseModel):
-    """多源数据审核-委托单样品信息一致性审核节点输出"""
-    stage: str = Field(default="", description="分支标记（不进入全局状态，仅用于汇聚定位）")
+    """多源数据审核-委托单样品信息一致性审核节点输出（纯数据产出，无非画布字段）"""
     entrustSampleAudit: str = Field(..., description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）：按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）对报告/原始记录/委托单三方逐项比对，details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致")
 
 

@@ -131,6 +131,5 @@ def stage_multi_entrust_sync_node(
         payload["status"],
     )
     return StageMultiEntrustSyncOutput(
-        stage="stage_multi_entrust_sync",
         entrustSampleAudit=json.dumps(payload, ensure_ascii=False),
     )
