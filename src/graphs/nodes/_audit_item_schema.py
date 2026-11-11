@@ -41,11 +41,15 @@ def _extra_fields(item: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def normalize_sub_status(value: Any, default: str = SUB_FAIL) -> str:
-    """子项结论归一：只保留 通过 / 不通过；待确认等非终态一律按通过处理"""
+def normalize_sub_status(value: Any, default: str = SUB_FAIL, allow_empty: bool = False) -> str:
+    """子项结论归一：只保留 通过 / 不通过；待确认等非终态一律按通过处理
+
+    :param allow_empty: 为 True 时保留空结论（仪器无检定数据等「不给判定结论」场景），
+                        空结论既不算通过也不算不通过，聚合统计时不计入不通过。
+    """
     text = str(value or "").strip()
     if not text:
-        return default
+        return "" if allow_empty else default
     if any(marker in text for marker in _FAIL_MARKERS):
         return SUB_FAIL
     return SUB_PASS
@@ -175,3 +179,59 @@ def to_payload(items: List[Dict[str, Any]], status: Any, label: str) -> Dict[str
         "status": normalize_status(status),
         "details": to_details(items),
     }
+
+
+def entry_is_fail(entry: Any) -> bool:
+    """单条明细是否为「不通过/不一致」（空结论不算不通过）"""
+    if not isinstance(entry, dict):
+        return False
+    return normalize_sub_status(_text(entry, "subStatus", "match"), allow_empty=True) == SUB_FAIL
+
+
+def keep_fail_only(payload: Any) -> Dict[str, Any]:
+    """只保留「不通过/不一致」明细，index 连续重排
+
+    用途：明细输出策略登记为「仅保留不通过」的维度（rptDataAudit / rptContextAudit /
+    originContextAudit），目的是防止前端与 checkpoint 被逐项通过明细撑爆。
+
+    支持两种对外结构：
+    - 平铺型 ``{"label","status","details":[条目...]}``
+    - 按文件分组型 ``{"label","status","fileItem":[{"fileIndex","fileName","itemStatus","details":[...]}]}``
+      分组型会对每份文件分别过滤明细并重排 index，**保留 fileItem 本身**
+      （逐份可见性不丢），仅剔除明细中的通过项。
+    """
+    if not isinstance(payload, dict):
+        return {}
+
+    result: Dict[str, Any] = dict(payload)
+    raw_details = payload.get("details")
+    if isinstance(raw_details, list):
+        kept_flat: List[Dict[str, Any]] = to_details(
+            [item for item in raw_details if entry_is_fail(item)]
+        )
+        result["details"] = kept_flat
+        # 过滤后必须同步结论，否则会出现「status=不通过 + details=[]」的矛盾
+        result["status"] = SUB_FAIL if kept_flat else SUB_PASS
+
+    raw_files = payload.get("fileItem")
+    if isinstance(raw_files, list):
+        files: List[Any] = []
+        any_fail: bool = False
+        for entry in raw_files:
+            if not isinstance(entry, dict):
+                files.append(entry)
+                continue
+            file_entry: Dict[str, Any] = dict(entry)
+            file_details = entry.get("details")
+            if isinstance(file_details, list):
+                kept = [item for item in file_details if entry_is_fail(item)]
+                file_entry["details"] = to_details(kept)
+                file_status: str = SUB_FAIL if kept else SUB_PASS
+                if "itemStatus" in file_entry:
+                    file_entry["itemStatus"] = file_status
+                any_fail = any_fail or bool(kept)
+            files.append(file_entry)
+        result["fileItem"] = files
+        if "details" not in payload:
+            result["status"] = SUB_FAIL if any_fail else SUB_PASS
+    return result

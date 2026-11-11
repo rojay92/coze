@@ -273,7 +273,12 @@ def test_coding_node_assembles_origin_file_item_contract() -> None:
     ]
 
     def _fake_audit_side(
-        ctx: Any, config: Any, rule_text: str, number_data: Any, side_name: str
+        ctx: Any,
+        config: Any,
+        rule_text: str,
+        number_data: Any,
+        side_name: str,
+        states: Any = None,
     ) -> Dict[str, Any]:
         if side_name == "报告侧":
             return {"details": report_details, "status": "通过"}

@@ -18,6 +18,7 @@ from graphs.nodes.format_audit_node import _infer_type, _normalize_match
 from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_item_schema import read_items, to_payload
+from graphs.nodes._evidence_guard_helper import drop_absent_blank_items
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,16 @@ def _audit_single(
 
     raw_items = read_items(result)
     items = _build_items(result)
+    # 缺失类幻觉拦截：栏位标签在该份原文中根本不存在（absent）却被判「存在但空白」
+    # → 统一口径不判定，剔除；标签真实存在的 blank 条目保留判不通过
+    items, dropped_absent = drop_absent_blank_items(items, text)
+    if dropped_absent:
+        logger.info(
+            "第 %d 份原始记录剔除 %d 条缺失类幻觉条目（栏位在原文不存在，按 absent 不判定）：%s",
+            record.fileIndex,
+            len(dropped_absent),
+            [str(row.get("field", "") or "") for row in dropped_absent],
+        )
     raw_status = str(result.get("status", "") or "").strip()
     overall = str(result.get("overall_summary", "") or "").strip()
     invalid_file = (
@@ -129,6 +140,9 @@ def _audit_single(
             "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据与样品信息），结论按通过处理",
             record.fileIndex,
         )
+    if not items:
+        # 不通过条目被全部剔除（或本就为空）时，结论不得仍为不通过
+        status = STATUS_PASS
     if status == STATUS_PASS and any(
         str(row.get("subStatus", "")) == STATUS_FAIL
         for row in to_payload(items, status, _LABEL).get("details", [])
@@ -183,6 +197,8 @@ def origin_format_audit_node(
                 "fileIndex": record.fileIndex,
                 "fileName": record.fileName,
                 "itemStatus": status,
+                # 保留文件级 status：仓库内契约测试（test_audit_schema_contract）按
+                # fileItem 含 status 断言，属既有对外契约，本次不收紧
                 "status": status,
                 "details": details_obj.get("details", []),
             }

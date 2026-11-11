@@ -23,6 +23,7 @@ from graphs.nodes._field_assembler import (
     render_prompt,
 )
 from graphs.nodes._verify_helper import verify_fields
+from graphs.nodes._evidence_guard_helper import compute_field_states
 
 logger = logging.getLogger(__name__)
 
@@ -509,7 +510,19 @@ def structured_extract_node(
         logger.warning(f"报告入库失败（不阻断后续审核）: {e}")
         db_store_result = {"stored": False, "error": str(e)}
 
-    # 9) 字段级回验：每个抽取值回查原文，标注「是否逐字命中 + 所在页码」，
+    # 9) 字段存在性三态：对抽出的全部字段做原文定位，
+    #    区分「不存在（absent）」「存在但空白（blank）」「占位符（placeholder）」「有值（value）」，
+    #    供内容审核与编号审核判定（空白≠不存在，空白要判不通过）
+    try:
+        structured_data["fieldState"] = compute_field_states(structured_data, report_text)
+        logger.info(
+            "报告结构化字段存在性三态：%s",
+            {k: v for k, v in structured_data["fieldState"].items() if v != "value"},
+        )
+    except Exception as e:  # noqa: BLE001 - 三态计算失败不阻断抽取
+        logger.warning(f"报告结构化字段三态计算失败（不阻断抽取）：{e}")
+
+    # 10) 字段级回验：每个抽取值回查原文，标注「是否逐字命中 + 所在页码」，
     #    用于识别「值配错标签」与「幻觉补全」，审核侧据此把可疑值降级为待确认
     report_data_meta: Dict[str, Any] = {}
     try:

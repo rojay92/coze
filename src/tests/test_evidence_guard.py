@@ -397,9 +397,10 @@ def test_na_row_requires_multiple_placeholder_columns():
 
 
 def test_na_tokens_cover_common_placeholders():
-    for token in ["/", "／", "-", "—", "无", "N/A", "不适用", "无需", "  "]:
+    for token in ["/", "／", "-", "—", "无", "N/A", "不适用", "无需"]:
         assert is_na_token(token) is True, token
-    for token in ["张三", "ZJ-001", "工程师"]:
+    # 空串/纯空白不是占位符：字段标签存在但值为空属「字段缺失」，必须判不通过
+    for token in ["张三", "ZJ-001", "工程师", "", "   "]:
         assert is_na_token(token) is False, token
 
 

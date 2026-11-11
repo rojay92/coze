@@ -18,6 +18,7 @@ from graphs.state import EvidenceGuardInput, EvidenceGuardOutput
 from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._origin_texts import read_origin_texts
 from graphs.nodes._result_guard import guard_result_audit_json
+from graphs.nodes._audit_item_schema import keep_fail_only
 from graphs.nodes._evidence_guard_helper import (
     CONSISTENT_FIELD_KEYS,
     build_clusters,
@@ -26,6 +27,10 @@ from graphs.nodes._evidence_guard_helper import (
 from graphs.nodes._file_item import build_grouped_result, is_grouped_payload
 
 logger = logging.getLogger(__name__)
+
+# 明细输出策略登记为「仅保留不通过项」的维度（防止前端 / checkpoint 被逐项通过明细撑爆）
+# 其余维度一律走公共契约：details 允许全通过 / 全不通过 / 混合，不做过滤
+FAIL_ONLY_FIELDS: Tuple[str, ...] = ("rptDataAudit", "rptContextAudit", "originContextAudit")
 
 # 参与复核的审核结果来源：（状态字段名, 中文名）
 SOURCES: Tuple[Tuple[str, str], ...] = (
@@ -219,9 +224,27 @@ def evidence_guard_node(
         grouped_raw: str = build_grouped_result(str(data.get("label", label) or label), new_items)
         return grouped_raw, merged_actions, merged_stats
 
+    def _apply_fail_only(field_name: str, raw: str) -> str:
+        """按「明细输出策略登记表」过滤：仅保留不通过/不一致明细，并同步结论与编号"""
+        if field_name not in FAIL_ONLY_FIELDS:
+            return raw
+        if not isinstance(raw, str) or not raw.strip():
+            return raw
+        try:
+            payload: Any = json.loads(raw)
+        except (TypeError, ValueError):
+            return raw
+        if not isinstance(payload, dict) or not payload:
+            return raw
+        filtered: Dict[str, Any] = keep_fail_only(payload)
+        try:
+            return json.dumps(filtered, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return raw
+
     for field_name, label, raw in raw_list:
         patched_raw, source_actions, source_stats = _guard_payload(field_name, label, raw)
-        guarded[field_name] = patched_raw
+        guarded[field_name] = _apply_fail_only(field_name, patched_raw)
         for key in total_stats:
             total_stats[key] += int(source_stats.get(key, 0) or 0)
         actions.extend(source_actions)

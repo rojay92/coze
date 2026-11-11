@@ -1,13 +1,15 @@
 """报告结果一致性审核结果的证据复核
 
-与其它审核结果不同，本结果的 `details` **只保留 subStatus=不通过 的条目**，且契约只允许
+与其它审核结果不同，本结果的 `details` **只保留 subStatus=不通过 的条目**（该维度在
+「明细输出策略登记表」中登记为唯一限制项，目的是防止前端 / checkpoint 撑爆），且契约只允许
 `status=通过/不通过`，因此单独实现复核（不改动审核节点本身）：
 
 1. **数值实际一致 → 移除**：条目被判不通过，但报告侧与原始记录侧数值实际相等（容差内）时，
    该不通过项不成立，直接剔除；
 2. **缺原文证据 → 移除**：报告侧数值必须在报告全文中出现、原始记录侧数值必须在原始记录全文中出现
    （原始记录取值带「（文件名）」括注，取数值前先剥离），取不到证据的条目不成立，直接剔除；
-3. **状态重算**：剔除后按剩余条目重算 status（仍有不通过项 → 不通过，否则通过），
+3. **状态重算并规范化**：剔除后按剩余条目重算 status（仍有不通过项 → 不通过，否则通过），
+   并重新连续编号；即使没有任何修正动作也返回规范化结构，不回吐原始串，
    保持契约不变（label + status + details，无顶层 summary）。
 """
 import json
@@ -104,7 +106,14 @@ def guard_result_audit_json(
     origin_texts: List[str],
 ) -> Tuple[str, List[Dict[str, Any]], Dict[str, int]]:
     """复核报告结果一致性审核结果，返回 (修正后 JSON, 留痕, 统计)"""
-    stats: Dict[str, int] = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0, "corrected": 0}
+    stats: Dict[str, int] = {
+        "total": 0,
+        "kept": 0,
+        "downgraded": 0,
+        "rejected": 0,
+        "corrected": 0,
+        "filtered": 0,
+    }
     payload: Dict[str, Any] = _load_payload(raw)
     if not payload:
         return str(raw or ""), [], stats
@@ -128,8 +137,9 @@ def guard_result_audit_json(
         org_value: Any = current.get("originReviewValue", "")
 
         if not _is_fail(current):
-            # 契约只保留不通过项；历史数据中的通过项直接丢弃，避免混入
-            stats["rejected"] += 1
+            # rptDataAudit 的明细输出策略登记为「仅保留不通过项」（防止前端/checkpoint 撑爆），
+            # 通过项按策略过滤，不计入假阳性（stats.filtered 单独留痕）
+            stats["filtered"] += 1
             continue
 
         # 1) 两侧数值实际一致 → 不通过项不成立，移除
@@ -180,9 +190,9 @@ def guard_result_audit_json(
         kept.append(current)
         stats["kept"] += 1
 
-    if not actions:
-        return str(raw or ""), [], stats
-
+    # 无论是否产生修正动作，都必须返回规范化后的结构：
+    # 全通过/空明细是常态（rptDataAudit 明细策略为「仅保留不通过项」），
+    # 直接回吐原始串会导致 index 不连续、键缺失、status 与 details 不一致。
     status: str = "不通过" if kept else "通过"
     # 剔除条目后重编 index，保持「从 1 开始连续」的契约
     renumbered: List[Dict[str, Any]] = []

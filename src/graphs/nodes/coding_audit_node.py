@@ -10,6 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import CodingAuditInput, CodingAuditOutput, OriginNoDataItem
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._file_item import build_grouped_result
+from graphs.nodes._field_state import STATE_BLANK
 
 logger = logging.getLogger(__name__)
 
@@ -149,16 +150,65 @@ def _to_json(payload: Dict[str, Any], label: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _blank_details(states: Any) -> List[Dict[str, Any]]:
+    """按三态判定产出「字段存在但空白未填写」的不通过明细
+
+    仅 ``blank``（有标签但取值为空）参与判定：
+    - ``absent``（文档中无该字段标签）与 ``placeholder``（/ \\ — 无）不判定，视为通过；
+    - ``value`` 交给大模型按编码规则审核。
+    """
+    details: List[Dict[str, Any]] = []
+    if not isinstance(states, dict):
+        return details
+    for label, key in _NUMBER_KEY_MAP:
+        if str(states.get(key, "") or "").strip() != STATE_BLANK:
+            continue
+        details.append(
+            {
+                "index": len(details) + 1,
+                "reviewContent": label,
+                "reviewValue": "",
+                "subStatus": "不通过",
+                "summary": f"{label}字段存在但为空白未填写",
+            }
+        )
+    return details
+
+
+def _mask_blank_numbers(number_data: Any, states: Any) -> Any:
+    """剔除已判定为 blank 的编号字段，避免空白值再送大模型被误判为通过"""
+    if not isinstance(number_data, dict) or not isinstance(states, dict):
+        return number_data
+    masked: Dict[str, Any] = dict(number_data)
+    for _, key in _NUMBER_KEY_MAP:
+        if str(states.get(key, "") or "").strip() == STATE_BLANK:
+            masked[key] = ""
+    return masked
+
+
 def _audit_side(
     ctx: Context,
     config: RunnableConfig,
     rule_text: str,
     number_data: Any,
     side_name: str,
+    states: Any = None,
 ) -> Dict[str, Any]:
-    """审核单侧编号：返回 {details, status} 字典（两侧统一新契约）"""
-    text = _format_data_numbers(number_data)
+    """审核单侧编号：返回 {details, status} 字典（两侧统一新契约）
+
+    存在性三态（``states``）优先判定：
+    - ``blank``       → 直接判不通过（字段存在但空白未填写），不送大模型；
+    - ``absent``/``placeholder`` → 不判定（视为通过，不产生条目）；
+    - ``value``       → 走大模型编码规则审核。
+    """
+    blank_items: List[Dict[str, Any]] = _blank_details(states)
+    text = _format_data_numbers(_mask_blank_numbers(number_data, states))
     if not text:
+        if blank_items:
+            logger.info(
+                f"编码规则审核({side_name}): 存在 {len(blank_items)} 个空白未填写的编号，判不通过"
+            )
+            return _side_payload(blank_items, side_name=side_name)
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
         return _side_payload([], side_name=side_name)
 
@@ -169,8 +219,8 @@ def _audit_side(
     if llm_error:
         logger.error(f"编码规则审核({side_name})调用大模型失败: {llm_error}")
         return _side_payload(
-            [],
-            pending=True,
+            blank_items,
+            pending=not blank_items,
             reason=f"大模型调用失败：{llm_error}",
             side_name=side_name,
         )
@@ -179,13 +229,16 @@ def _audit_side(
             f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"
         )
         return _side_payload(
-            [],
-            pending=True,
+            blank_items,
+            pending=not blank_items,
             reason="大模型未返回有效 JSON，无法判定编码合规性",
             side_name=side_name,
         )
 
-    return _side_payload(_build_details(result.get("details")), side_name=side_name)
+    details: List[Dict[str, Any]] = blank_items + _build_details(result.get("details"))
+    for index, entry in enumerate(details, start=1):
+        entry["index"] = index
+    return _side_payload(details, side_name=side_name)
 
 
 def coding_audit_node(
@@ -195,7 +248,7 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 只有通过/不通过，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（label=原始记录编号合规性审核 + status(各份最差，仅 通过/不通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=通过、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 只有通过/不通过，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（编号字段存在但值为空白→直接判不通过「字段存在但为空白未填写」，不调大模型；字段不存在或取值为占位符 / \\ ／ ＼ — 无→判通过、不输出条目；仅余下真实校验的编号才交给大模型）（label=原始记录编号合规性审核 + status(各份最差，仅 通过/不通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=通过、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -250,7 +303,12 @@ def coding_audit_node(
     origin_file_items: List[Dict[str, Any]] = []
     for item in origin_items:
         file_payload: Dict[str, Any] = _audit_side(
-            ctx, config, rule_text, item.fileDataNo, f"原始记录第{item.fileIndex}份({item.fileName})"
+            ctx,
+            config,
+            rule_text,
+            item.fileDataNo,
+            f"原始记录第{item.fileIndex}份({item.fileName})",
+            states=item.fileDataState,
         )
         file_details: Any = file_payload.get("details", [])
         origin_file_items.append(

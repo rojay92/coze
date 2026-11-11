@@ -238,7 +238,7 @@ def test_lims_fetch_standard_maps_status_to_details(monkeypatch) -> None:
 
 
 def test_lims_fetch_instrument_empty_lims_is_pass(monkeypatch) -> None:
-    """LIMS 取数失败：details 为空、status 按通过处理（不阻断），产物仅含 label/status/details"""
+    """LIMS 取数失败：仍按报告侧设备清单出一行，subStatus 为空结论、status 按通过处理（不阻断）"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
         lambda check_date, equipment_codes: {"status": "error", "message": "接口失败", "data": []},
@@ -252,9 +252,64 @@ def test_lims_fetch_instrument_empty_lims_is_pass(monkeypatch) -> None:
     )
     payload = _payload(out.rptDevAudit)
     assert payload["label"] == "仪器有效性审核"
+    # 空结论不计入不通过 → 维度按通过（不阻断）
     assert payload["status"] == "通过"
-    assert payload["details"] == []
     assert set(payload.keys()) == {"label", "status", "details"}
+    details = payload["details"]
+    assert len(details) == 1
+    assert details[0]["reviewContent"] == "ZDJC-IV-FJ0368"
+    assert details[0]["subStatus"] == ""
+    assert details[0]["summary"] == "LIMS 台账未提供检定状态"
+
+
+def test_lims_fetch_instrument_unrecognized_status_is_empty_conclusion(monkeypatch) -> None:
+    """LIMS 返回了状态但无法识别：subStatus 为空字符串，summary 提示未返回有效检定数据"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
+        lambda check_date, equipment_codes: {
+            "status": "ok",
+            "message": "",
+            "data": [{"equipmentCode": "ZDJC-IV-FJ0368", "equipmentName": "混凝土回弹仪", "measureStatus": "已检"}],
+        },
+    )
+    from graphs.state import LimsFetchInstrumentInput
+
+    out = lims_fetch_instrument_node(
+        LimsFetchInstrumentInput(checkDate="2023-07-15", equipmentCodes=["ZDJC-IV-FJ0368"]),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptDevAudit)
+    assert payload["status"] == "通过"
+    assert payload["details"][0]["subStatus"] == ""
+    assert payload["details"][0]["summary"] == "LIMS系统未返回有效检定数据"
+
+
+def test_lims_fetch_instrument_partial_missing_equipment_keeps_row(monkeypatch) -> None:
+    """LIMS 只返回部分设备：缺失的那台仍出行且为空结论，不得静默丢弃"""
+    monkeypatch.setattr(
+        "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
+        lambda check_date, equipment_codes: {
+            "status": "ok",
+            "message": "",
+            "data": [{"equipmentCode": "YQ-0012", "equipmentName": "混凝土回弹仪", "measureStatus": "有效"}],
+        },
+    )
+    from graphs.state import LimsFetchInstrumentInput
+
+    out = lims_fetch_instrument_node(
+        LimsFetchInstrumentInput(checkDate="2023-07-15", equipmentCodes=["YQ-0012", "YQ-0035"]),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptDevAudit)
+    details = payload["details"]
+    assert [item["index"] for item in details] == [1, 2]
+    assert details[0]["subStatus"] == "有效"
+    assert details[1]["reviewContent"] == "YQ-0035"
+    assert details[1]["subStatus"] == ""
+    assert details[1]["summary"] == "LIMS 台账未提供检定状态"
+    assert payload["status"] == "通过"
 
 
 def test_lims_fetch_instrument_maps_details(monkeypatch) -> None:

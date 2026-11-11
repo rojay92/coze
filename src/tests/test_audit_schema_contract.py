@@ -316,7 +316,8 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
                 OriginRecordText(
                     fileIndex=1,
                     fileName="原始记录.pdf",
-                    fileText="原始记录 第1页 共1页",
+                    # 文本中含「检测日期：」标签且值为空，缺失类条目才能通过 absent 幻觉拦截
+                    fileText="原始记录 第1页 共1页\n检测日期：\n",
                     hasText=True,
                 )
             ],

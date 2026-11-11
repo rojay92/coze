@@ -7,7 +7,7 @@ from typing import Dict, Any, List, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.nodes._audit_item_schema import item_is_fail, read_items, to_payload
+from graphs.nodes._audit_item_schema import item_is_fail, keep_fail_only, read_items, to_payload
 from graphs.nodes._file_item import (
     build_grouped_result,
     collapse_grouped_payload,
@@ -623,6 +623,25 @@ def _as_dict(value: Any) -> Dict[str, Any]:
     return {}
 
 
+def _fail_only_json(value: Any) -> str:
+    """按「仅保留不通过」策略过滤 JSON 字符串（解析失败时原样返回）"""
+    if isinstance(value, dict):
+        payload: Any = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            payload = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    else:
+        return str(value or "")
+    if not isinstance(payload, dict) or not payload:
+        return value if isinstance(value, str) else json.dumps(payload, ensure_ascii=False)
+    try:
+        return json.dumps(keep_fail_only(payload), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return value if isinstance(value, str) else json.dumps(payload, ensure_ascii=False)
+
+
 def _dim_failure_hint(*payloads: Any) -> str:
     """维度大模型调用失败时生成审核结论提示，避免「条目骤减但无告警」"""
     failed_dims = 0
@@ -854,7 +873,20 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         # rptDevAudit 仅保留 label/status/details，不再有 overall_summary，通过说明按明细台数生成
         dev_pass_summary: str = ""
         if dev_detail_rows:
-            dev_pass_summary = f"仪器有效性审核通过（共核对 {len(dev_detail_rows)} 台仪器，均检定有效）"
+            valid_rows: int = sum(
+                1
+                for row in dev_detail_rows
+                if str(row.get("subStatus", "") or "").strip() == "有效"
+            )
+            empty_rows: int = sum(
+                1
+                for row in dev_detail_rows
+                if not str(row.get("subStatus", "") or "").strip()
+            )
+            dev_pass_summary = (
+                f"仪器有效性审核通过（共核对 {len(dev_detail_rows)} 台仪器，"
+                f"有效 {valid_rows} 台、未取得检定状态 {empty_rows} 台）"
+            )
         overall = rpt_pass_summary or dev_pass_summary or "报告与原始记录仪器设备一致"
 
     labels: List[str] = []
@@ -1493,6 +1525,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     content_final_json, content_places = _merge_content_audit(
         rpt_content_payload, state.rptContextAudit
     )
+    # rptContextAudit 属于「明细输出策略登记表」中的「仅保留不通过」例外，
+    # 合并结果对外输出前同样只保留不通过项（防前端/checkpoint 膨胀）
+    content_final_json = _fail_only_json(content_final_json)
     content_final = _as_dict(content_final_json)
     content_classes = len(_content_issues(content_final))
     if content_places <= 0:

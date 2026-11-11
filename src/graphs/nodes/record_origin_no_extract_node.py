@@ -16,10 +16,79 @@ from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._anchor_helper import field_level_excerpt
+from graphs.nodes._evidence_guard_helper import find_field_row_state
+from graphs.nodes._field_state import (
+    STATE_ABSENT,
+    STATE_BLANK,
+    STATE_PLACEHOLDER,
+    STATE_VALUE,
+    is_placeholder_value,
+)
 
 logger = logging.getLogger(__name__)
 
 NUMBER_KEYS = ("originNo", "reportNo", "entrustNo", "taskNo", "sampleNo")
+
+# 字段名 → 文本中可能出现的标签（用于「存在性三态」定位，按序尝试）
+NUMBER_LABELS: Dict[str, tuple] = {
+    "originNo": ("原始记录编号", "记录编号"),
+    "reportNo": ("报告编号",),
+    "entrustNo": ("委托编号", "委托单编号"),
+    "taskNo": ("任务编号",),
+    "sampleNo": ("样品编号",),
+}
+
+
+def _number_states(
+    text: str,
+    file_data_no: Dict[str, str],
+    declared: Any = None,
+) -> Dict[str, str]:
+    """按文本定位判定各编号字段的存在性状态（absent/blank/placeholder/value）
+
+    - 文本中定位到该编号标签且其后为空 → ``blank``（存在但空白未填写，需判不通过）
+    - 文本中定位到该编号标签且其值为占位符（/ \\ — 无）→ ``placeholder``（不判定）
+    - 文本中定位到该编号标签且行内有值（模型漏抽）→ ``value``（栏位并非空白）
+    - 文本中没有该标签但模型抽到了值 → ``value``（按编码规则判定）
+    - 文本中没有该标签且没有取值 → ``absent``（不判定）
+
+    ``declared`` 为模型给出的存在性声明（``{编号类型: bool}``）：模型声明该标签
+    **不存在**时以模型为准（表格类文档行定位可能失效）；声明**存在**但无取值时
+    判 ``blank``。声明的权重低于「已抽到取值」，避免模型误判把真实编号遮蔽。
+    """
+    states: Dict[str, str] = {}
+    declared_map: Dict[str, Any] = declared if isinstance(declared, dict) else {}
+    for key in NUMBER_KEYS:
+        value: str = str(file_data_no.get(key, "") or "").strip()
+        if value:
+            states[key] = STATE_PLACEHOLDER if is_placeholder_value(value) else STATE_VALUE
+            continue
+        declared_flag: Any = declared_map.get(key)
+        if declared_flag is False:
+            # 模型明确声明「文档中没有该字段」→ 不判定
+            states[key] = STATE_ABSENT
+            continue
+        if declared_flag is True:
+            # 模型明确声明「字段存在」但未抽到取值 → 存在但空白
+            states[key] = STATE_BLANK
+            continue
+        found: bool = False
+        row_value: str = ""
+        for label in NUMBER_LABELS.get(key, ()):
+            found, row_value = find_field_row_state(text, label, [])
+            if found:
+                break
+        if found:
+            if not row_value:
+                states[key] = STATE_BLANK
+            elif is_placeholder_value(row_value):
+                states[key] = STATE_PLACEHOLDER
+            else:
+                # 行内有实际取值（模型漏抽）：栏位并非空白，按有值处理，不得误判 blank
+                states[key] = STATE_VALUE
+            continue
+        states[key] = STATE_ABSENT
+    return states
 
 
 def _first_number_value(number_data: dict, key: str = "originNo") -> str:
@@ -81,7 +150,7 @@ def record_origin_no_extract_node(
 ) -> RecordOriginNoExtractOutput:
     """
     title: 原始记录编号抽取
-    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取五类编号（原始记录编号、报告编号、委托编号、任务编号、样品编号），一份文件一次大模型调用、结果绝不跨文件合并，按文件分组输出 originNoData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileDataNo（该文件的五类编号，每类为 value/context 列表）；单份无文本时用同一 fileIndex 的知识库文档兜底，仍无内容则输出空结构；禁止编造编号
+    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取五类编号（原始记录编号、报告编号、委托编号、任务编号、样品编号），一份文件一次大模型调用、结果绝不跨文件合并，按文件分组输出 originNoData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileDataNo（该文件的五类编号，每类为 value/context 列表）、fileDataState（各编号字段的存在性三态：absent=文档中无该字段标签、blank=有标签但空白未填写、placeholder=取值为 / \\ — 无 等占位符、value=有实际取值，供编号合规性审核区分「未填写」与「不适用」）；单份无文本时用同一 fileIndex 的知识库文档兜底，仍无内容则输出空结构；禁止编造编号
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -114,6 +183,7 @@ def record_origin_no_extract_node(
                     fileIndex=record.fileIndex,
                     fileName=record.fileName,
                     fileDataNo=_empty_file_data_no(),
+                    fileDataState={key: STATE_ABSENT for key in NUMBER_KEYS},
                 )
             )
             continue
@@ -151,6 +221,8 @@ def record_origin_no_extract_node(
             "taskNo": _first_number_value(number_data, "taskNo"),
             "sampleNo": _first_number_value(number_data, "sampleNo"),
         }
+        declared_present: Any = result.get("present") if isinstance(result, dict) else None
+        file_data_state: Dict[str, str] = _number_states(resolved_text, file_data_no, declared_present)
         total: int = sum(len(number_data.get(key, [])) for key in NUMBER_KEYS)
         logger.info(
             "第 %d 份（%s）原始记录编号抽取完成：命中 %d 个编号，originNo=%s，reportNo=%s，entrustNo=%s，taskNo=%s，sampleNo=%s",
@@ -168,6 +240,7 @@ def record_origin_no_extract_node(
                 fileIndex=record.fileIndex,
                 fileName=record.fileName,
                 fileDataNo=file_data_no,
+                fileDataState=file_data_state,
             )
         )
 

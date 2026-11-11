@@ -22,6 +22,14 @@ from graphs.nodes._audit_item_schema import (
     to_details,
     to_legacy_item,
 )
+from graphs.nodes._field_state import (
+    STATE_ABSENT,
+    STATE_BLANK,
+    STATE_PLACEHOLDER,
+    STATE_VALUE,
+    is_placeholder_value,
+    normalize_field_state,
+)
 
 # ---------------- 结论取值归一 ----------------
 
@@ -42,6 +50,7 @@ RULE_NA_PLACEHOLDER = "R8_不适用占位符熔断"
 RULE_EXTRACTION_NOISE = "R9_抽取串行失真"
 RULE_REWRITE_UNTRACEABLE = "R10_改写建议原文无依据"
 RULE_SIGNATURE_SLOT = "R11_签章栏位文本层不可判"
+RULE_FIELD_PLACEHOLDER = "R12_取值占位符不判缺失"
 
 # 签章类栏位关键词：内容为手写或图片，文本层为空不代表漏填/未签，
 # 据此产出的「字段缺失」条目一律不成立（连「待确认」都不保留）。
@@ -104,8 +113,10 @@ _NUM_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)(层|条|处|个|根|道|块|mm|cm|m|
 
 # 不适用占位符：签字表/信息表中 "/" "-" "无" "N/A" 等表示该栏不适用，
 # 后续签名留空属正常业务约定，不能判为「字段缺失」。
+# 注意：空串（及纯空白）**不属于**占位符 —— 「有标签但空白」是字段缺失，
+# 必须走「不通过」，不能按「不适用」放行（三态判定口径）。
 _NA_TOKENS: set = {
-    "", "/", "\\", "-", "—", "–", "－", "无", "空", "略",
+    "/", "\\", "-", "—", "–", "－", "无", "空", "略",
     "n/a", "na", "不适用", "不涉及", "无需", "不填", "空项", "无此项",
 }
 # 注意：分隔符中刻意不含 "/"，避免把占位符本身切碎
@@ -515,7 +526,11 @@ def _na_key(value: Any) -> str:
 
 
 def is_na_token(value: Any) -> bool:
-    """判断单个取值是否为「不适用」占位符（/、-、无、N/A 等）"""
+    """判断单个取值是否为「不适用」占位符（/、-、无、N/A 等）
+
+    注意：空串/纯空白**不**算占位符 —— 字段标签存在但值为空属「字段缺失」，
+    由字段存在性三态判定（``graphs.nodes._field_state``）处理为 blank。
+    """
     return _na_key(value) in _NA_TOKENS
 
 
@@ -564,6 +579,40 @@ def find_field_row_value(report_text: str, field: str, pages: List[int]) -> str:
             if rest:
                 return rest
     return ""
+
+
+def find_field_row_state(report_text: str, field: str, pages: List[int]) -> Tuple[bool, str]:
+    """定位「字段名」所在行并区分「行不存在」与「行存在但值为空」
+
+    返回 ``(found, value)``：
+
+    - ``found=False``：全文（或指定页）没有该字段的标签/表头 → **字段不存在**；
+    - ``found=True, value=""``：字段标签存在，但冒号/分隔符之后为空 → **字段存在但空白**；
+    - ``found=True, value!=""``：字段有实际取值。
+
+    该函数用于「字段存在性三态」判定（absent / blank / value），
+    与 :func:`find_field_row_value` 的区别在于不会把「行不存在」与「值为空」混为一谈。
+    """
+    name = str(field or "").strip()
+    if not name or not str(report_text or "").strip():
+        return False, ""
+    segments = split_pages(report_text)
+    if not segments:
+        return False, ""
+    if pages:
+        scoped = [(no, text) for no, text in segments if no in pages]
+        if scoped:
+            segments = scoped
+    for _, page_text in segments:
+        for line in str(page_text or "").splitlines():
+            row = line.strip()
+            if not row or name not in row:
+                continue
+            index = row.find(name)
+            rest = row[index + len(name):]
+            rest = rest.strip(" \u3000:：|｜丨\t")
+            return True, rest
+    return False, ""
 
 
 def split_pages(report_text: str) -> List[Tuple[int, str]]:
@@ -759,6 +808,25 @@ def guard_item(
     summary = _item_text(item)
     item_type = str(item.get("type", "") or "")
     current_match = normalize_match(item.get("match", ""))
+
+    # ---- R12：字段取值三态之「占位符」不判缺失（原始记录侧无全文时的兜底）----
+    # 统一口径：取值是 / \ ／ ＼ — 无 → 该栏不适用，任何「缺失/为空/不一致」结论都不成立；
+    # 取值为空串则是「字段存在但空白」，属于真问题，必须保持不通过（因此占位符判定
+    # 一定要排除空串，见 _field_state.PLACEHOLDER_TOKENS）。
+    if any(word in summary for word in ("缺失", "为空", "空白", "未填写", "空缺")) or "缺失" in item_type:
+        values: List[str] = [
+            str(item.get(key, "") or "").strip()
+            for key in ("reportValue", "originValue", "entrustValue")
+        ]
+        present: List[str] = [value for value in values if value]
+        if present and all(is_placeholder_value(value) for value in present):
+            return {}, _slim_action(
+                item,
+                "reject",
+                RULE_FIELD_PLACEHOLDER,
+                f"该栏取值为不适用占位符（{'、'.join(present)}），字段缺失/不一致结论不成立",
+                {"values": present},
+            )
 
     # ---- R8：不适用占位符熔断（「字段缺失」最大的假阳性来源）----
     # 签字表/信息表中该行取值是 "/" "-" "无" 等占位符时，表示该栏不适用，
@@ -1102,3 +1170,190 @@ def guard_audit_json(
         return json.dumps(patched, ensure_ascii=False), actions, stats
     except (TypeError, ValueError):
         return raw, [], stats
+
+
+# 受审字段 → 原文标签别名（用于「字段存在性三态」的原文行定位）
+FIELD_LABELS: Dict[str, Tuple[str, ...]] = {
+    "reportNo": ("报告编号",),
+    "entrustNo": ("委托编号", "委托单编号"),
+    "taskNo": ("任务编号",),
+    "sampleNo": ("样品编号",),
+    "recordNo": ("原始记录编号", "记录编号"),
+    "engName": ("工程名称",),
+    "entrustUnit": ("委托单位",),
+    "testUnit": ("检测单位",),
+    "sampleName": ("样品名称",),
+    "testCategory": ("检测类别",),
+    "item": ("检测项目", "检测参数"),
+    "paramName": ("检测参数", "检测项目"),
+    "testDate": ("试验日期", "检测日期"),
+    "issueDate": ("签发日期", "报告日期"),
+    "receiveDate": ("收样日期",),
+    "entrustDate": ("委托日期",),
+    "formDate": ("报告日期", "填表日期"),
+    "recordDate": ("记录日期",),
+    "testStartDate": ("检测开始日期", "试验开始日期"),
+    "testEndDate": ("检测结束日期", "试验结束日期"),
+    "sampleLevel": ("样品等级", "强度等级"),
+    "archivesName": ("档案名称", "工程档案"),
+}
+
+
+def _cjk_label(key: str) -> str:
+    """中文字段名直接作为定位标签，英文键查映射表"""
+    text = str(key or "").strip()
+    if not text:
+        return ""
+    if any("\u4e00" <= ch <= "\u9fff" for ch in text):
+        return text
+    labels = FIELD_LABELS.get(text)
+    return labels[0] if labels else ""
+
+
+def compute_field_states(value_map: Any, text: str) -> Dict[str, str]:
+    """为抽取结果中的**全部字段**计算存在性三态（fieldState）
+
+    判定顺序：
+    1. 取值为占位符（``/`` ``\\`` ``／`` ``＼`` ``—`` ``无``）→ ``placeholder``（不判定）；
+    2. 有实际取值 → ``value``（按业务规则判定）；列表/字典按空/非空区分 ``absent``/``value``；
+    3. 取值为空 → 用原文行定位：标签不存在 → ``absent``（不判定）；
+       标签存在且行内值为占位符 → ``placeholder``；标签存在且行内有值（抽取漏抽）
+       → ``value``（栏位并非空白，不得误判不通过）；标签存在且行内为空 → ``blank``
+       （存在但空白，判不通过）。
+
+    说明：空串绝不当占位符；原文定位失败按 ``absent`` 处理（不可判定不判不通过）。
+    """
+    states: Dict[str, str] = {}
+    if not isinstance(value_map, dict):
+        return states
+    for key, value in value_map.items():
+        if not isinstance(key, str) or key == "fieldState":
+            continue
+        if isinstance(value, (list, dict)):
+            states[key] = STATE_VALUE if value else STATE_ABSENT
+            continue
+        raw = "" if value is None or isinstance(value, bool) else str(value).strip()
+        if raw:
+            states[key] = STATE_PLACEHOLDER if is_placeholder_value(raw) else STATE_VALUE
+            continue
+        label = _cjk_label(key)
+        found = False
+        row_value = ""
+        if label:
+            found, row_value = find_field_row_state(str(text or ""), label, [])
+        if not found:
+            states[key] = STATE_ABSENT
+        elif not row_value:
+            states[key] = STATE_BLANK
+        elif is_placeholder_value(row_value):
+            states[key] = STATE_PLACEHOLDER
+        else:
+            states[key] = STATE_VALUE
+    return states
+
+
+def merge_field_states(states: Dict[str, str], declared: Any) -> Dict[str, str]:
+    """合并「原文定位算出的状态」与「模型声明的状态」
+
+    模型声明仅在取值自洽时采信：非空取值的字段一律以取值为准，
+    其余以模型声明优先，声明缺失时沿用原文定位结论。
+    """
+    result: Dict[str, str] = dict(states)
+    if not isinstance(declared, dict):
+        return result
+    for key, raw_state in declared.items():
+        if not isinstance(key, str):
+            continue
+        state = normalize_field_state(raw_state)
+        if not state:
+            continue
+        current = result.get(key, "")
+        if current in (STATE_VALUE, STATE_PLACEHOLDER):
+            continue
+        result[key] = state
+    return result
+
+
+# ---------------------------------------------------------------------------
+# 缺失类幻觉拦截：栏位在原文中不存在（absent）却被判「存在但空白/字段缺失」
+# ---------------------------------------------------------------------------
+
+# 条目摘要中出现这些短语时，视为「字段存在但空白」类结论（与审核提示词口径一致）
+_MISSING_CLAIM_SUMMARY_WORDS: Tuple[str, ...] = ("存在但空白", "空白未填写", "字段缺失")
+
+
+def is_missing_claim(item: Dict[str, Any]) -> bool:
+    """条目是否为「字段缺失 / 存在但空白未填写」类结论
+
+    仅认两类证据：类型恰为「字段缺失」，或摘要含「存在但空白 / 空白未填写 / 字段缺失」。
+    刻意收紧：页码异常、章节缺失、格式异常等其他类型不纳入，避免误拦截。
+    """
+    if not isinstance(item, dict):
+        return False
+    type_name = str(item.get("type", "") or item.get("reviewValue", "") or "").strip()
+    if type_name == "字段缺失":
+        return True
+    summary = str(item.get("summary", "") or "")
+    return any(word in summary for word in _MISSING_CLAIM_SUMMARY_WORDS)
+
+
+def missing_claim_candidates(field: str) -> List[str]:
+    """从条目的字段描述中提取候选定位标签
+
+    - 按顿号/逗号/分号/斜杠拆分组合字段（如「检测人、记录人签名」）；
+    - 剥离括号备注并同时保留整体与括号内词（如「环境条件（温湿度）」→ 环境条件、温湿度）；
+    - 过滤单字标签（几乎必然误命中正文），保持顺序去重。
+    """
+    candidates: List[str] = []
+    for part in re.split(r"[、,，;；/／]", str(field or "")):
+        name = part.strip()
+        if not name:
+            continue
+        candidates.append(name)
+        base = re.sub(r"[（(][^（）()]*[)）]", "", name).strip()
+        if base and base != name:
+            candidates.append(base)
+        for match in re.finditer(r"[（(]([^（）()]*)[)）]", name):
+            inner = match.group(1).strip()
+            if inner:
+                candidates.append(inner)
+    seen: set = set()
+    result: List[str] = []
+    for name in candidates:
+        if len(name) < 2 or name in seen:
+            continue
+        seen.add(name)
+        result.append(name)
+    return result
+
+
+def drop_absent_blank_items(
+    items: List[Dict[str, Any]], text: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """剔除「字段缺失/空白」类但原文根本没有该栏位的条目（absent → 不判定、不输出）
+
+    审核模型把「文档中没有该栏位」误报为「字段存在但空白未填写」是缺失类结论
+    最主要的假阳性来源。统一口径：栏位标签在原文中找不到 → absent → 不判定。
+    仅拦截缺失类条目；栏位标签任一候选命中原文（无论值空否）→ 保留；
+    无法提取候选标签或原文为空时不做拦截，原样保留。
+
+    返回 ``(保留条目, 剔除条目)``，两者均保持原相对顺序。
+    """
+    kept: List[Dict[str, Any]] = []
+    dropped: List[Dict[str, Any]] = []
+    content = str(text or "")
+    for item in items:
+        if not isinstance(item, dict) or not content.strip() or not is_missing_claim(item):
+            kept.append(item)
+            continue
+        field = str(item.get("field", "") or item.get("reviewContent", "") or "")
+        candidates = missing_claim_candidates(field)
+        if not candidates:
+            kept.append(item)
+            continue
+        found = any(find_field_row_state(content, name, [])[0] for name in candidates)
+        if found:
+            kept.append(item)
+        else:
+            dropped.append(item)
+    return kept, dropped

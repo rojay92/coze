@@ -22,6 +22,7 @@ from graphs.nodes._equipment_extract_helper import (
     prior_text,
     regex_extract,
 )
+from graphs.nodes._evidence_guard_helper import compute_field_states
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,17 @@ def aux_structured_extract_node(
         )
         if merged_items and file_data:
             file_data["equipment"] = merged_items
+
+        # 5) 字段存在性三态：对单份文件抽出的全部字段做原文定位，
+        #    区分「不存在（absent）」「存在但空白（blank）」「占位符（placeholder）」「有值（value）」，
+        #    供内容审核与编号审核判定（空白≠不存在，空白要判不通过）
+        if file_data:
+            file_data["fieldState"] = compute_field_states(file_data, resolved_text)
+            logger.info(
+                "第 %d 份原始记录字段存在性三态：%s",
+                record.fileIndex,
+                {k: v for k, v in file_data["fieldState"].items() if v != "value"},
+            )
 
         items.append(
             OriginBaseDataItem(
