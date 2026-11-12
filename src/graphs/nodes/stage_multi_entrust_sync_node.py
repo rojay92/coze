@@ -10,7 +10,8 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginBaseDataItem, StageMultiEntrustSyncInput, StageMultiEntrustSyncOutput
-from graphs.nodes._audit_utils import build_skipped_payload, has_content, is_invalid_flag
+from graphs.nodes._audit_utils import build_skipped_payload, has_content
+from graphs.nodes._validity_flag import is_entrust_broken
 from graphs.nodes._entrust_compare import FieldSources, build_payload, origin_views
 
 logger = logging.getLogger(__name__)
@@ -114,8 +115,8 @@ def stage_multi_entrust_sync_node(
     _ = config
     _ = runtime
 
-    if is_invalid_flag(state.InvalidEntrust):
-        logger.warning("委托单无效（InvalidEntrust.status=0），跳过委托单样品信息一致性审核")
+    if is_entrust_broken(state.InvalidEntrust):
+        logger.warning("委托单不可用（InvalidEntrust.status=1 未获取到 / 2 委托单无效），跳过委托单样品信息一致性审核")
         return StageMultiEntrustSyncOutput(
             entrustSampleAudit=json.dumps(build_skipped_payload(_OUTPUT_LABEL), ensure_ascii=False),
         )

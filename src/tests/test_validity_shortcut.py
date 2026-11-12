@@ -71,7 +71,7 @@ def test_invalid_rpt_missing_files() -> None:
         None,
         _runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "未获取到报告文件"}
+    assert _flag(out.InvalidRpt) == {"status": "1", "message": "未获取到报告文件"}
 
 
 def test_invalid_rpt_no_body_text() -> None:
@@ -80,12 +80,12 @@ def test_invalid_rpt_no_body_text() -> None:
         None,
         _runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+    assert _flag(out.InvalidRpt) == {"status": "2", "message": "报告文件无效"}
 
 
 def test_invalid_rpt_valid_report() -> None:
     out = report_group_module.report_extract_group_node(_report_group_in(), None, _runtime())
-    assert _flag(out.InvalidRpt) == {"status": "1", "message": ""}
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": ""}
 
 
 # ---------------------------------------------------------- record_extract_group
@@ -105,8 +105,9 @@ def test_invalid_origin_no_records() -> None:
         _runtime(),
     )
     flag = _flag(out.InvalidOrigin)
-    assert flag["status"] == "0"
+    assert flag["status"] == "1"
     assert flag["message"] == "未获取到原始记录"
+    assert "fileItem" not in flag
 
 
 def test_invalid_origin_partial() -> None:
@@ -116,9 +117,10 @@ def test_invalid_origin_partial() -> None:
     ]
     out = record_group_module.record_extract_group_node(_record_group_in(items), None, _runtime())
     flag = _flag(out.InvalidOrigin)
-    assert flag["status"] == "1"
+    assert flag["status"] == "0"
+    assert flag["message"] == ""
     statuses = {item["fileIndex"]: item["itemStatus"] for item in flag["fileItem"]}
-    assert statuses == {1: "1", 2: "0"}
+    assert statuses == {1: "0", 2: "1"}
     assert flag["fileItem"][1]["itemMessage"] == "非原始记录"
 
 
@@ -129,8 +131,10 @@ def test_invalid_origin_all_invalid() -> None:
     ]
     out = record_group_module.record_extract_group_node(_record_group_in(items), None, _runtime())
     flag = _flag(out.InvalidOrigin)
+    # 顶层只表达「有没有拿到文件」：已获取 → status=0 且 message 空串；全部无效由 itemStatus 体现
     assert flag["status"] == "0"
-    assert flag["message"] == "全部原始记录无效"
+    assert flag["message"] == ""
+    assert [item["itemStatus"] for item in flag["fileItem"]] == ["1", "1"]
 
 
 def test_invalid_origin_all_valid() -> None:
@@ -138,7 +142,7 @@ def test_invalid_origin_all_valid() -> None:
         OriginBaseDataItem(fileIndex=1, fileName="a.docx", fileData={"sample": [{"sampleName": "试块"}], "testResults": [{"result": "ok"}]}),
     ]
     out = record_group_module.record_extract_group_node(_record_group_in(items), None, _runtime())
-    assert _flag(out.InvalidOrigin)["status"] == "1"
+    assert _flag(out.InvalidOrigin)["status"] == "0"
 
 
 # ---------------------------------------------------------- aux_structured_extract
@@ -179,12 +183,28 @@ def test_aux_extract_blank_text_invalid() -> None:
 # ---------------------------------------------------------- origin_format_audit
 
 
-_VALID_ORIGIN = '{"status":"1","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":""}]}'
-_ALL_INVALID_ORIGIN = '{"status":"0","message":"全部原始记录无效","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":"原始记录无效"}]}'
+_MISSING_ORIGIN = '{"status":"1","message":"未获取到原始记录"}'
+_VALID_ORIGIN = '{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":""}]}'
+_ALL_INVALID_ORIGIN = '{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":"原始记录无效"}]}'
 
 
-def test_origin_format_skips_when_all_invalid() -> None:
-    """InvalidOrigin.status=0 → 不做内容格式审核，并透传标记"""
+def test_origin_format_skips_when_missing() -> None:
+    """InvalidOrigin.status=1（未获取到原始记录）→ 不做内容格式审核，并透传标记"""
+    out = origin_format_module.origin_format_audit_node(
+        OriginFormatAuditInput(
+            originTexts=[],
+            originBaseData=[],
+            InvalidOrigin=_MISSING_ORIGIN,
+        ),
+        None,
+        _runtime(),
+    )
+    assert out.originContextAudit == ""
+    assert _flag(out.InvalidOrigin)["status"] == "1"
+
+
+def test_origin_format_empty_when_all_invalid() -> None:
+    """InvalidOrigin.status=0 但全部 itemStatus=1 → 记录被过滤空，不产出审核结论，标记原样透传"""
     out = origin_format_module.origin_format_audit_node(
         OriginFormatAuditInput(
             originTexts=[OriginRecordText(fileIndex=1, fileName="a.docx", fileText="x", hasText=True)],
@@ -209,8 +229,8 @@ def test_origin_format_keeps_valid_when_rpt_invalid() -> None:
 
 def _filter_in(**kwargs: Any) -> ValidityFilterInput:
     base: Dict[str, Any] = {
-        "InvalidRpt": '{"status":"1","message":""}',
-        "InvalidOrigin": '{"status":"1","message":""}',
+        "InvalidRpt": '{"status":"0","message":""}',
+        "InvalidOrigin": '{"status":"0","message":""}',
         "reportText": "正文" * 20,
         "reportData": {"sample": [{"sampleName": "试块"}]},
         "coverData": {"reportNo": "R1"},
@@ -239,7 +259,7 @@ def test_filter_keeps_all_when_valid() -> None:
 
 def test_filter_clears_report_side_when_rpt_invalid() -> None:
     out = filter_module.validity_filter_node(
-        _filter_in(InvalidRpt='{"status":"0","message":"报告文件无效"}'),
+        _filter_in(InvalidRpt='{"status":"2","message":"报告文件无效"}'),
         None,
         _runtime(),
     )
@@ -252,7 +272,7 @@ def test_filter_clears_report_side_when_rpt_invalid() -> None:
 
 def test_filter_clears_origin_side_when_all_invalid() -> None:
     out = filter_module.validity_filter_node(
-        _filter_in(InvalidOrigin='{"status":"0","message":"全部原始记录无效","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":"原始记录无效"}]}'),
+        _filter_in(InvalidOrigin='{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":"原始记录无效"}]}'),
         None,
         _runtime(),
     )
@@ -272,7 +292,7 @@ def test_filter_drops_partial_invalid_files() -> None:
         OriginRecordText(fileIndex=1, fileName="a.docx", fileText="x", hasText=True),
         OriginRecordText(fileIndex=2, fileName="b.docx", fileText="y", hasText=True),
     ]
-    flag = '{"status":"1","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":""},{"fileIndex":2,"fileName":"b.docx","itemStatus":"0","itemMessage":"原始记录无效"}]}'
+    flag = '{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":""},{"fileIndex":2,"fileName":"b.docx","itemStatus":"1","itemMessage":"原始记录无效"}]}'
     out = filter_module.validity_filter_node(
         _filter_in(InvalidOrigin=flag, originBaseData=items, originTexts=texts),
         None,
@@ -287,8 +307,8 @@ def test_filter_drops_partial_invalid_files() -> None:
 
 def _shortcut_in(**kwargs: Any) -> ValidityShortcutInput:
     base: Dict[str, Any] = {
-        "InvalidRpt": '{"status":"1","message":""}',
-        "InvalidOrigin": '{"status":"1","message":""}',
+        "InvalidRpt": '{"status":"0","message":""}',
+        "InvalidOrigin": '{"status":"0","message":""}',
         "rptCoverAudit": '{"label":"报告封面审核","status":"通过","details":[]}',
         "rptNoAudit": '{"label":"报告编号合规性审核","status":"不通过","details":[{"summary":"x"}]}',
         "rptStdAudit": '{"label":"标准有效性审核","status":"通过","details":[]}',
@@ -320,7 +340,7 @@ def test_shortcut_passthrough_when_valid() -> None:
 
 def test_shortcut_blanks_rpt_side_when_rpt_invalid() -> None:
     out = shortcut_module.validity_shortcut_node(
-        _shortcut_in(InvalidRpt='{"status":"0","message":"报告文件无效"}'),
+        _shortcut_in(InvalidRpt='{"status":"2","message":"报告文件无效"}'),
         None,
         _runtime(),
     )
@@ -341,7 +361,7 @@ def test_shortcut_blanks_rpt_side_when_rpt_invalid() -> None:
 
 def test_shortcut_blanks_origin_side_when_all_invalid() -> None:
     out = shortcut_module.validity_shortcut_node(
-        _shortcut_in(InvalidOrigin='{"status":"0","message":"全部原始记录无效","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":"原始记录无效"}]}'),
+        _shortcut_in(InvalidOrigin='{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":"原始记录无效"}]}'),
         None,
         _runtime(),
     )
@@ -363,7 +383,7 @@ def test_shortcut_drops_partial_invalid_file_items() -> None:
             {"fileIndex": 2, "fileName": "b.docx", "itemStatus": "不通过", "details": [{"summary": "错"}]},
         ],
     }, ensure_ascii=False)
-    flag = '{"status":"1","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"1","itemMessage":""},{"fileIndex":2,"fileName":"b.docx","itemStatus":"0","itemMessage":"原始记录无效"}]}'
+    flag = '{"status":"0","message":"","fileItem":[{"fileIndex":1,"fileName":"a.docx","itemStatus":"0","itemMessage":""},{"fileIndex":2,"fileName":"b.docx","itemStatus":"1","itemMessage":"原始记录无效"}]}'
     out = shortcut_module.validity_shortcut_node(
         _shortcut_in(InvalidOrigin=flag, originContextAudit=origin_ctx),
         None,

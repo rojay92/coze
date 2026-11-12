@@ -20,6 +20,7 @@ from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
 from graphs.nodes._audit_item_schema import read_items, to_payload
+from graphs.nodes._validity_flag import FLAG_NOT_FOUND, read_flag_status
 
 # rptContentAudit 对外展示名（画布/汇总按 label 展示）
 CONTENT_AUDIT_LABEL = "报告文档内容格式审核"
@@ -2335,11 +2336,15 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         title="报告",
     )
     valid = _report_valid(report_text, state.reportData)
-    # 有效：{"status":"1","message":""}；无效：{"status":"0","message":"报告文件无效"}
-    invalid_flag = json.dumps(
-        {"status": "1", "message": ""} if valid else {"status": "0", "message": "报告文件无效"},
-        ensure_ascii=False,
-    )
+    # 三态：0=正常 / 1=未获取到报告文件 / 2=报告文件无效
+    # 「未获取到报告文件」由上游（入参校验 / 报告侧抽取汇聚）定稿，此处原样沿用，避免被降级成「文件无效」
+    if read_flag_status(state.InvalidRpt) == FLAG_NOT_FOUND:
+        invalid_flag: str = state.InvalidRpt.strip()
+    else:
+        invalid_flag = json.dumps(
+            {"status": "0", "message": ""} if valid else {"status": "2", "message": "报告文件无效"},
+            ensure_ascii=False,
+        )
     if not valid:
         logger.warning(
             "文档内容格式审核：报告缺失或未解析出有效内容（文本 %d 字符），跳过审核",

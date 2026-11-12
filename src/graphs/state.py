@@ -152,7 +152,7 @@ class GlobalState(BaseModel):
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}，用于区分接口失败与委托单缺失")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 委托单有效；{\"status\":\"0\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（LIMS 接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"0\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段 工程名称、委托单位、委托日期、检测项目 之一）。由委托单获取(LIMS)节点输出，无效时委托单相关一致性审核维度跳过")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"\"} 委托单正常；{\"status\":\"1\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（LIMS 接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"2\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段 工程名称、委托单位、委托日期、检测项目 之一）。由委托单获取(LIMS)节点输出；status 为 1 或 2 时委托单相关一致性审核维度跳过")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileData；不做跨文件合并）")
     standardCodes: list = Field(default=[], description="标准编号列表（由报告标准数据组装节点从 reportData 的标准数组提取，按归一化编号去重保序），供标准数据获取(LIMS)使用")
     originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录存入知识库的文档列表（按文件分组：fileIndex/fileName/libraryId）")
@@ -206,8 +206,8 @@ class GlobalState(BaseModel):
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告存在但无效（文本过短且结构化无内容）。由入参校验 / 报告文档内容格式审核输出")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未上传原始记录（此时不含 fileItem 键）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"0\",\"itemMessage\":\"\"}]} 已获取到原始记录文件。顶层 status 只表达「有没有拿到文件」：0=已获取 / 1=未获取到；文件有效性只看子项 itemStatus：0=正常 / 1=无效（全部无效同样是 status=0 + 全部 itemStatus=1），itemMessage 仅在 itemStatus=1 时给出原因（如「原始记录无效」），正常情况下为空串。由原始记录侧抽取汇聚节点 / 原始记录内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告正常（有可读正文，且文本长度达标或结构化有内容）；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 报告存在但无可读正文或内容不足。由入参校验 / 报告侧抽取汇聚节点 / 报告文档内容格式审核输出")
     # ---- 对外输出分组（由输出分组节点组装，GraphOutput 直接取用） ----
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（对外输出）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（对外输出）")
@@ -233,9 +233,9 @@ class GraphOutput(BaseModel):
     """
 
     totalResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告无效")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 委托单有效；{\"status\":\"0\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（LIMS 接口失败 / 接口未返回任何委托单数据）；{\"status\":\"0\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空 / 字段全为占位符 / 缺必填字段），此时委托单基础信息、检测项目参数、样品信息三个一致性维度跳过审核")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未获取到原始记录（不含 fileItem 键）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"0\",\"itemMessage\":\"\"}]} 已获取到原始记录文件（顶层 0=已获取 / 1=未获取到；文件有效性看子项 itemStatus：0=正常 / 1=无效）")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告正常；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 报告无效")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"\"} 委托单正常；{\"status\":\"1\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（LIMS 接口失败 / 接口未返回任何委托单数据）；{\"status\":\"2\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空 / 字段全为占位符 / 缺必填字段），status 为 1 或 2 时委托单基础信息、检测项目参数、样品信息三个一致性维度跳过审核")
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（原始记录侧全部审核结果）")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组（委托单侧全部审核结果）")
@@ -252,7 +252,7 @@ class InputValidateInput(BaseModel):
 class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过）；仅用于图内条件边路由，不对外输出")
-    InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"0\",\"message\":\"未获取到报告文件\"}），空串表示该项通过")
+    InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"1\",\"message\":\"未获取到报告文件\"}，status 取值：0=正常 / 1=未获取到报告文件 / 2=报告文件无效），空串表示该项通过")
     totalResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
 
 
@@ -443,12 +443,13 @@ class FormatAuditInput(BaseModel):
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表）：结构化有值而文本层为空时判为版式/抽取问题，不误判字段缺失")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源 + 覆盖率）：用于「真缺失 / 不可读 / 映射缺陷」三态判定")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽回填情况）：可疑页上的空项/缺失类结论降为待确认，避免抽取残缺被当成报告漏填")
+    InvalidRpt: str = Field(default="", description="上游已定稿的报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：本节点仅在为空时兜底判定，为 \"1\" 时原样透传，避免把「未获取到报告文件」降级成「报告文件无效」")
 
 
 class FormatAuditOutput(BaseModel):
     """报告文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
     rptContentAudit: str = Field(..., description='报告文档内容格式审核结果（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
-    InvalidRpt: str = Field(..., description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告存在且解析出有效内容；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告缺失或解析失败"),
+    InvalidRpt: str = Field(..., description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告存在且解析出有效内容；{\"status\":\"2\",\"message\":\"报告文件无效\"} 报告存在但解析失败/无可读正文；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 上游已定稿为「未传报告文件」，原样透传不再降级为无效"),
 
 
 class OriginFormatAuditInput(BaseModel):
@@ -457,13 +458,13 @@ class OriginFormatAuditInput(BaseModel):
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据抽取结果（按文件分组，供模型参考基本信息；逐份审核）")
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（工作流输入参数）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（由原始记录侧抽取汇聚节点定稿）：status=0 时本节点不做审核，直接输出空结论并原样透传该标记；部分 fileItem.itemStatus=0 时仅审核有效文件")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（由原始记录侧抽取汇聚节点定稿）：status=1 表示未获取到原始记录，本节点不做审核、直接输出空结论并原样透传；status=0 表示已获取到文件，本节点按 fileItem.itemStatus 剔除无效文件（itemStatus=1）后审核剩余有效文件")
 
 
 class OriginFormatAuditOutput(BaseModel):
     """原始记录内容格式审核节点输出"""
     originContextAudit: str = Field(..., description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    InvalidOrigin: str = Field(..., description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」")
+    InvalidOrigin: str = Field(..., description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未上传原始记录（此时不含 fileItem 键）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"0\",\"itemMessage\":\"\"}]} 已获取到原始记录文件。顶层 status 只表达「有没有拿到文件」（0=已获取 / 1=未获取到）；文件有效性只看子项 itemStatus（0=正常 / 1=无效），全部无效同样是 status=0 + 全部 itemStatus=1，itemMessage 仅在 itemStatus=1 时给出原因")
 
 
 class ContextAuditInput(BaseModel):
@@ -485,7 +486,7 @@ class EntrustConsistencyInput(BaseModel):
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与委托单比对）")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status=0 表示委托单无效，本节点跳过委托单基础信息一致性与检测项目参数一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单基础信息一致性与检测项目参数一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
 
 
 class EntrustConsistencyOutput(BaseModel):
@@ -731,9 +732,9 @@ class SummaryAuditInput(BaseModel):
     # 资质审核（1 个子维度）
     rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label, status, details}；details 每项：index/reviewContent(领域/检测项目/检测参数)/reviewValue(LIMS 报告印章值)/subStatus/summary）")
     # 报告有效性标记（由报告文档内容格式审核输出）
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告缺失或解析失败"),
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告正常；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 报告缺失或解析失败"),
     # 原始记录有效性标记（由原始记录内容格式审核输出）
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未上传原始记录（此时不含 fileItem 键）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"0\",\"itemMessage\":\"\"}]} 已获取到原始记录文件。顶层 status 只表达「有没有拿到文件」：0=已获取 / 1=未获取到；文件有效性只看子项 itemStatus：0=正常 / 1=无效（全部无效同样是 status=0 + 全部 itemStatus=1），itemMessage 仅在 itemStatus=1 时给出原因（如「原始记录无效」），正常情况下为空串。由原始记录侧抽取汇聚节点 / 原始记录内容格式审核输出")
 
 
 class SummaryAuditOutput(BaseModel):
@@ -756,8 +757,8 @@ class SummaryAuditOutput(BaseModel):
     entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（10 个样品信息字段，按原始记录份数平铺，JSON 字符串）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告存在但无效（文本过短且结构化无内容）。由入参校验 / 报告文档内容格式审核输出")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未上传原始记录（此时不含 fileItem 键）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"0\",\"itemMessage\":\"\"}]} 已获取到原始记录文件。顶层 status 只表达「有没有拿到文件」：0=已获取 / 1=未获取到；文件有效性只看子项 itemStatus：0=正常 / 1=无效（全部无效同样是 status=0 + 全部 itemStatus=1），itemMessage 仅在 itemStatus=1 时给出原因（如「原始记录无效」），正常情况下为空串。由原始记录侧抽取汇聚节点 / 原始记录内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告正常（有可读正文，且文本长度达标或结构化有内容）；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 报告存在但无可读正文或内容不足。由入参校验 / 报告侧抽取汇聚节点 / 报告文档内容格式审核输出")
 
 
 class JoinBasicInput(BaseModel):
@@ -789,7 +790,7 @@ class ReportExtractGroupOutput(BaseModel):
     coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
     numberConflict: dict = Field(default={}, description="编号口径冲突：{reportNo: {cover, text, message}}，封面与正文报告编号归一化后不一致时置位，供汇总阶段提示人工确认")
     ok: bool = Field(default=True, description="汇聚通过标记")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"...\"} 报告文件缺失 / 无可读正文 / 内容不足。由报告侧抽取汇聚节点统一产出，为唯一权威判定")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"\"} 报告正常；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 无可读正文 / 内容不足。由报告侧抽取汇聚节点统一产出，为唯一权威判定")
 
 
 class RecordExtractGroupInput(BaseModel):
@@ -808,7 +809,7 @@ class RecordExtractGroupOutput(BaseModel):
     originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（按文件分组透传，不做合并）")
     originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（按文件分组透传，供温湿度审核使用）")
     originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（按文件分组透传）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1|0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"x.docx\",\"itemStatus\":\"1|0\",\"itemMessage\":\"\"}]}；逐文件判定（无可读正文，或未抽取出检测数据与样品信息任一缺失即无效），由原始记录侧抽取汇聚节点统一产出")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未获取到原始记录（不含 fileItem）；{\"status\":\"0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"x.docx\",\"itemStatus\":\"0|1\",\"itemMessage\":\"\"}]} 已获取到原始记录文件；顶层 status 只表达有无文件（0=已获取 / 1=未获取到），文件有效性看子项 itemStatus（0=正常 / 1=无效）。逐文件判定（无可读正文，或未抽取出检测数据与样品信息任一缺失即无效），由原始记录侧抽取汇聚节点统一产出")
 
 
 class RecordOriginNoExtractInput(BaseModel):
@@ -850,7 +851,7 @@ class StageMultiEntrustSyncInput(BaseModel):
     """多源数据审核-委托单样品信息一致性审核节点输入（三方比对所需结构化数据）"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status=0 表示委托单无效，本节点跳过委托单样品信息一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单样品信息一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与报告/委托单比对样品信息）")
 
 
@@ -884,7 +885,7 @@ class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
     entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}；error 表示接口调用失败，empty 表示接口正常但无委托单数据，missingFields 为缺失的必填字段 key 列表")
-    InvalidEntrust: str = Field(..., description="委托单有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 委托单有效；{\"status\":\"0\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"0\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一）")
+    InvalidEntrust: str = Field(..., description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"\"} 委托单正常；{\"status\":\"1\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"2\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一）")
 
 
 # ---------------- 长文档分片扫描（四层漏斗：规则 → 分片 → 锚点 → 裁决） ----------------
@@ -992,8 +993,8 @@ class OutputGroupOutput(BaseModel):
 class ValidityFilterInput(BaseModel):
     """有效性过滤节点输入：两个有效性标记 + 报告侧/原始记录侧抽取结果"""
 
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定）")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定；顶层 status：0=已获取 / 1=未获取到，子项 itemStatus：0=正常 / 1=无效）")
     reportText: str = Field(default="", description="报告全文文本")
     reportData: dict = Field(default={}, description="报告结构化数据")
     coverData: dict = Field(default={}, description="报告封面抽取结果")
@@ -1032,8 +1033,8 @@ class ValidityFilterOutput(BaseModel):
 class ValidityShortcutInput(BaseModel):
     """有效性收口节点输入：两个有效性标记 + 全部审核结论字段"""
 
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定）")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定；顶层 status：0=已获取 / 1=未获取到，子项 itemStatus：0=正常 / 1=无效）")
     rptCoverAudit: str = Field(default="", description="报告封面审核结果")
     rptNoAudit: str = Field(default="", description="报告编号合规性审核结果")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果")

@@ -19,6 +19,7 @@ from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes._audit_utils import parse_json_payload, read_invalid_origin_indices
+from graphs.nodes._validity_flag import origin_missing
 from graphs.nodes._evidence_guard_helper import drop_absent_blank_items
 
 logger = logging.getLogger(__name__)
@@ -159,15 +160,15 @@ def origin_format_audit_node(
 ) -> OriginFormatAuditOutput:
     """
     title: 原始记录内容格式审核
-    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrigin 输出 {"status":"0","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrigin 为 {"status":"1"|"0","message":"","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"1"|"0","itemMessage":"原始记录无效"|""}]}，只要有一份有效则 status=1（message 为空串），全部无效则 status=0 且 message="全部原始记录无效"。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
+    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrigin 输出 {"status":"1","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrigin 为 {"status":"0","message":"","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"0"|"1","itemMessage":""|"原始记录无效"}]}，顶层 status=0 表示已获取到文件（无论里面有没有有效文件），文件有效性只看子项 itemStatus（0=正常 / 1=无效），全部无效同样是 status=0 + 全部 itemStatus=1。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
     integrations: 大语言模型
     """
     ctx = runtime.context
 
-    # 上游（原始记录侧抽取汇聚节点）已定稿原始记录有效性：整体无效时不审核，原样透传标记
-    invalid_flag: Dict[str, Any] = parse_json_payload(state.InvalidOrigin)
-    if str(invalid_flag.get("status", "") or "").strip() == "0":
-        logger.warning("原始记录整体无效（InvalidOrigin.status=0），跳过原始记录内容格式审核")
+    # 上游（原始记录侧抽取汇聚节点）已定稿原始记录有效性：未获取到文件时不审核，原样透传标记
+    # status=0 表示已获取到文件（有效性看 fileItem.itemStatus：0=正常 / 1=无效），全部无效时会走下方「无有效记录」分支
+    if origin_missing(state.InvalidOrigin):
+        logger.warning("未获取到原始记录（InvalidOrigin.status=1），跳过原始记录内容格式审核")
         return OriginFormatAuditOutput(
             originContextAudit="",
             InvalidOrigin=state.InvalidOrigin,
@@ -183,7 +184,7 @@ def origin_format_audit_node(
         logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
         return OriginFormatAuditOutput(
             originContextAudit="",
-            InvalidOrigin=state.InvalidOrigin or '{"status": "0", "message": "未获取到原始记录"}',
+            InvalidOrigin=state.InvalidOrigin or '{"status": "1", "message": "未获取到原始记录"}',
         )
 
     base_map: Dict[int, Dict[str, Any]] = {}
@@ -193,18 +194,15 @@ def origin_format_audit_node(
 
     file_items: List[Dict[str, Any]] = []
     valid_items: List[Dict[str, Any]] = []
-    any_valid: bool = False
     for record in records:
         origin_data: Dict[str, Any] = base_map.get(record.fileIndex, {})
         status, items, invalid_file = _audit_single(ctx, config, state, record, origin_data)
-        if not invalid_file:
-            any_valid = True
         valid_items.append(
             {
                 "fileIndex": record.fileIndex,
                 "fileName": record.fileName,
-                "itemStatus": "0" if invalid_file else "1",
-                # 仅在无效时固定给出原因，有效时为空串
+                "itemStatus": "1" if invalid_file else "0",
+                # 仅在无效时固定给出原因，正常时为空串
                 "itemMessage": "原始记录无效" if invalid_file else "",
             }
         )
@@ -225,9 +223,9 @@ def origin_format_audit_node(
         [row.get("itemStatus") for row in file_items],
     )
     invalid_group: Dict[str, Any] = {
-        "status": "1" if any_valid else "0",
-        # status=1：全部有效或部分有效，顶层不提示原因；status=0：存在 fileItem，说明全部无效
-        "message": "" if any_valid else "全部原始记录无效",
+        # 走到这里说明已获取到原始记录文件，顶层 status 恒为 0（正常）；文件有效性只在子项 itemStatus 体现
+        "status": "0",
+        "message": "",
         "fileItem": valid_items,
     }
     return OriginFormatAuditOutput(

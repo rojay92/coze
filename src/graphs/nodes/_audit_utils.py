@@ -10,6 +10,7 @@ from datetime import datetime, date
 from typing import Any, Dict, List, Optional
 
 from graphs.nodes._origin_texts import read_origin_texts
+from graphs.nodes._validity_flag import origin_file_indices, origin_invalid_indices
 
 logger = logging.getLogger(__name__)
 
@@ -261,23 +262,10 @@ def has_content(value: Any) -> bool:
 ENTRUST_INVALID_SKIP_REASON: str = "委托单无效，跳过审核"
 
 
-def is_invalid_flag(raw: Any) -> bool:
-    """判断有效性标记是否为「无效」：支持 JSON 字符串或字典，仅 status == "0" 时返回 True
-
-    空串 / 解析失败 / 非字典 / status 非 "0" 一律视为有效或不适用，避免误跳过审核。
-    """
-    payload: Any = raw
-    if isinstance(raw, str):
-        text: str = raw.strip()
-        if not text:
-            return False
-        try:
-            payload = json.loads(text)
-        except (ValueError, TypeError):
-            return False
-    if not isinstance(payload, dict):
-        return False
-    return str(payload.get("status", "") or "").strip() == "0"
+# 有效性标记读取统一收敛到 graphs.nodes._validity_flag，禁止在本模块再写裸 status 比较：
+# - InvalidRpt / InvalidEntrust：is_rpt_broken() / is_entrust_broken()（status 1=未获取到、2=文件无效，均不可用）
+# - InvalidOrigin：origin_missing() / origin_all_invalid() / origin_broken()（status 0=已获取，有效性看 fileItem.itemStatus）
+# 三个标记的 status 取值域不同，混用会直接导致误跳过（约等于把全部审核维度判成未执行）。
 
 
 def build_skipped_payload(label: str, reason: str = ENTRUST_INVALID_SKIP_REASON) -> Dict[str, Any]:
@@ -324,40 +312,13 @@ def parse_json_payload(raw: Any) -> Dict[str, Any]:
 
 
 def read_invalid_origin_indices(raw: Any) -> List[int]:
-    """读取原始记录无效文件序号列表：InvalidOrigin.fileItem 中 itemStatus == "0" 的 fileIndex"""
-    payload: Dict[str, Any] = parse_json_payload(raw)
-    items: Any = payload.get("fileItem")
-    invalid: List[int] = []
-    if not isinstance(items, list):
-        return invalid
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        status: str = str(item.get("itemStatus", "") or "").strip()
-        if status != "0":
-            continue
-        try:
-            invalid.append(int(item.get("fileIndex", 0) or 0))
-        except (TypeError, ValueError):
-            continue
-    return invalid
+    """读取原始记录无效文件序号列表：InvalidOrigin.fileItem 中 itemStatus == "1" 的 fileIndex"""
+    return origin_invalid_indices(raw)
 
 
 def read_all_origin_file_indices(raw: Any) -> List[int]:
     """读取 InvalidOrigin.fileItem 中的全部文件序号"""
-    payload: Dict[str, Any] = parse_json_payload(raw)
-    items: Any = payload.get("fileItem")
-    indices: List[int] = []
-    if not isinstance(items, list):
-        return indices
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        try:
-            indices.append(int(item.get("fileIndex", 0) or 0))
-        except (TypeError, ValueError):
-            continue
-    return indices
+    return origin_file_indices(raw)
 
 
 def drop_invalid_file_items(raw: Any, invalid_indices: List[int], default_label: str) -> str:

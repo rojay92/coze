@@ -15,8 +15,9 @@ logger = logging.getLogger(__name__)
 def _judge_invalid_origin(items: List[Any], texts: List[Any]) -> str:
     """原始记录有效性判定（唯一权威产出）：逐文件判定，检测数据 / 样品信息任一缺失即该文件无效
 
-    fileItem 结构保持与原有 InvalidOrigin 一致：fileIndex / fileName / itemStatus / itemMessage。
-    status=1 表示至少一份有效，status=0 表示无原始记录或全部无效。
+    fileItem 结构：fileIndex / fileName / itemStatus / itemMessage。
+    顶层 status 只表达「有没有拿到文件」：status=0 已获取（有效性看子项 itemStatus）；
+    status=1 未获取到原始记录（此时不带 fileItem 键）。子项 itemStatus：0=该文件正常，1=该文件无效。
     """
     text_map: Dict[int, bool] = {}
     for record in texts:
@@ -25,29 +26,25 @@ def _judge_invalid_origin(items: List[Any], texts: List[Any]) -> str:
             text_map[index] = bool(getattr(record, "hasText", False))
 
     file_items: List[Dict[str, Any]] = []
-    valid_count: int = 0
     for item in items:
         file_index: int = int(getattr(item, "fileIndex", 0) or 0)
         file_name: str = str(getattr(item, "fileName", "") or "")
         reason: str = str(getattr(item, "validReason", "") or "")
         is_valid: bool = bool(getattr(item, "valid", True)) and text_map.get(file_index, True)
-        if is_valid:
-            valid_count += 1
         file_items.append(
             {
                 "fileIndex": file_index,
                 "fileName": file_name,
-                "itemStatus": "1" if is_valid else "0",
+                "itemStatus": "0" if is_valid else "1",
                 "itemMessage": "" if is_valid else (reason or "原始记录无效"),
             }
         )
 
+    # 顶层只表达「有没有拿到文件」：拿到即 0（全部无效同样是 0，差异在子项 itemStatus）
     if not file_items:
-        payload: Dict[str, Any] = {"status": "0", "message": "未获取到原始记录"}
-    elif valid_count == 0:
-        payload = {"status": "0", "message": "全部原始记录无效", "fileItem": file_items}
+        payload: Dict[str, Any] = {"status": "1", "message": "未获取到原始记录"}
     else:
-        payload = {"status": "1", "message": "", "fileItem": file_items}
+        payload = {"status": "0", "message": "", "fileItem": file_items}
     return json.dumps(payload, ensure_ascii=False)
 
 

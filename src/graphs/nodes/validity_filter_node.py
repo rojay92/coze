@@ -7,7 +7,8 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ValidityFilterInput, ValidityFilterOutput
-from graphs.nodes._audit_utils import parse_json_payload, read_invalid_origin_indices
+from graphs.nodes._audit_utils import read_invalid_origin_indices
+from graphs.nodes._validity_flag import is_rpt_broken, origin_broken
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +35,10 @@ def validity_filter_node(
 ) -> ValidityFilterOutput:
     """
     title: 有效性过滤
-    desc: 依据报告有效性（InvalidRpt）与原始记录有效性（InvalidOrigin）标记，在审核分组启动前把"不在本次审核范围"的输入置空：报告无效时清空报告侧文本、结构化数据、封面数据、编号数据与各类编号；原始记录整体无效时清空原始记录侧文本与抽取结果；原始记录部分文件无效时按 fileIndex 从各文件列表中剔除，保留的文件照常参与审核。清空后的输入会让下游审核节点走各自的"无数据"分支，不再产出结论
+    desc: 依据报告有效性（InvalidRpt：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）与原始记录有效性（InvalidOrigin：0=已获取 / 1=未获取到；文件有效性看 fileItem.itemStatus，0=正常 / 1=无效）标记，在审核分组启动前把"不在本次审核范围"的输入置空：报告不可用（1 或 2）时清空报告侧文本、结构化数据、封面数据、编号数据与各类编号；原始记录整体不可用（未获取到，或已获取但全部文件无效）时清空原始记录侧文本与抽取结果；原始记录部分文件无效时按 fileIndex 从各文件列表中剔除，保留的文件照常参与审核。清空后的输入会让下游审核节点走各自的"无数据"分支，不再产出结论
     """
-    rpt_flag: Dict[str, Any] = parse_json_payload(state.InvalidRpt)
-    origin_flag: Dict[str, Any] = parse_json_payload(state.InvalidOrigin)
-    rpt_invalid: bool = str(rpt_flag.get("status", "") or "").strip() == "0"
-    origin_all_invalid: bool = str(origin_flag.get("status", "") or "").strip() == "0"
+    rpt_invalid: bool = is_rpt_broken(state.InvalidRpt)
+    origin_unusable: bool = origin_broken(state.InvalidOrigin)
     invalid_indexes: List[int] = read_invalid_origin_indices(state.InvalidOrigin)
 
     report_text: str = "" if rpt_invalid else (state.reportText if isinstance(state.reportText, str) else "")
@@ -53,17 +52,17 @@ def validity_filter_node(
     task_no: str = "" if rpt_invalid else str(state.taskNo or "")
     sample_no: str = "" if rpt_invalid else str(state.sampleNo or "")
 
-    origin_texts: List[Any] = [] if origin_all_invalid else _drop_invalid_files(state.originTexts, invalid_indexes)
-    origin_base: List[Any] = [] if origin_all_invalid else _drop_invalid_files(state.originBaseData, invalid_indexes)
-    origin_no: List[Any] = [] if origin_all_invalid else _drop_invalid_files(state.originNoData, invalid_indexes)
-    origin_library: List[Any] = [] if origin_all_invalid else _drop_invalid_files(state.originLibrary, invalid_indexes)
-    standard_codes: List[Any] = [] if origin_all_invalid else list(state.standardCodes or [])
-    check_date: str = "" if origin_all_invalid else str(state.checkDate or "")
+    origin_texts: List[Any] = [] if origin_unusable else _drop_invalid_files(state.originTexts, invalid_indexes)
+    origin_base: List[Any] = [] if origin_unusable else _drop_invalid_files(state.originBaseData, invalid_indexes)
+    origin_no: List[Any] = [] if origin_unusable else _drop_invalid_files(state.originNoData, invalid_indexes)
+    origin_library: List[Any] = [] if origin_unusable else _drop_invalid_files(state.originLibrary, invalid_indexes)
+    standard_codes: List[Any] = [] if origin_unusable else list(state.standardCodes or [])
+    check_date: str = "" if origin_unusable else str(state.checkDate or "")
 
     logger.info(
         "有效性过滤完成：报告无效=%s，原始记录整体无效=%s，剔除无效文件=%s，剩余报告文本 %d 字符 / 原始记录 %d 份",
         rpt_invalid,
-        origin_all_invalid,
+        origin_unusable,
         invalid_indexes,
         len(report_text),
         len(origin_base),

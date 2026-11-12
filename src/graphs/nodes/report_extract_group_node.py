@@ -19,15 +19,16 @@ logger = logging.getLogger(__name__)
 def _judge_invalid_rpt(report_text: str, merged_report: Dict[str, Any], has_files: bool) -> str:
     """报告有效性判定（唯一权威产出）：文件缺失 / 无可读正文 / 内容不足均判无效
 
+    status 三态：0=正常；1=未获取到报告文件；2=报告文件无效。
     判定口径与 format_audit 的 _report_valid 完全一致（复用同一函数），避免两处口径漂移。
     """
     if not has_files:
-        return json.dumps({"status": "0", "message": "未获取到报告文件"}, ensure_ascii=False)
+        return json.dumps({"status": "1", "message": "未获取到报告文件"}, ensure_ascii=False)
     text: str = report_text if isinstance(report_text, str) else ""
     merged: Dict[str, Any] = merged_report if isinstance(merged_report, dict) else {}
     valid: bool = _report_valid(text, merged)
     payload: Dict[str, str] = (
-        {"status": "1", "message": ""} if valid else {"status": "0", "message": "报告文件无效"}
+        {"status": "0", "message": ""} if valid else {"status": "2", "message": "报告文件无效"}
     )
     return json.dumps(payload, ensure_ascii=False)
 

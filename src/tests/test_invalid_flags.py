@@ -36,19 +36,19 @@ def _fake_runtime() -> _DummyRuntime:
 
 
 def test_invalid_rpt_without_report_files() -> None:
-    """入参未传报告文件：InvalidRpt 为 status=0 + 「未获取到报告文件」"""
+    """入参未传报告文件：InvalidRpt 为 status=1 + 「未获取到报告文件」"""
     out = input_validate_module.input_validate_node(
         InputValidateInput(reportfiles=[], lyName="公路工程"),
         None,
         _fake_runtime(),
     )
     assert out.inputValid is True  # 报告文件缺失不再终止流程，继续走后续审核（仅保留原始记录日期/温湿度/内容格式三项）
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "未获取到报告文件"}
+    assert _flag(out.InvalidRpt) == {"status": "1", "message": "未获取到报告文件"}
     assert out.totalResult == ""
 
 
 def test_invalid_rpt_when_report_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """报告存在但无效（文本过短且无结构化内容）：status=0 + 「报告文件无效」"""
+    """报告存在但无效（文本过短且无结构化内容）：status=2 + 「报告文件无效」"""
     monkeypatch.setattr(
         format_audit_module, "resolve_document_text", lambda *args, **kwargs: "  "
     )
@@ -57,11 +57,11 @@ def test_invalid_rpt_when_report_invalid(monkeypatch: pytest.MonkeyPatch) -> Non
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+    assert _flag(out.InvalidRpt) == {"status": "2", "message": "报告文件无效"}
 
 
 def test_invalid_rpt_when_report_valid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """报告有效：status=1 且 message 为空串"""
+    """报告有效：status=0 且 message 为空串"""
     monkeypatch.setattr(
         format_audit_module,
         "resolve_document_text",
@@ -77,7 +77,7 @@ def test_invalid_rpt_when_report_valid(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "1", "message": ""}
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": ""}
 
 
 def test_invalid_rpt_when_report_all_pages_blank(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,7 +95,7 @@ def test_invalid_rpt_when_report_all_pages_blank(monkeypatch: pytest.MonkeyPatch
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+    assert _flag(out.InvalidRpt) == {"status": "2", "message": "报告文件无效"}
     assert _flag(out.rptContentAudit)["details"] == []
 
 
@@ -119,7 +119,7 @@ def test_invalid_rpt_when_report_partly_blank(monkeypatch: pytest.MonkeyPatch) -
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "1", "message": ""}
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": ""}
 
 
 def test_invalid_rpt_when_short_text_without_page_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,14 +134,14 @@ def test_invalid_rpt_when_short_text_without_page_marker(monkeypatch: pytest.Mon
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+    assert _flag(out.InvalidRpt) == {"status": "2", "message": "报告文件无效"}
 
 
 # ---------------------------------------------------------------- InvalidOrigin
 
 
 def test_invalid_org_without_origin_records() -> None:
-    """未上传原始记录：status=0 + 「未获取到原始记录」，且不输出 fileItem"""
+    """未上传原始记录：status=1 + 「未获取到原始记录」，且不输出 fileItem"""
     out = origin_audit_module.origin_format_audit_node(
         OriginFormatAuditInput(originTexts=[], originBaseData=[]),
         None,
@@ -149,7 +149,7 @@ def test_invalid_org_without_origin_records() -> None:
     )
     assert out.originContextAudit == ""
     flag = _flag(out.InvalidOrigin)
-    assert flag == {"status": "0", "message": "未获取到原始记录"}
+    assert flag == {"status": "1", "message": "未获取到原始记录"}
     assert "fileItem" not in flag
 
 
@@ -189,7 +189,7 @@ def _stub_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_invalid_org_all_valid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """全部原始记录有效：status=1、顶层 message 空串、每项 itemStatus=1 且 itemMessage 空串"""
+    """全部原始记录有效：status=0、顶层 message 空串、每项 itemStatus=0 且 itemMessage 空串"""
     _stub_llm(monkeypatch)
     out = origin_audit_module.origin_format_audit_node(
         OriginFormatAuditInput(
@@ -200,15 +200,15 @@ def test_invalid_org_all_valid(monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_runtime(),
     )
     flag = _flag(out.InvalidOrigin)
-    assert flag["status"] == "1"
+    assert flag["status"] == "0"
     assert flag["message"] == ""
     items: List[Dict[str, Any]] = flag["fileItem"]
-    assert [row["itemStatus"] for row in items] == ["1", "1"]
+    assert [row["itemStatus"] for row in items] == ["0", "0"]
     assert [row["itemMessage"] for row in items] == ["", ""]
 
 
 def test_invalid_org_mixed_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    """部分有效：status=1、顶层 message 空串，无效项 itemStatus=0 且 itemMessage 固定原因"""
+    """部分有效：status=0、顶层 message 空串，无效项 itemStatus=1 且 itemMessage 固定原因"""
     _stub_llm(monkeypatch)
     out = origin_audit_module.origin_format_audit_node(
         OriginFormatAuditInput(
@@ -221,15 +221,15 @@ def test_invalid_org_mixed_files(monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_runtime(),
     )
     flag = _flag(out.InvalidOrigin)
-    assert flag["status"] == "1"
+    assert flag["status"] == "0"
     assert flag["message"] == ""
     items: List[Dict[str, Any]] = flag["fileItem"]
-    assert [row["itemStatus"] for row in items] == ["1", "0", "0"]
+    assert [row["itemStatus"] for row in items] == ["0", "1", "1"]
     assert [row["itemMessage"] for row in items] == ["", "原始记录无效", "原始记录无效"]
 
 
 def test_invalid_org_all_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """全部无效：status=0、顶层 message=「全部原始记录无效」、每项 itemStatus=0 且 itemMessage 固定原因"""
+    """全部无效：status 仍为 0（已获取到文件）、顶层 message 空串、每项 itemStatus=1 且 itemMessage 固定原因"""
     _stub_llm(monkeypatch)
     out = origin_audit_module.origin_format_audit_node(
         OriginFormatAuditInput(
@@ -241,7 +241,7 @@ def test_invalid_org_all_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "0"
-    assert flag["message"] == "全部原始记录无效"
+    assert flag["message"] == ""
     items: List[Dict[str, Any]] = flag["fileItem"]
-    assert [row["itemStatus"] for row in items] == ["0", "0"]
+    assert [row["itemStatus"] for row in items] == ["1", "1"]
     assert [row["itemMessage"] for row in items] == ["原始记录无效", "原始记录无效"]

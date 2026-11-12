@@ -193,7 +193,11 @@ def guard_result_audit_json(
     # 无论是否产生修正动作，都必须返回规范化后的结构：
     # 全通过/空明细是常态（rptDataAudit 明细策略为「仅保留不通过项」），
     # 直接回吐原始串会导致 index 不连续、键缺失、status 与 details 不一致。
-    status: str = "不通过" if kept else "通过"
+    # 例外：空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
+    if str(payload.get("status", "") or "").strip():
+        status: str = "不通过" if kept else "通过"
+    else:
+        status = ""
     # 剔除条目后重编 index，保持「从 1 开始连续」的契约
     renumbered: List[Dict[str, Any]] = []
     for position, item in enumerate(kept, start=1):

@@ -244,8 +244,8 @@ def test_input_validate_report_file_list() -> None:
     assert no_report.inputValid is True
     assert no_report.totalResult == ""
     report_flag = json.loads(no_report.InvalidRpt)
-    assert report_flag["status"] == "0"
-    assert report_flag == {"status": "0", "message": "未获取到报告文件"}
+    assert report_flag["status"] == "1"
+    assert report_flag == {"status": "1", "message": "未获取到报告文件"}
 
     # 领域名称为空（含纯空格）→ 写到 totalResult，InvalidRpt 保持空
     no_ly_name = input_validate_node(
@@ -264,7 +264,7 @@ def test_input_validate_report_file_list() -> None:
         runtime,
     )
     assert both_missing.inputValid is False
-    assert json.loads(both_missing.InvalidRpt)["status"] == "0"
+    assert json.loads(both_missing.InvalidRpt)["status"] == "1"
     assert "未获取到领域名称" in both_missing.totalResult
 
     # 兼容历史调用方：GraphInput 传单个文件对象会被归一为数组

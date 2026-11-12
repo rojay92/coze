@@ -10,8 +10,8 @@ from graphs.nodes import stage_multi_entrust_sync_node as stage_entrust_module
 from graphs.nodes._audit_utils import (
     ENTRUST_INVALID_SKIP_REASON,
     build_skipped_payload,
-    is_invalid_flag,
 )
+from graphs.nodes._validity_flag import is_entrust_broken
 from graphs.state import (
     EntrustConsistencyInput,
     EntrustFetchInput,
@@ -66,19 +66,19 @@ def _run_fetch(
 
 
 def test_valid_entrust(monkeypatch: pytest.MonkeyPatch) -> None:
-    """必填字段齐全：status=1 且 message 为空，无缺失字段"""
+    """必填字段齐全：status=0 且 message 为空，无缺失字段"""
     out = _run_fetch(monkeypatch, _full_entrust())
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "1"
+    assert flag["status"] == "0"
     assert flag["message"] == ""
     assert out.entrustFetchStatus.get("missingFields") == []
 
 
 def test_empty_entrust_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LIMS 无委托单数据：status=0 + 空数据形态「未获取到委托单文件」"""
+    """LIMS 无委托单数据：status=1 + 空数据形态「未获取到委托单文件」"""
     out = _run_fetch(monkeypatch, {}, status="empty")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "1"
     assert flag["message"] == "未获取到委托单文件"
     missing = out.entrustFetchStatus.get("missingFields")
     assert isinstance(missing, list)
@@ -90,7 +90,7 @@ def test_blank_values_entrust_data(monkeypatch: pytest.MonkeyPatch) -> None:
     data: Dict[str, Any] = {"工程名称": "-", "委托单位": "无", "委托日期": "null", "检测项目": "暂无"}
     out = _run_fetch(monkeypatch, data, status="ok")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "2"
     assert flag["message"] == "委托单无效"
     missing = out.entrustFetchStatus.get("missingFields")
     assert isinstance(missing, list)
@@ -116,7 +116,7 @@ def test_missing_required_field(
     data.pop(drop_key)
     out = _run_fetch(monkeypatch, data, status="ok")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "2"
     assert flag["message"] == "委托单无效"
     missing = out.entrustFetchStatus.get("missingFields")
     assert isinstance(missing, list)
@@ -131,7 +131,7 @@ def test_placeholder_values_treated_as_blank(monkeypatch: pytest.MonkeyPatch) ->
     data["委托日期"] = "null"
     out = _run_fetch(monkeypatch, data, status="ok")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "2"
     missing = out.entrustFetchStatus.get("missingFields")
     assert isinstance(missing, list)
     assert set(missing) == {"engNameNew", "entrustUnit", "entrustDate"}
@@ -141,7 +141,7 @@ def test_fetch_error_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     """接口调用失败且无数据：文案为「未获取到委托单文件」"""
     out = _run_fetch(monkeypatch, None, status="error", message="调用 LIMS 接口失败")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "1"
     assert flag["message"] == "未获取到委托单文件"
     assert out.entrustFetchStatus.get("status") == "error"
 
@@ -150,7 +150,7 @@ def test_fetch_error_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
     """接口调用失败（即便返回了数据）：文案为「未获取到委托单文件」"""
     out = _run_fetch(monkeypatch, _full_entrust(), status="error")
     flag = _flag(out.InvalidEntrust)
-    assert flag["status"] == "0"
+    assert flag["status"] == "1"
     assert flag["message"] == "未获取到委托单文件"
 
 
@@ -158,7 +158,7 @@ def test_fetch_error_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _invalid_flag_text() -> str:
-    return json.dumps({"status": "0", "message": "委托单无效"}, ensure_ascii=False)
+    return json.dumps({"status": "2", "message": "委托单无效"}, ensure_ascii=False)
 
 
 def test_skip_context_and_param_audit() -> None:
@@ -191,8 +191,8 @@ def test_skip_sample_audit() -> None:
 
 
 def test_valid_flag_keeps_normal_audit() -> None:
-    """委托单有效（status=1）时不跳过，正常产出明细"""
-    valid_flag = json.dumps({"status": "1", "message": ""}, ensure_ascii=False)
+    """委托单正常（status=0）时不跳过，正常产出明细"""
+    valid_flag = json.dumps({"status": "0", "message": ""}, ensure_ascii=False)
     report: Dict[str, Any] = {"engName": "某市政道路工程", "entrustUnit": "某检测公司"}
     entrust: Dict[str, Any] = {"engNameNew": "某市政道路工程", "entrustUnit": "某检测公司"}
     out = entrust_consistency_module.entrust_consistency_node(
@@ -221,14 +221,15 @@ def test_empty_flag_keeps_normal_audit() -> None:
 # ---------------------------------------------------------------- 公共工具
 
 
-def test_is_invalid_flag() -> None:
-    """有效性标记解析：仅 status 明确为 0 时视为无效"""
-    assert is_invalid_flag('{"status":"0","message":"委托单无效"}') is True
-    assert is_invalid_flag({"status": "0"}) is True
-    assert is_invalid_flag('{"status":"1","message":""}') is False
-    assert is_invalid_flag("") is False
-    assert is_invalid_flag("not-json") is False
-    assert is_invalid_flag(None) is False
+def test_is_entrust_broken() -> None:
+    """有效性标记解析：status 为 1（未获取到）或 2（委托单无效）时视为不可用"""
+    assert is_entrust_broken('{"status":"2","message":"委托单无效"}') is True
+    assert is_entrust_broken('{"status":"1","message":"未获取到委托单文件"}') is True
+    assert is_entrust_broken({"status": "2"}) is True
+    assert is_entrust_broken('{"status":"0","message":""}') is False
+    assert is_entrust_broken("") is False
+    assert is_entrust_broken("not-json") is False
+    assert is_entrust_broken(None) is False
 
 
 def test_build_skipped_payload() -> None:

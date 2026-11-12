@@ -129,14 +129,14 @@ def _normalize_for_check(value: Any) -> str:
 
 
 def _judge_invalid_entrust(entrust_data: Dict[str, Any], fetch_status: str) -> Tuple[str, List[str]]:
-    """判定委托单有效性，按「未获取到」与「委托单无效」两种形态给出不同文案
+    """判定委托单有效性，status 三态：0=正常 / 1=未获取到委托单文件 / 2=委托单无效
 
-    - 未获取到委托单文件（{"status":"0","message":"未获取到委托单文件"}）：
+    - 未获取到委托单文件（{"status":"1","message":"未获取到委托单文件"}）：
       接口调用失败（fetch_status=error，含返回了数据）或接口未返回任何委托单数据（无字段）。
-    - 委托单无效（{"status":"0","message":"委托单无效"}）：
+    - 委托单无效（{"status":"2","message":"委托单无效"}）：
       接口返回了字段但数据全空（全部为 - / 无 / null 等占位符），或缺少必填字段
       （工程名称 engNameNew、委托单位 entrustUnit、委托日期 entrustDate、检测项目 parName）。
-    - 有效：{"status":"1","message":""}
+    - 正常：{"status":"0","message":""}
 
     返回 (InvalidEntrust JSON 字符串, 缺失的必填字段 key 列表)
     """
@@ -146,12 +146,12 @@ def _judge_invalid_entrust(entrust_data: Dict[str, Any], fetch_status: str) -> T
             missing_fields.append(key)
     # 接口失败或接口未返回任何数据：均属「未获取到委托单文件」
     if fetch_status == "error" or not entrust_data:
-        flag: Dict[str, str] = {"status": "0", "message": _NO_ENTRUST_MESSAGE}
+        flag: Dict[str, str] = {"status": "1", "message": _NO_ENTRUST_MESSAGE}
         return json.dumps(flag, ensure_ascii=False), missing_fields
     # 有返回数据但不可用（数据全空 / 缺必填字段）：委托单无效
     invalid: bool = bool(missing_fields)
     result: Dict[str, str] = {
-        "status": "0" if invalid else "1",
+        "status": "2" if invalid else "0",
         "message": _INVALID_ENTRUST_MESSAGE if invalid else "",
     }
     return json.dumps(result, ensure_ascii=False), missing_fields
@@ -160,7 +160,7 @@ def _judge_invalid_entrust(entrust_data: Dict[str, Any], fetch_status: str) -> T
 def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustFetchOutput:
     """
     title: 委托单获取(LIMS)
-    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用；同时输出委托单有效性标记 InvalidEntrust，分两种无效形态：①未获取到委托单文件 {"status":"0","message":"未获取到委托单文件"}——LIMS 接口调用失败（status=error）或接口未返回任何委托单数据；②委托单无效 {"status":"0","message":"委托单无效"}——有返回数据但数据全空（字段全为 -/无/null 等占位符）或缺少必填字段（工程名称 engNameNew、委托单位 entrustUnit、委托日期 entrustDate、检测项目 parName）任一；有效时输出 {"status":"1","message":""}。下游委托单相关一致性审核维度据此跳过；entrustFetchStatus.missingFields 记录缺失的必填字段 key
+    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用；同时输出委托单有效性标记 InvalidEntrust（status 三态：0=正常 / 1=未获取到委托单文件 / 2=委托单无效），两种不可用形态：①未获取到委托单文件 {"status":"1","message":"未获取到委托单文件"}——LIMS 接口调用失败（status=error）或接口未返回任何委托单数据；②委托单无效 {"status":"2","message":"委托单无效"}——有返回数据但数据全空（字段全为 -/无/null 等占位符）或缺少必填字段（工程名称 engNameNew、委托单位 entrustUnit、委托日期 entrustDate、检测项目 parName）任一；正常时输出 {"status":"0","message":""}。下游委托单相关一致性审核维度据此跳过；entrustFetchStatus.missingFields 记录缺失的必填字段 key
     integrations: LIMS系统数据获取
     """
     _ = config
