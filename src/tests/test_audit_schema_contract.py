@@ -355,7 +355,7 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     assert payload["status"] == "不通过"
     assert file_items[0]["details"][0]["reviewContent"] == "检测日期"
     # 有效文件标记为 1，且顶层与条目级 message 均为空串
-    org_flag = json.loads(out.InvalidOrg)
+    org_flag = json.loads(out.InvalidOrigin)
     assert org_flag["status"] == "1"
     assert org_flag["message"] == ""
     assert org_flag["fileItem"][0]["itemStatus"] == "1"

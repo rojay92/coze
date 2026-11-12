@@ -226,7 +226,7 @@ def test_graph_output_fields_have_producer() -> None:
     assert "summary" in nodes
     assert "output_group" in nodes
     # 汇总节点负责产出 5 个无分组归属的顶层字段（DateAudit 已删除）
-    produced = {"totalResult", "InvalidRpt", "InvalidOrg"}
+    produced = {"totalResult", "InvalidRpt", "InvalidOrigin"}
     # 输出分组节点负责产出三个分组字段
     produced |= {"rptReview", "originReview", "entrustReview"}
     missing = output_fields - produced

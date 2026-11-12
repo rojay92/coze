@@ -1574,6 +1574,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         entrustContextAudit=_ensure_label(state.entrustContextAudit, _OUTPUT_LABELS["entrustContextAudit"]),
         entrustParamAudit=_ensure_label(state.entrustParamAudit, _OUTPUT_LABELS["entrustParamAudit"]),
         entrustSampleAudit=_ensure_label(state.entrustSampleAudit, _OUTPUT_LABELS["entrustSampleAudit"]),
-        InvalidOrg=str(state.InvalidOrg or ""),
+        InvalidOrigin=str(state.InvalidOrigin or ""),
         InvalidRpt=str(state.InvalidRpt or ""),
     )

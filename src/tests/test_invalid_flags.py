@@ -1,4 +1,4 @@
-"""InvalidRpt / InvalidOrg 取值契约单测：status、message、fileItem.itemStatus、fileItem.itemMessage"""
+"""InvalidRpt / InvalidOrigin 取值契约单测：status、message、fileItem.itemStatus、fileItem.itemMessage"""
 import json
 from typing import Any, Dict, List
 
@@ -137,7 +137,7 @@ def test_invalid_rpt_when_short_text_without_page_marker(monkeypatch: pytest.Mon
     assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
 
 
-# ---------------------------------------------------------------- InvalidOrg
+# ---------------------------------------------------------------- InvalidOrigin
 
 
 def test_invalid_org_without_origin_records() -> None:
@@ -148,7 +148,7 @@ def test_invalid_org_without_origin_records() -> None:
         _fake_runtime(),
     )
     assert out.originContextAudit == ""
-    flag = _flag(out.InvalidOrg)
+    flag = _flag(out.InvalidOrigin)
     assert flag == {"status": "0", "message": "未获取到原始记录"}
     assert "fileItem" not in flag
 
@@ -199,7 +199,7 @@ def test_invalid_org_all_valid(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         _fake_runtime(),
     )
-    flag = _flag(out.InvalidOrg)
+    flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "1"
     assert flag["message"] == ""
     items: List[Dict[str, Any]] = flag["fileItem"]
@@ -220,7 +220,7 @@ def test_invalid_org_mixed_files(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         _fake_runtime(),
     )
-    flag = _flag(out.InvalidOrg)
+    flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "1"
     assert flag["message"] == ""
     items: List[Dict[str, Any]] = flag["fileItem"]
@@ -239,7 +239,7 @@ def test_invalid_org_all_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         _fake_runtime(),
     )
-    flag = _flag(out.InvalidOrg)
+    flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "0"
     assert flag["message"] == "全部原始记录无效"
     items: List[Dict[str, Any]] = flag["fileItem"]

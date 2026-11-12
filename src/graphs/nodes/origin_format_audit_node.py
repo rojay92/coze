@@ -158,7 +158,7 @@ def origin_format_audit_node(
 ) -> OriginFormatAuditOutput:
     """
     title: 原始记录内容格式审核
-    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrg 输出 {"status":"0","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrg 为 {"status":"1"|"0","message":"","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"1"|"0","itemMessage":"原始记录无效"|""}]}，只要有一份有效则 status=1（message 为空串），全部无效则 status=0 且 message="全部原始记录无效"。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
+    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrigin 输出 {"status":"0","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrigin 为 {"status":"1"|"0","message":"","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"1"|"0","itemMessage":"原始记录无效"|""}]}，只要有一份有效则 status=1（message 为空串），全部无效则 status=0 且 message="全部原始记录无效"。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -168,7 +168,7 @@ def origin_format_audit_node(
         logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
         return OriginFormatAuditOutput(
             originContextAudit="",
-            InvalidOrg='{"status": "0", "message": "未获取到原始记录"}',
+            InvalidOrigin='{"status": "0", "message": "未获取到原始记录"}',
         )
 
     base_map: Dict[int, Dict[str, Any]] = {}
@@ -217,5 +217,5 @@ def origin_format_audit_node(
     }
     return OriginFormatAuditOutput(
         originContextAudit=payload,
-        InvalidOrg=json.dumps(invalid_group, ensure_ascii=False),
+        InvalidOrigin=json.dumps(invalid_group, ensure_ascii=False),
     )
