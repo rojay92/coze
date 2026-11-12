@@ -18,7 +18,7 @@ from graphs.nodes._report_parts_helper import (
     merge_report_parts,
 )
 from graphs.nodes.input_validate_node import input_validate_node
-from graphs.state import InputValidateInput
+from graphs.state import GraphInput, InputValidateInput
 from utils.file.file import File
 
 
@@ -199,13 +199,12 @@ def test_merge_single_part_without_footer(monkeypatch) -> None:
 
 
 def test_input_validate_report_file_list() -> None:
-    """入参校验：报告文件数组非空、每份 url 有效、份数不超上限，兼容单个文件对象"""
+    """入参校验：报告文件数组非空、每份 url 有效、份数不超上限，兼容单个文件对象；hasCover 非必填"""
     runtime = SimpleNamespace(context=None)
     ok = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url="https://x/a.pdf"), File(url="https://x/b.pdf")],
             lyName="公路工程",
-            hasCover="是",
         ),
         None,
         runtime,
@@ -213,18 +212,18 @@ def test_input_validate_report_file_list() -> None:
     assert ok.inputValid is True
 
     empty = input_validate_node(
-        InputValidateInput(reportfiles=[], lyName="公路工程", hasCover="是"),
+        InputValidateInput(reportfiles=[], lyName="公路工程"),
         None,
         runtime,
     )
     assert empty.inputValid is False
     assert "reportfiles" in empty.inputError
+    assert "hasCover" not in empty.inputError
 
     bad_url = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url="https://x/a.pdf"), File(url="")],
             lyName="公路工程",
-            hasCover="是",
         ),
         None,
         runtime,
@@ -236,7 +235,6 @@ def test_input_validate_report_file_list() -> None:
         InputValidateInput(
             reportfiles=[File(url=f"https://x/{index}.pdf") for index in range(MAX_REPORT_PARTS + 1)],
             lyName="公路工程",
-            hasCover="是",
         ),
         None,
         runtime,
@@ -245,9 +243,9 @@ def test_input_validate_report_file_list() -> None:
     assert str(MAX_REPORT_PARTS) in too_many.inputError
 
     # 兼容历史调用方：GraphInput 传单个文件对象会被归一为数组
-    from graphs.state import GraphInput
-
     assert len(GraphInput(reportfiles={"url": "https://x/a.pdf"}).reportfiles) == 1
+    # hasCover 已非必填：不传也能通过入参校验
+    assert GraphInput(reportfiles=[File(url="https://x/a.pdf")], lyName="公路工程").hasCover is None
 
 
 def test_graph_has_no_page_gate() -> None:

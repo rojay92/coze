@@ -12,7 +12,7 @@ from utils.file.file import File
 def input_validate_node(state: InputValidateInput, config: RunnableConfig, runtime: Runtime[Context]) -> InputValidateOutput:
     """
     title: 入参校验
-    desc: 校验必填参数 reportfiles（报告文件数组非空、每份文件 url 非空、份数不超过上限）、lyName（去空格非空）、hasCover（去空格非空）；任一缺失即返回 inputError 并终止后续流程（分页连续性由下游分册闸门校验）
+    desc: 校验必填参数 reportfiles（报告文件数组非空、每份文件 url 非空、份数不超过上限）、lyName（去空格非空）；任一缺失即返回 inputError 并终止后续流程（分页连续性由下游分册闸门校验）。hasCover 为非必填，不再参与校验，报告是否有封面统一由报告封面抽取节点自行判定。
     """
     _ = config
     _ = runtime
@@ -38,13 +38,6 @@ def input_validate_node(state: InputValidateInput, config: RunnableConfig, runti
         ly_name = raw_ly.strip()
     if not ly_name:
         missing.append("lyName")
-
-    raw_cover = state.hasCover
-    has_cover = ""
-    if isinstance(raw_cover, str):
-        has_cover = raw_cover.strip()
-    if not has_cover:
-        missing.append("hasCover")
 
     if missing:
         err_msg = "缺少必填项：" + "、".join(missing) + "，已终止工作流，未进入审核流程"

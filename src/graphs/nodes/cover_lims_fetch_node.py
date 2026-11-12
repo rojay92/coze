@@ -51,13 +51,13 @@ def cover_lims_fetch_node(
 ) -> CoverLimsFetchOutput:
     """
     title: 报告封面获取(LIMS)
-    desc: 入参 reportNo 在节点内映射为 LIMS 请求体 reportCode（全角转半角、去噪前缀、去空白），以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据；接口返回 {"code":"00000","data":{...},"errno":0,"msg":"success"} 时，limsCoverData 直接取 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）。入参 hasCover 非 true 时不发起任何 LIMS 调用，limsCoverData 置空；编号缺失、业务码非 00000、无数据、接口异常等情况同样置空并标记状态，失败不中断主流程。
+    desc: 入参 reportNo 在节点内映射为 LIMS 请求体 reportCode（全角转半角、去噪前缀、去空白），以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据；接口返回 {"code":"00000","data":{...},"errno":0,"msg":"success"} 时，limsCoverData 直接取 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）。入参 hasCover 为报告封面抽取节点的判定结果，判定为无封面时不发起任何 LIMS 调用，limsCoverData 置空；编号缺失、业务码非 00000、无数据、接口异常等情况同样置空并标记状态，失败不中断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
     del ctx, config  # 本节点为纯代码节点，不使用上下文与模型配置
 
-    # 入参声明无封面：不调用 LIMS 封面接口，limsCoverData 置空
+    # 封面抽取节点判定为无封面：不调用 LIMS 封面接口，limsCoverData 置空
     if not cover_enabled(state.hasCover):
         logger.info(
             f"LIMS 封面获取跳过: hasCover={state.hasCover}, reportNo={str(state.reportNo or '').strip()}（未调用 LIMS 接口）"
@@ -66,7 +66,7 @@ def cover_lims_fetch_node(
             limsCoverData={},
             coverLimsStatus={
                 "status": "skipped",
-                "message": "工作流入参 hasCover=false，按声明无封面，未调用 LIMS 封面接口",
+                "message": "封面抽取节点判定该报告无封面，未调用 LIMS 封面接口",
                 "reportCode": "",
                 "requestPayload": {},
                 "httpCode": 0,

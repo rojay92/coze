@@ -4,7 +4,8 @@
 1. ``format_audit_node`` 把结构化数据以 ``structured_data`` 传入，而
    ``config/format_audit_llm_cfg.json`` 模板变量是 ``reportData`` →
    提示词里「结构化数据」段落**永远渲染为空**，模型只能看全文，跨字段核对能力被静默削弱；
-2. ``cover_extract_node`` 传 ``isCover``，而模板变量是 ``hasCover`` → 封面判定入参永远为空；
+2. ``cover_extract_node`` 曾传 ``isCover`` 而模板变量是 ``hasCover`` → 封面判定入参永远为空
+   （现已彻底移除：封面判定改由模型依据报告首页自行完成，节点不再接收入参开关）；
 3. ``doc_slice_node`` / ``format_audit_node`` 用 ``== "是"`` 判断 hasCover，
    与 ``_cover_flag.cover_enabled``（true/是/1/yes/…）口径不一致 →
    入参传 ``true`` 时封面抽取/封面审核照跑，但分片不跳过封面页、格式审核不剔除封面条目，
@@ -177,16 +178,18 @@ def test_every_prompt_variable_is_injected() -> None:
 
 
 def test_cover_flag_single_source_of_truth() -> None:
-    """封面开关判定必须复用 _cover_flag.cover_enabled，禁止各节点自行比较「是」"""
+    """封面判定结果口径必须统一走 _cover_flag.cover_enabled，禁止各节点自行比较「是」
+
+    另有约束：封面抽取节点不再读取入参 hasCover 做门禁（是否有封面由它自行判定并覆写），
+    因此它不应再引用 cover_enabled。
+    """
     assert doc_slice_module.cover_enabled is _cover_flag.cover_enabled
     assert format_audit_module.cover_enabled is _cover_flag.cover_enabled
-    assert cover_module.cover_enabled is _cover_flag.cover_enabled
-    # 兼容历史别名的同时保证语义一致
-    assert tuple(cover_module._COVER_ON_VALUES) == tuple(_cover_flag.COVER_ON_VALUES)
+    assert not hasattr(cover_module, "cover_enabled"), "封面抽取节点不应再用入参开关做门禁"
     for value in ("true", "True", "是", "是的", "1", "yes", "y", True):
-        assert cover_module._cover_enabled(value) is True, f"{value!r} 应视为有封面"
+        assert _cover_flag.cover_enabled(value) is True, f"{value!r} 应视为有封面"
     for value in ("false", "否", "0", "no", "", None, False):
-        assert cover_module._cover_enabled(value) is False, f"{value!r} 应视为无封面"
+        assert _cover_flag.cover_enabled(value) is False, f"{value!r} 应视为无封面"
 
 
 @pytest.mark.parametrize("flag", ["true", "True", "是", "1", "yes", "y"])

@@ -108,13 +108,13 @@ class GlobalState(BaseModel):
     # ---- 输入原始数据 ----
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（公路工程/水运工程/建设工程/水利工程/CNAS实验室/CMA资质认定等），由资质范围获取节点产出，供资质范围审核使用")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（是/否）：由报告封面抽取节点依据报告首页自行判定后覆写该字段；工作流入参值仅留档、不参与判定；下游 LIMS 封面取数/文档分片/格式审核据此决定是否处理封面")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName 均非空为通过；hasCover 非必填，不参与校验）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
@@ -219,7 +219,7 @@ class GraphInput(BaseModel):
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（必填；一份报告可拆成多份文件上传，按上传顺序拼接；缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（必填，缺失由入参校验节点拦截并终止）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（**非必填**，已不参与入参校验与封面判断；仅供留档，是否有封面由报告封面抽取节点自行判定并覆写全局 hasCover）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
 
 
@@ -249,12 +249,11 @@ class InputValidateInput(BaseModel):
     """入参校验节点输入"""
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：非空且每份文件 url 均有效）")
     lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验）")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（用于入参校验）")
 
 
 class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName/hasCover 均非空为通过）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName 均非空为通过；hasCover 非必填，不参与校验）")
     inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
 
 
@@ -377,19 +376,20 @@ class CoverExtractInput(BaseModel):
     """报告封面抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    hasCover: Optional[str] = Field(default=None, description="是否有封面（否 时直接跳过封面抽取）")
+    hasCover: Optional[str] = Field(default=None, description="工作流入参 hasCover：仅作留痕写入 coverStatus.hasCoverInput，**不参与封面判定**（是否有封面由本节点自行判定）")
 
 
 class CoverExtractOutput(BaseModel):
     """报告封面抽取节点输出"""
-    coverData: dict = Field(..., description="封面抽取结果：isCover/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
-    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount}")
+    coverData: dict = Field(..., description="封面抽取结果：isCover（本节点自行判定的封面结论）/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|fallback), hasCoverInput(入参留痕)}")
+    hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点依据报告首页自行判定，覆写全局状态 hasCover，供下游 LIMS 封面取数/文档分片/格式审核使用")
 
 
 class CoverLimsFetchInput(BaseModel):
     """LIMS 封面获取节点输入"""
     reportNo: str = Field(default="", description="报告编号（来自上游编号抽取节点 number_extract，节点内映射为 LIMS 请求体 reportCode）")
-    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为否时直接跳过，不调用 LIMS 封面接口")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：取值为报告封面抽取节点的判定结果；为否时直接跳过，不调用 LIMS 封面接口")
 
 
 class CoverLimsFetchOutput(BaseModel):
@@ -436,7 +436,7 @@ class CoverAuditOutput(BaseModel):
 class FormatAuditInput(BaseModel):
     """文档内容格式审核节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为是时格式审核范围不含封面，封面由封面审核节点单独审核")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：取值为报告封面抽取节点的判定结果，为是时格式审核范围不含封面，封面由封面审核节点单独审核")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源）")
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，不再整篇入模）")
@@ -769,7 +769,7 @@ class ReportExtractGroupInput(BaseModel):
     """报告侧抽取汇聚节点输入：透传节点不消费任何字段，此处显式声明仅用于画布输入变量展示；
     仅保留报告侧核心抽取结果，已剔除原始记录侧/LIMS/入参校验/入库/委托单/审核结果等变量"""
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（工作流输入参数）")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（封面抽取节点自行判定的结果，本节点仅画布展示与透传，不参与任何判定）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（工作流输入参数）")
     checkDate: str = Field(default="", description="原始记录检测日期（规范化 YYYY-MM-DD），仪器获取(LIMS)节点输入")
@@ -889,7 +889,7 @@ class EntrustFetchOutput(BaseModel):
 class DocSliceInput(BaseModel):
     """长文档分片节点输入"""
     reportText: str = Field(default="", description="报告全文文本（优先复用已解析内容）")
-    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为是时分片不包含封面页，封面由封面审核节点单独审核")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：取值为报告封面抽取节点的判定结果，为是时分片不包含封面页，封面由封面审核节点单独审核")
     reportLibrary: list = Field(default=[], description="报告知识库文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（用于缓存键兜底）")
 

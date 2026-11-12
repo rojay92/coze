@@ -261,34 +261,77 @@ def test_graph_output_fields_have_producer() -> None:
     assert RptReviewGroup.model_fields["rptQualificationAudit"].annotation is str
 
 
-def test_cover_extract_has_cover_branch() -> None:
-    """封面抽取：hasCover=false 必须跳过文档读取/模型调用并返回固定结构；仅 true 系取值执行抽取。"""
-    for value in ("true", "True", "TRUE", "是", "1", "yes", "y"):
-        assert cover_module._cover_enabled(value) is True, f"{value!r} 应视为有封面"
-    for value in ("false", "False", "否", "0", "", None):
-        assert cover_module._cover_enabled(value) is False, f"{value!r} 应视为无封面"
-
-    called = {"resolve": 0}
+def _run_cover_extract(head_text: str, llm_result: Any, has_cover_input: Any) -> Any:
+    """跑一次封面抽取节点：文档解析与模型调用均用替身，记录模型入参"""
     original_resolve = cover_module.resolve_document_text
+    original_llm = cover_module.call_review_llm
+    calls: Dict[str, Any] = {"payloads": []}
 
-    def _forbidden_resolve(*args: object, **kwargs: object) -> str:
-        called["resolve"] += 1
-        raise AssertionError("hasCover=false 时不应读取文档或调用大模型")
+    def _resolve(*args: object, **kwargs: object) -> str:
+        return head_text
 
-    cover_module.resolve_document_text = _forbidden_resolve
+    def _llm(*args: object, **kwargs: object) -> Any:
+        payload = args[2] if len(args) > 2 else kwargs.get("up_params", {})
+        calls["payloads"].append(dict(payload) if isinstance(payload, dict) else {})
+        if isinstance(llm_result, Exception):
+            raise llm_result
+        return llm_result
+
+    cover_module.resolve_document_text = _resolve  # type: ignore[assignment]
+    cover_module.call_review_llm = _llm  # type: ignore[assignment]
     try:
         out = cover_module.cover_extract_node(
-            CoverExtractInput(reportText="报告正文", hasCover="false"),
+            CoverExtractInput(reportText=head_text, hasCover=has_cover_input),
             None,
             SimpleNamespace(context=None),
         )
     finally:
-        cover_module.resolve_document_text = original_resolve
+        cover_module.resolve_document_text = original_resolve  # type: ignore[assignment]
+        cover_module.call_review_llm = original_llm  # type: ignore[assignment]
+    calls["out"] = out
+    return SimpleNamespace(out=out, payloads=calls["payloads"])
 
-    assert called["resolve"] == 0
-    assert out.coverData == {"isCover": False, "coverMessage": "工作流入参 hasCover=false，跳过封面抽取"}
-    assert out.coverStatus.get("status") == "no_cover"
-    assert out.coverStatus.get("fieldCount") == 0
+
+def test_cover_extract_judges_cover_itself() -> None:
+    """封面抽取：入参 hasCover 不再参与判断，由模型自行判定并覆写 hasCover（是/否）"""
+    head_text = "检验检测报告\n报告编号：BG-2026-001\n工程名称：XX工程\n委托单位：XX公司"
+
+    # 1) 入参说「否」但首页确实是封面 → 必须判为有封面（这是本次改造的核心验收点）
+    res = _run_cover_extract(head_text, {"isCover": True, "reportNo": "BG-2026-001"}, "否")
+    assert res.out.hasCover == "是"
+    assert res.out.coverData.get("isCover") is True
+    assert res.out.coverData.get("reportNo") == "BG-2026-001"
+    assert res.out.coverStatus.get("status") == "ok"
+    assert res.out.coverStatus.get("hasCoverSource") == "model"
+    assert res.out.coverStatus.get("hasCoverInput") == "否"
+    # 提示词不再接收 hasCover，判定完全靠文本
+    assert res.payloads and set(res.payloads[0].keys()) == {"reportText"}
+
+    # 2) 模型判定无封面 → hasCover=否
+    res = _run_cover_extract("目录\n1 检测依据 ...... 1", {"isCover": False, "coverMessage": "目录页"}, "是")
+    assert res.out.hasCover == "否"
+    assert res.out.coverData.get("isCover") is False
+    assert res.out.coverStatus.get("status") == "no_cover"
+    assert res.out.coverStatus.get("hasCoverInput") == "是"
+
+    # 3) 模型自述「不确定」→ 保守按有封面处理
+    res = _run_cover_extract(head_text, {"isCover": False, "coverMessage": "不确定：片段可能被截断"}, "否")
+    assert res.out.hasCover == "是"
+    assert res.out.coverData.get("isCover") is True
+    assert res.out.coverStatus.get("status") == "ok"
+    assert res.out.coverStatus.get("hasCoverSource") == "model_uncertain"
+
+    # 4) 模型异常 → 保守按有封面处理，不阻断
+    res = _run_cover_extract(head_text, RuntimeError("boom"), "否")
+    assert res.out.hasCover == "是"
+    assert res.out.coverStatus.get("status") == "error"
+    assert res.out.coverStatus.get("hasCoverSource") == "fallback"
+
+    # 5) 报告文本为空 → 不调用模型，保守按有封面处理
+    res = _run_cover_extract("", {"isCover": True}, "否")
+    assert res.out.hasCover == "是"
+    assert res.out.coverStatus.get("status") == "skipped"
+    assert res.payloads == []
 
 
 def test_report_no_conflict_detection() -> None:
