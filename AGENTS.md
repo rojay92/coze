@@ -561,7 +561,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 | 节点 | 原输入 | 现输入 | 实现 |
 |------|--------|--------|------|
 | structured_extract | 已有瘦身 | 不变 | `field_level_excerpt` + 候选表 |
-| aux_structured_extract | `nodes/aux_structured_extract_node.py` | agent | 【原始记录基础数据抽取】与实验数据（原始记录编号）并列（位于最左）：按"已解析文本 > 知识库"取基础抽取文本，同时用 `originTexts` 全文做**正则仪器先验**（锚点段落 + "仪器编号"单元格，零 token），把先验清单注入提示词后**一次大模型调用**同时产出基础数据与仪器清单，节点内合并去重（先验编号原样保留、模型补名称与先验外仪器）；**出参仅 `originBaseData`**（equipment 已含合并结果；`equipmentCodes`/`equipmentList` 均不再输出，编号与检测日期统一由「报告仪器数据组装」节点从 `reportData` 组装）；文本为空或模型失败时保持空结果、不调用 LLM 之外不产出半成品 | - | `config/aux_structured_extract_llm_cfg.json` |
+| aux_structured_extract | 逐份 fileText 全文 | 逐份 fileText（一份一次调用，不跨文件合并） | 按文件分组独立抽取 |
 | record_origin_no_extract | 上限 60000 | 开头 4000 + 锚点 4000 + 结尾 1000 | `field_level_excerpt` |
 | number_extract | 锚点失效回退 60000 | 回退上限 **12000**（常量 `NUMBER_FALLBACK_LIMIT`） | 锚点优先不变 |
 | context_audit | `clip_for_llm` 上限 60000 | 已抽取取值的**全部出现位置窗口**（±160 字符，上限 16000） | 新增 `_anchor_helper.value_occurrence_excerpt` + `_key_values_for_occurrence()`；无命中回退 16000 |
@@ -1209,3 +1209,12 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **关键修正**：① `FormatAuditInput` 新增 `InvalidRpt` 入参，`format_audit` 只沿用上游 `1` 态、否则按 `_report_valid` 兜底 `0`/`2`，避免把「未获取到报告文件」降级成「报告文件无效」；② `validity_filter`/`validity_shortcut` 对原始记录改用 `origin_broken()` 复合判定（未获取到 **或** 全部 itemStatus=1），防止「全部文件无效」漏清空；③ `origin_format_audit` 仅在 `status=1` 时跳过，`originContextAudit` 等 `*Audit` 变量结构完全不变。
 - **测试**：新增 `src/tests/test_validity_flag.py`（9 例）；同步 `test_invalid_flags`/`test_entrust_invalid_flag`/`test_validity_shortcut`/`test_report_parts`/`test_audit_schema_contract`/`test_missing_data_pending`，`pytest src/tests` **621 项全通过**。
 - **兼容性**：对外输出契约破坏性变更，消费方若仍按 `status=="0"` 判无效须同步调整（`InvalidRpt`/`InvalidEntrust`：不可用 = `1` 或 `2`；`InvalidOrigin`：未获取到 = `1`、文件无效 = `itemStatus==1`）。
+
+### 空结论（status=""）下游防改写保护
+- **背景**：有效性短路把跳过维度统一置为 `{"label":...,"status":"","details":[]}` 空结论（汇总展示「未执行」），但下游 4 处「无问题即重算为通过」的通用逻辑会把空结论改写回「通过」，破坏「未执行」语义。
+- **修复点**（均只在「含 status 键且值为空串」时原样透出，State 默认空串 `""` 等非结构化输入仍走原有逻辑）：
+  1. `_audit_item_schema.keep_fail_only`：平铺型顶层 status、分组型 fileItem 的 itemStatus 与顶层 status，空串时不再重算通过/不通过（影响维度：`rptDataAudit`/`originContextAudit`）。
+  2. `_result_guard.guard_result_audit_json`：`rptDataAudit` 专用复核原无条件 `status=不通过 if kept else 通过`，空结论保持 `""`。
+  3. `summary_audit._merge_content_audit`：context 端（`rptContextAudit`）为结构化空结论时直接返回空结论，不再与 format 端「通过」早退占位合并出 13 条「未发现」。
+  4. `_audit_kind_group.group_audit_kinds`：空结论不再归并重建 13 条固定审核项。
+- **验证**：test_run「未传报告 + 原始记录缺样品信息」场景下 20 个维度全部输出空结论（`status=""`），`InvalidRpt=1`/`InvalidOrigin.fileItem.itemStatus=1`/`InvalidEntrust=1` 标记正确。
