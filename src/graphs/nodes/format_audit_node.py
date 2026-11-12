@@ -9,6 +9,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import FormatAuditInput, FormatAuditOutput
+from graphs.nodes._cover_flag import cover_enabled
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm  # noqa: F401 - 兼容历史引用
 from graphs.nodes._number_claim_guard import (
@@ -2316,7 +2317,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         )
 
     # 封面由「封面审核」节点单独审核，格式审核范围不含封面；页码基准仍按全文计算
-    has_cover = str(state.hasCover or "").strip() == "是"
+    has_cover = cover_enabled(state.hasCover)
 
     # 确定性规则始终扫全文（零 token，可判定页码连续性、错别字词表等）
     rule_items = drop_cover_items(_rule_based_items(report_text), has_cover)
@@ -2377,7 +2378,8 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
     )
     result, llm_error = safe_call_review_llm(
         ctx, config,
-        {"reportText": prompt_text, "structured_data": state.reportData},
+        # 提示词模板变量名为 reportData（与 config/format_audit_llm_cfg.json 口径一致）
+        {"reportText": prompt_text, "reportData": state.reportData, "structured_data": state.reportData},
     )
     if llm_error:
         logger.error("文档内容格式审核调用大模型失败: %s", llm_error)

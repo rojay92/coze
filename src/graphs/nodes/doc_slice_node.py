@@ -7,6 +7,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import DocSliceInput, DocSliceOutput
+from graphs.nodes._cover_flag import cover_enabled
 from graphs.nodes._doc_slice_helper import build_slices, save_chunks
 from graphs.nodes._knowledge_helper import resolve_document_text
 
@@ -30,7 +31,8 @@ def doc_slice_node(state: DocSliceInput, config: RunnableConfig, runtime: Runtim
     if not isinstance(report_text, str):
         report_text = ""
 
-    has_cover = str(state.hasCover or "").strip() == "是"
+    # 封面口径统一走 _cover_flag：true/是/1/yes 等取值均视为有封面，与封面审核、格式审核保持一致
+    has_cover = cover_enabled(state.hasCover)
     chunks, stats = build_slices(report_text, fallback_key=state.reportId, skip_cover=has_cover)
     key = str(stats.get("cache_key", "") or "")
     chunk_count = int(stats.get("chunk_count", 0) or 0)

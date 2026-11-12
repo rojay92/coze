@@ -1089,3 +1089,12 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **缺失类幻觉拦截**：`origin_format_audit` 在 LLM 产出后调用 `drop_absent_blank_items`（`_evidence_guard_helper`），「字段缺失/存在但空白未填写」类条目其栏位标签（含括号别名、顿号拆分）在该份原文不存在 → 剔除并重算 status；mock 原始记录实测：8 条幻觉条目（委托单位/检测单位/样品编号/样品名称/环境条件/计算过程/中间结果/最终结论，文档中均无该栏位）全部剔除，仅保留 2 条真实问题（仪器证书过期、标准标识未加书名号）
 - **契约修复**：`_NA_TOKENS` 移除空串（否则 blank 被当占位符放行）；`normalize_sub_status` 增加 `allow_empty`（空结论不被归一为不通过）
 - **验证**：`pytest src/tests` **547 项全通过**（新增 `test_field_state.py` 26 项：行值防误伤、present 声明、幻觉拦截候选标签与保留/剔除边界）；pyright 0 error；`test_run` 端到端 `rptResult` 由 12 类 12 处降为 **4 类 4 处**（报告日期逻辑 1 + 原始记录内容 2 + 原始记录仪器 1），`originNoAudit` 正确输出通过（五类编号或已抽值或 absent），`rptDevAudit` 空结论明细符合预期
+
+### 2026-02 全量 BUG 巡检（提示词入参注入漏项 + 封面开关口径不一致 + 编号规则死判断）
+- **背景**：用户要求「加载整个项目，判断是否还存在其他 BUG」。巡检手段：`compileall` + pyright（0 error）+ `pytest`（547 项）+ 端到端 `test_run` + 新增「提示词模板变量注入」静态契约检查（AST 反查 `add_node` 元数据 → 节点函数 → LLM 调用点 payload 键）
+- **修复①【格式审核结构化数据段恒空】**（`format_audit_node.py`）：调用 `safe_call_review_llm` 时 payload 键为 `structured_data`，而 `config/format_audit_llm_cfg.json` 模板变量为 `{{reportData}}` → Jinja 非严格模式渲染为空串，**提示词里「从报告文件抽取的结构化数据」段落永远空白**，模型只能看全文，跨字段核对（空引号/数量矛盾）能力被静默削弱。已改为同时注入 `reportData`（保留 `structured_data` 兼容别名）
+- **修复②【封面抽取入参恒空】**（`cover_extract_node.py`）：payload 键 `isCover` 与模板变量 `{{hasCover}}` 不一致（sp 中明确写了「hasCover: true 代表有封面」）→ 模型收到的封面开关恒为空。已改为注入 `hasCover`（保留 `isCover` 别名）
+- **修复③【封面开关三种口径】**：`_cover_flag.cover_enabled` 统一支持 `true/是/是的/1/yes/y`（含布尔与 None），但 `doc_slice_node`、`format_audit_node` 仍各自用 `== "是"` 判断 → 入参传 `true`（英文/布尔调用方常见）时：封面抽取与封面审核照跑，但分片**不跳过封面页**、格式审核**不剔除封面条目**，封面被格式审核再报一遍（口径二义）。两节点已改为调用 `cover_enabled`；`cover_extract_node` 的 `_cover_enabled` 收敛为对同一实现的历史别名（`_COVER_ON_VALUES = COVER_ON_VALUES`），全库仅剩一个判定源
+- **修复④【编码规则「8 位日期」判断是死代码】**（`_audit_utils.validate_code`）：`re.search(r"\d{8}", " ".join(rule))` 中 `" ".join(rule)` 会把字符串按**字符**拆开加空格（`"8位日期"` → `"8 位 日 期"`），连续 8 位数字永不命中，该分支从未生效。已改为直接匹配 `rule`（顺带放宽到「8位日期 / 8位数字」两种表述）
+- **回归防护**：新增 `src/tests/test_prompt_param_injection.py`（9 项）——①遍历图中所有 `llm_cfg`/`prescreen_llm_cfg` 绑定，AST 解析节点及其 LLM 辅助模块的调用点 payload（支持位置参数与 `up_params=` 关键字），断言模板变量（含 `{% include %}` 片段、sp 也渲染）**全部被注入**；②断言 `doc_slice`/`format_audit`/`cover_extract` 的封面判定的都是 `_cover_flag.cover_enabled`，并对 `true/是/1/yes/y` 与 `false/否/0/no/空` 双向断言；③`doc_slice` 对 6 种 true 系取值断言 `skip_cover=True`；④`validate_code` 8 位日期规则正反用例
+- **验证**：`pytest src/tests` **556 项全通过**（547 → +9）；pyright 0 error；`test_run` 双跑通过（`hasCover="是"` 与 `hasCover="true"` 均正常产出，后者封面审核/封面抽取正确执行，`rptResult` 一致）

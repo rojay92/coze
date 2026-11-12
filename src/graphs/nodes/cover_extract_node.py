@@ -7,6 +7,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CoverExtractInput, CoverExtractOutput
+from graphs.nodes._cover_flag import COVER_ON_VALUES, cover_enabled
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
 
@@ -33,7 +34,8 @@ _COVER_FIELDS: tuple = (
 )
 
 # 入参 hasCover 视为“需要抽封面”的取值（仅 true 系取值才执行抽取）
-_COVER_ON_VALUES: tuple = ("true", "是", "是的", "1", "yes", "y")
+# 口径统一由 _cover_flag 提供，避免同一开关在不同节点出现多种判定
+_COVER_ON_VALUES: tuple = COVER_ON_VALUES
 
 
 def _safe_str(v: Any) -> str:
@@ -49,8 +51,8 @@ def _to_bool(v: Any) -> bool:
 
 
 def _cover_enabled(has_cover: Any) -> bool:
-    """判断入参 hasCover 是否为 true（等于 true 才执行封面抽取）"""
-    return _safe_str(has_cover).strip().lower() in _COVER_ON_VALUES
+    """判断入参 hasCover 是否为 true（等于 true 才执行封面抽取）；口径统一由 _cover_flag.cover_enabled 提供"""
+    return cover_enabled(has_cover)
 
 
 def _pick_cover_source(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -131,11 +133,13 @@ def cover_extract_node(
             coverStatus={"status": "skipped", "message": "报告文本为空，跳过封面抽取", "fieldCount": 0},
         )
 
+    cover_flag: str = _safe_str(state.hasCover).strip()
     try:
         raw: Any = call_review_llm(
             ctx,
             config,
-            {"reportText": head_text, "isCover": _safe_str(state.hasCover).strip()},
+            # 提示词模板变量名为 hasCover（与系统提示词口径一致）；isCover 为历史别名，保留兼容
+            {"reportText": head_text, "hasCover": cover_flag, "isCover": cover_flag},
         )
         if not isinstance(raw, dict) or raw.get("raw"):
             logger.warning(f"封面抽取未返回有效JSON: {str(raw)[:200]}")

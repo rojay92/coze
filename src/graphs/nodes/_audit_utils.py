@@ -211,7 +211,8 @@ def validate_code(rule: str, value: str) -> tuple:
         if not val.lower().startswith(prefix):
             return False, f"编号前缀应为 {prefix.upper()}，实际为 {val}"
     # 校验是否包含规范描述的位数（含 8 位日期）
-    if "8位日期" in rule or re.search(r"\d{8}", " ".join(rule)):
+    # 注意：必须直接在规则原文上匹配——" ".join(rule) 会把字符串按字符拆开，导致 \d{8} 永不命中
+    if "8位日期" in rule or re.search(r"\d{8}", rule):
         if not re.search(r"\d{8}", val):
             return False, f"{val} 缺少 8 位日期，不符合编码规则"
     return True, f"{val} 符合编码规则"
