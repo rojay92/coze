@@ -81,9 +81,9 @@ def test_build_chunked_payload_moves_page_into_summary():
     """页码并入 summary，不再单列 page/pages 字段"""
     chunk_items = [_item("委托单位", "3", "1-6", "家具城C座委托单位处内容残缺")]
     payload = _build_chunked_payload(chunk_items, [], {"scanned_chunks": 1})
-    item = read_items(payload)[0]
-    assert set(item) == {"aNo", "field", "type", "match", "summary"}
-    assert "（第3页）" in item["summary"]
+    detail = payload["details"][0]
+    assert set(detail) == {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
+    assert "（第3页）" in detail["reviewValue"]
 
 
 def test_build_chunked_payload_keeps_count_info_in_summary():
@@ -98,9 +98,9 @@ def test_build_chunked_payload_keeps_count_info_in_summary():
         "details": [{"page": "2"}, {"page": "5"}, {"page": "9"}],
     }
     payload = _build_chunked_payload([merged_item], [], {"scanned_chunks": 1})
-    item = read_items(payload)[0]
-    assert set(item) == {"aNo", "field", "type", "match", "summary"}
-    assert "共 3 处" in item["summary"]
+    detail = payload["details"][0]
+    assert set(detail) == {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
+    assert "共 3 处" in detail["reviewValue"]
 
 
 def test_issue_reduce_node_merges_field_and_language():

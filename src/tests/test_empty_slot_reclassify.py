@@ -87,9 +87,8 @@ def test_payload_reports_format_issue_not_missing_field() -> None:
         ],
     }
     payload = _to_content_payload(result, _empty_slot_items(_TEXT))
-    items = read_items(payload)
+    details = payload["details"]
     assert payload["status"] == "不通过"
-    assert len(items) == 1
-    assert items[0]["type"] == "格式异常"
-    assert items[0]["field"] == "空括号/空项"
-    assert items[0]["type"] != "字段缺失"
+    assert len(details) == 1
+    assert details[0]["reviewContent"] == "格式异常"
+    assert "空括号/空项" in details[0]["reviewValue"]

@@ -123,8 +123,8 @@ def test_payload_keeps_only_rule_conclusion_for_page_continuity() -> None:
         ]
     }
     payload = _to_content_payload(model_result, extra_items=_rule_based_items(report), table_fields={})
-    items = read_items(payload)
-    joined = " ".join(str(item.get("summary", "")) for item in items)
+    details = payload["details"]
+    joined = " ".join(str(detail.get("reviewValue", "")) for detail in details)
     # 模型同源结论被丢弃，只剩规则的一条
     assert "第16页缺失" not in joined
     # 规则结论保留（含重号/缺号）
@@ -132,8 +132,8 @@ def test_payload_keeps_only_rule_conclusion_for_page_continuity() -> None:
     # 书写形式与内容级连续性保留
     assert "被拆断" in joined
     assert "第3章与第4章之间" in joined
-    type_names = [str(item.get("type", "")) for item in items]
-    assert type_names.count("页码异常") == 2
+    kinds = [str(detail.get("reviewContent", "")) for detail in details]
+    assert kinds.count("页码异常") == 1
 
 
 def test_prompt_single_owner_wording() -> None:

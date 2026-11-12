@@ -115,7 +115,7 @@ def test_true_missing_still_fails_without_residual_signal():
     clean_quality["pages"][0]["flags"] = []
     clean_quality["suspect_pages"] = []
     payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=clean_quality)
-    items = read_items(payload)
-    assert len(items) == 1
-    assert items[0]["match"] == "不通过"
-    assert "空括号" in items[0]["summary"]
+    details = payload["details"]
+    assert len(details) == 1
+    assert details[0]["subStatus"] == "不通过"
+    assert "空括号" in details[0]["reviewValue"]

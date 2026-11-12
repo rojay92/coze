@@ -127,9 +127,9 @@ def test_to_content_payload_keeps_rule_page_item() -> None:
         }
     ]
     payload = _to_content_payload(result, rule_items)
-    page_items = [item for item in read_items(payload) if item["type"] == "页码异常"]
+    page_items = [d for d in payload["details"] if d["reviewContent"] == "页码异常"]
     assert len(page_items) == 1
-    assert "页码标注与实际页序不一致" in str(page_items[0]["summary"])
+    assert "页码标注与实际页序不一致" in page_items[0]["reviewValue"]
 
 
 def test_non_enum_page_type_drift_merges() -> None:
@@ -209,11 +209,10 @@ def test_to_content_payload_keeps_real_page_issue_and_drops_order_noise() -> Non
         ],
     }
     payload = _to_content_payload(result)
-    items = read_items(payload)
-    assert len(items) == 1
-    assert items[0]["type"] == "页码异常"
-    assert items[0]["aNo"] == 1
-    assert "顺序" not in str(items[0]["summary"])
+    details = payload["details"]
+    assert len(details) == 1
+    assert details[0]["reviewContent"] == "页码异常"
+    assert "顺序" not in str(details[0]["reviewValue"])
 
 
 def test_body_problem_mentioning_total_pages_not_merged() -> None:

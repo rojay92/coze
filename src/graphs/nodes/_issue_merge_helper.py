@@ -20,8 +20,8 @@ from typing import Any, Dict, List, Tuple
 LANG_MERGE_TYPES: Tuple[str, ...] = ("错别字",)
 # 聚合后 field 的展示名
 LANG_FIELD_LABELS: Dict[str, str] = {"错别字": "错别字"}
-# 摘要中最多列出的处数
-MAX_DETAILS_IN_SUMMARY = 10
+# 摘要中最多列出的处数（已取消截断：审核结果需逐条列出，不再省略）
+MAX_DETAILS_IN_SUMMARY = 0
 # 跨类型重复抑制：同一处文字已按「错别字」上报时，这些类型不再重复上报
 CROSS_TYPE_SUPPRESS_TYPES: Tuple[str, ...] = ("语句不通",)
 # 语病条目引用原文的长度上限：超过则可能是独立语病，不做抑制（防过抑制）
@@ -450,7 +450,8 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         raw_pages: List[str] = [str(item.get("page", "") or "").strip() for item in normalized]
         page_numbers: List[int] = sorted({int(page) for page in raw_pages if page.isdigit()})
         pieces: List[str] = []
-        for detail in details[:MAX_DETAILS_IN_SUMMARY]:
+        # 逐条全量列出（不截断、不省略），保证下游 reviewValue 能看到全部问题
+        for detail in details:
             wrong = str(detail.get("wrong", "") or "")
             right = str(detail.get("right", "") or "")
             piece = f"{wrong}→{right}" if wrong and right else str(detail.get("summary", ""))
@@ -459,8 +460,6 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 piece = f"{piece}（第{page_text}页）"
             pieces.append(piece)
         summary = f"全文发现 {len(details)} 处{type_name}：" + "、".join(pieces)
-        if len(details) > MAX_DETAILS_IN_SUMMARY:
-            summary += f" 等 {len(details)} 处"
         span = _page_span(page_numbers, [page for page in raw_pages if page])
         merged.append(
             {

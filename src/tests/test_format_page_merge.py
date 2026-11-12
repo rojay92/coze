@@ -48,11 +48,14 @@ def test_merge_layer_collapses_model_per_page_items():
         ],
     }
     result = _to_content_payload(payload)
-    items = read_items(result)
-    assert len(items) == 1
-    assert items[0]["field"] == "页码"
-    assert items[0]["aNo"] == 1
-    assert "共10处" in items[0]["summary"]
+    details = result["details"]
+    assert len(details) == 1
+    assert details[0]["reviewContent"] == "页码异常"
+    # 页范围与每页明细全量保留在 reviewValue 中（合并成 1 条，不省略）
+    assert "共10处" in details[0]["reviewValue"]
+    assert "涉及正文第1-10页" in details[0]["reviewValue"]
+    assert "本页实际为第1页" in details[0]["reviewValue"]
+    assert "本页实际为第10页" in details[0]["reviewValue"]
 
 
 def test_merge_layer_keeps_distinct_types():
@@ -65,7 +68,7 @@ def test_merge_layer_keeps_distinct_types():
         ],
     }
     result = _to_content_payload(payload)
-    items = read_items(result)
-    assert len(items) == 2
-    assert {item["type"] for item in items} == {"页码异常", "章节缺失"}
-    assert [item["aNo"] for item in items] == [1, 2]
+    details = result["details"]
+    assert len(details) == 2
+    assert {d["reviewContent"] for d in details} == {"页码异常", "章节缺失"}
+    assert [d["index"] for d in details] == [1, 2]

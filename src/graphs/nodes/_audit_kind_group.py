@@ -7,7 +7,10 @@
     不论是否通过都要列出；同一审核项下的多处问题合并到该条 summary 内
     （例如多处错别字只占「错别字」1 条）。
 
-约定（本模块对外唯一入口 group_audit_kinds）：
+约定（本模块对外入口）：
+    - group_audit_kinds：通用归并（默认 13 类、count 风格，用于 rptContextAudit）；
+    - build_content_audit_payload：报告文档内容格式审核（rptContentAudit）专用，11 类、
+      detail 风格：reviewContent=审核项、reviewValue=该审核项下全部具体结果、summary=结论说明。
     - details 固定 13 条，顺序见 KIND_ORDER，index 从 1 连续；
     - 未命中的审核项：reviewValue="未发现"、subStatus="通过"、summary="未发现该类问题"；
     - 命中的审核项：reviewValue="发现 N 处"、subStatus="不通过"（含待确认项时可为"待确认"），
@@ -36,7 +39,27 @@ KIND_ORDER: Tuple[str, ...] = (
     "其他",
 )
 
+# 报告文档内容格式审核维度的固定 label（与 format_audit_node.CONTENT_AUDIT_LABEL 保持一致）
+CONTENT_AUDIT_LABEL: str = "报告文档内容格式审核"
+
 _KIND_SET = set(KIND_ORDER)
+
+# 报告文档内容格式审核（rptContentAudit）对外展示的审核项清单（固定顺序）。
+# 该维度不判定「字段不一致」「编号不一致」（分别属数据一致性、报告编号维度），故裁掉这两类：
+# 兜底时归入「其他」，保证 reviewContent 只出现下列 11 类之一。
+CONTENT_KIND_ORDER: Tuple[str, ...] = (
+    "字段缺失",
+    "页眉页脚异常",
+    "页码异常",
+    "章节缺失",
+    "章节序号异常",
+    "内容不连续",
+    "格式异常",
+    "错别字",
+    "语句不通",
+    "逻辑矛盾",
+    "其他",
+)
 
 # reviewValue 关键字 → 审核项（按顺序匹配，命中即止；顺序即优先级）
 _KEYWORD_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -105,34 +128,85 @@ def _build_summary(summaries: List[str]) -> str:
     return f"{prefix}{head}"[:_MAX_SUMMARY_LEN]
 
 
-def group_audit_kinds(payload: Any, label: str) -> Dict[str, Any]:
-    """把审核条目按审核项归并为固定 13 条明细（不论是否通过都输出）
+def _build_detail_value(hits: List[Dict[str, str]]) -> str:
+    """把同一审核项下的**全部**问题按「定位：表现」逐条列出（不省略、不截断、仅去重重复文本）"""
+    parts: List[str] = []
+    for hit in hits:
+        desc: str = _clean(hit.get("summary") or "")
+        field: str = _clean(hit.get("field") or "")
+        if field and desc:
+            text: str = f"{field}：{desc}"
+        else:
+            text = field or desc
+        if text and text not in parts:
+            parts.append(text)
+    if not parts:
+        return "存在该类问题（未提供具体说明）"
+    return "；".join(parts)
+
+
+def _build_detail_summary(kind: str, hits: List[Dict[str, str]]) -> str:
+    """该审核项的结论说明（问题处数 + 待确认数 + 处置要求）"""
+    total: int = len(hits)
+    pending: int = sum(1 for hit in hits if str(hit.get("state") or "") == "pending")
+    if pending:
+        return f"发现 {total} 处{kind}，其中 {pending} 处待人工确认，需修订后复核"
+    return f"发现 {total} 处{kind}，需修订后复核"
+
+
+def group_audit_kinds(
+    payload: Any,
+    label: str,
+    kinds: Tuple[str, ...] = KIND_ORDER,
+    value_style: str = "count",
+) -> Dict[str, Any]:
+    """把审核条目按审核项归并为固定条数的明细
 
     Args:
-        payload: 报告基础信息审核原始结果（dict，或含 details / non_compliant_items 的对象）
-        label: 输出 label，如「报告基础信息审核」
+        payload: 审核原始结果（dict，或含 details / non_compliant_items 的对象）
+        label: 输出 label，如「报告文档内容格式审核」
+        kinds: 审核项清单（顺序即 details 顺序）；默认 13 类，内容格式审核传 11 类子集
+        value_style:
+            - "count"（默认）：reviewValue="未发现"/"发现 N 处"，summary=最多列 3 处明细；
+              未命中的审核项也输出一行（固定条数，前端表格直出）
+            - "detail"：reviewValue=该审核项下**全部**问题明细（"定位：表现"，不省略），
+              summary=结论说明；**只输出命中的审核项**（未命中不占行）
 
     Returns:
-        {"label": ..., "status": 通过/不通过/待确认, "details": [13 条]}
+        {"label": ..., "status": 通过/不通过/待确认/空串, "details": [...]}
     """
+    kind_order: Tuple[str, ...] = tuple(kinds) if kinds else KIND_ORDER
+    kind_set: set = set(kind_order)
+    detail_mode: bool = value_style == "detail"
     # 「含 status 键的空串」是有效性短路的「未执行」空结论，原样透出不参与归并
     if isinstance(payload, dict) and "status" in payload and not str(payload.get("status", "") or "").strip():
         return {"label": label, "status": "", "details": []}
     items = read_items(payload)
-    buckets: Dict[str, List[Dict[str, str]]] = {kind: [] for kind in KIND_ORDER}
+    buckets: Dict[str, List[Dict[str, str]]] = {kind: [] for kind in kind_order}
     for item in items:
         state = _item_state(item)
         if state == "pass":
             continue
-        buckets[_resolve_kind(item)].append(
-            {"state": state, "summary": str(item.get("summary") or "")}
+        kind: str = _resolve_kind(item)
+        if kind not in kind_set:
+            kind = "其他" if "其他" in kind_set else kind_order[-1]
+        buckets[kind].append(
+            {
+                "state": state,
+                "summary": str(item.get("summary") or ""),
+                "field": str(item.get("field") or ""),
+            }
         )
 
     details: List[Dict[str, Any]] = []
     status = "通过"
-    for index, kind in enumerate(KIND_ORDER, 1):
+    index = 0
+    for kind in kind_order:
         hits = buckets[kind]
         if not hits:
+            if detail_mode:
+                continue
+            index += 1
             details.append(
                 {
                     "index": index,
@@ -143,14 +217,17 @@ def group_audit_kinds(payload: Any, label: str) -> Dict[str, Any]:
                 }
             )
             continue
+        index += 1
         kind_state = "不通过" if any(hit["state"] == "fail" for hit in hits) else "待确认"
         details.append(
             {
                 "index": index,
                 "reviewContent": kind,
-                "reviewValue": f"发现 {len(hits)} 处",
+                "reviewValue": _build_detail_value(hits) if detail_mode else f"发现 {len(hits)} 处",
                 "subStatus": kind_state,
-                "summary": _build_summary([hit["summary"] for hit in hits]),
+                "summary": _build_detail_summary(kind, hits)
+                if detail_mode
+                else _build_summary([hit["summary"] for hit in hits]),
             }
         )
         if kind_state == "不通过":
@@ -168,3 +245,35 @@ def group_audit_kinds(payload: Any, label: str) -> Dict[str, Any]:
         status = ""
 
     return {"label": label, "status": status, "details": details}
+
+
+def build_content_audit_payload(
+    items: Any,
+    status: str = "",
+    label: str = CONTENT_AUDIT_LABEL,
+) -> Dict[str, Any]:
+    """报告文档内容格式审核（rptContentAudit）出口：把逐处问题按 11 类审核项归并
+
+    对外契约：
+        - reviewContent：审核项，11 类枚举之一（CONTENT_KIND_ORDER）；
+        - reviewValue：该审核项下的**全部**具体审核结果，逐条「定位：表现」用「；」连接，
+          不省略、不截断（仅去掉完全重复的文本）；
+        - summary：该审核项的结论说明（发现 N 处 / 其中 K 处待人工确认 / 需修订后复核）；
+        - 只输出命中的审核项，index 从 1 连续；顶层 status 存在不通过 → 不通过，
+          仅待确认 → 待确认，否则通过；status 为空串表示上游未产出结论，原样透出空结论。
+
+    Args:
+        items: 归并前的逐处问题列表（保留原始 match 语义，待确认不会被归一为通过而丢失）
+        status: 上游结论（通过/不通过/待确认/空串）
+        label: 输出 label
+
+    Returns:
+        {"label": ..., "status": ..., "details": [...]}
+    """
+    raw_items: List[Any] = list(items) if isinstance(items, (list, tuple)) else []
+    return group_audit_kinds(
+        {"details": raw_items, "status": str(status or "").strip()},
+        label,
+        kinds=CONTENT_KIND_ORDER,
+        value_style="detail",
+    )

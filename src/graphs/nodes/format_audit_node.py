@@ -19,7 +19,8 @@ from graphs.nodes._number_claim_guard import (
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
-from graphs.nodes._audit_item_schema import read_items, to_payload
+from graphs.nodes._audit_item_schema import read_items
+from graphs.nodes._audit_kind_group import build_content_audit_payload
 from graphs.nodes._validity_flag import FLAG_NOT_FOUND, read_flag_status
 
 # rptContentAudit 对外展示名（画布/汇总按 label 展示）
@@ -557,7 +558,11 @@ def _merge_empty_slot_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
         "field": _EMPTY_SLOT_FIELD,
         "match": "不通过",
         "type": _EMPTY_SLOT_TYPE,
-        "summary": f"共{len(group)}处空括号/空项{_page_ref_hint(pages)}，如{heads[0] if heads else '模板占位未填写'}",
+        # 全量列出每处空项明细，不省略
+        "summary": (
+            f"共{len(group)}处空括号/空项{_page_ref_hint(pages)}"
+            + (f"：{'；'.join(heads)}" if heads else "：模板占位未填写")
+        ),
     }
     merged.insert(insert_at if insert_at is not None else len(merged), empty_slot)
     return merged
@@ -1565,12 +1570,12 @@ def _page_number_items(text: str) -> List[Dict[str, str]]:
     duplicates, missing = _sequence_defects(sequence)
     if wrong:
         expected_pages = [pair[0] for pair in wrong]
-        first_expected, first_printed = wrong[0]
         span = _page_span_text(expected_pages)
-        summary = (
-            f"共{len(wrong)}处，涉及正文第{span}页，"
-            f"如正文第{first_expected}页标为第{first_printed}页（应为第{first_expected}页）"
+        # 全量列出每处标错，不省略
+        detail = "；".join(
+            f"正文第{e}页标为第{p}页（应为第{e}页）" for e, p in wrong
         )
+        summary = f"共{len(wrong)}处，涉及正文第{span}页：{detail}"
         # 标错会连带产生重号/缺号，属同一处缺陷的不同表现：合并进同一条摘要，避免重复计数
         side_effects: List[str] = []
         if duplicates:
@@ -1899,7 +1904,8 @@ def _merge_summary(group: List[Dict[str, Any]]) -> str:
         if _COUNTED_SUMMARY_RE.match(head) and "涉及正文第" in head:
             return head
     pages = _collect_page_refs(group)
-    return f"共{len(group)}处{_page_ref_hint(pages)}，如{heads[0]}"
+    # 全量列出每处明细，不省略（仅以首条示例会丢失其余问题）
+    return f"共{len(group)}处{_page_ref_hint(pages)}：{'；'.join(heads)}"
 
 
 def _collapse_repeated_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -2129,7 +2135,7 @@ def _to_content_payload(
     # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
     status = _status_with_pending(raw_status, unique_items)
     # 对外结构：label + status(仅通过/不通过) + details[index/reviewContent/reviewValue/subStatus/summary]
-    return to_payload(slim_audit_items(unique_items), status, CONTENT_AUDIT_LABEL)
+    return build_content_audit_payload(slim_audit_items(unique_items), status, CONTENT_AUDIT_LABEL)
 
 
 def _key_text(value: Any) -> str:
@@ -2243,7 +2249,7 @@ def _build_chunked_payload(
         status = "待确认"
     else:
         status = "通过"
-    payload = to_payload(slim_audit_items(items), status, CONTENT_AUDIT_LABEL)
+    payload = build_content_audit_payload(slim_audit_items(items), status, CONTENT_AUDIT_LABEL)
     if failed_chunks > 0:
         # 覆盖不完整的信息以诊断字段留存，不影响 status 取值
         payload["partial_scan"] = True
@@ -2350,7 +2356,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             "文档内容格式审核：报告缺失或未解析出有效内容（文本 %d 字符），跳过审核",
             len(report_text.strip()),
         )
-        payload: Dict[str, Any] = to_payload([], "通过", CONTENT_AUDIT_LABEL)
+        payload: Dict[str, Any] = build_content_audit_payload([], "通过", CONTENT_AUDIT_LABEL)
         return FormatAuditOutput(
             rptContentAudit=json.dumps(payload, ensure_ascii=False),
             InvalidRpt=invalid_flag,
@@ -2389,7 +2395,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
             dict(state.reportCandidates) if isinstance(state.reportCandidates, dict) else {},
         )
         logger.info(
-            "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规项=%d",
+            "文档内容格式审核完成（分片模式）: 覆盖 %d 片 / 共 %s 片, status=%s, 非合规审核项=%d",
             scanned_chunks,
             scan_coverage.get("total_chunks", ""),
             payload.get("status"),
@@ -2441,7 +2447,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         payload["error"] = f"大模型调用失败：{llm_error}"
 
     logger.info(
-        "文档内容格式审核完成: status=%s, 非合规项=%d",
+        "文档内容格式审核完成: status=%s, 非合规审核项=%d",
         payload.get("status"),
         len(payload.get("details", [])),
     )

@@ -539,7 +539,7 @@ def _merge_content_audit(
     # 1. 取格式审核的审核明细
     format_items: List[Dict[str, Any]] = _content_items(rpt_content_payload)
 
-    # 2. 解析上下文一致性审核 JSON（格式与 rptContentAudit 一致：non_compliant_items + status）
+    # 2. 解析上下文一致性审核 JSON（格式与 rptContentAudit 一致：details / non_compliant_items + status，由 read_items 兼容解析）
     context_payload: Dict[str, Any] = _parse_content_audit(rpt_context_audit_raw)
     context_items: List[Dict[str, Any]] = _content_items(context_payload)
 

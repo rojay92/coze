@@ -148,7 +148,11 @@ def test_content_audit_payload_uses_new_schema() -> None:
     assert payload["label"] == "报告文档内容格式审核"
     _detail_keys(payload)
     assert payload["status"] == "不通过"
-    assert payload["details"][0]["reviewContent"] == "页码"
+    detail = payload["details"][0]
+    assert detail["reviewContent"] == "页码异常"
+    assert detail["subStatus"] == "不通过"
+    assert "全文总页数写的是251" in detail["reviewValue"]
+    assert "发现 1 处页码异常" in detail["summary"]
 
 
 def test_content_audit_payload_accepts_legacy_model_output() -> None:
@@ -167,8 +171,9 @@ def test_content_audit_payload_accepts_legacy_model_output() -> None:
     }
     payload = _to_content_payload(result)
     _detail_keys(payload)
-    assert payload["details"][0]["reviewContent"] == "页眉页脚"
-    assert payload["details"][0]["reviewValue"] == "页眉页脚异常"
+    detail = payload["details"][0]
+    assert detail["reviewContent"] == "页眉页脚异常"
+    assert "正文第150页页脚单位名与正文不一致" in detail["reviewValue"]
 
 
 # ---------------- 报告上下文一致性审核 ----------------
