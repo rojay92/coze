@@ -12,10 +12,12 @@
                   "summary": "说明"}]}
 
 判定口径：
-1. details 行 = coverData 中**实际抽到的字段**（排除 isCover/coverMessage），按固定字段顺序连续编号；
-2. LIMS 侧未取到该字段（limsCoverData 为空或缺该键）→ 该项 subStatus 为空字符串；
-3. 两侧均有值 → 归一化后相等为「一致」，否则「不一致」；
-4. 整体结论：limsCoverData 为空（LIMS 未取到数据）或报告侧未抽到字段 → ""（未完成比对）；
+1. details **列出全部 13 个封面项**（固定顺序连续编号），不论结论是一致/不一致/空字符串，均不过滤；
+   仅当报告侧一个封面字段都没抽到时，details 为空数组（无可列项）；
+2. 报告侧未抽到该字段 → 该项 subStatus 为空字符串，rptReviewValue 为空；
+3. LIMS 侧未取到该字段（limsCoverData 为空或缺该键 / LIMS 不提供该字段）→ 该项 subStatus 为空字符串；
+4. 两侧均有值 → 归一化后相等为「一致」，否则「不一致」；
+5. 整体结论：limsCoverData 为空（LIMS 未取到数据）或无明细行 → ""（未完成比对）；
    存在不一致 → 不通过；其余 → 通过。
 """
 import json
@@ -115,14 +117,24 @@ def _detail_row(
 
 
 def _build_details(cover_data: Dict[str, Any], lims_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """按 coverData 实际抽到的字段逐项比对 LIMS 数据"""
+    """列出全部封面项逐项比对 LIMS 数据（不论结论是否通过，均不省略）"""
+    if not any(_value_of(cover_data, (cover_key, label)) for cover_key, label, _ in _FIELD_SPECS):
+        # 报告侧未抽到任何封面字段：输出空 details，整体结论也是空字符串
+        return []
     rows: List[Dict[str, Any]] = []
     for cover_key, label, lims_key in _FIELD_SPECS:
         cover_value: str = _value_of(cover_data, (cover_key, label))
-        if not cover_value:
-            # 报告封面未抽到该字段：不产出明细行（只看已抽到的字段）
-            continue
         lims_value: str = _value_of(lims_data, (lims_key, label)) if lims_key else ""
+        if not cover_value:
+            lims_hint: str = f"，LIMS 为「{lims_value}」" if lims_value else ""
+            rows.append(_detail_row(
+                label,
+                "",
+                lims_value,
+                "",
+                f"报告封面未提取到「{label}」{lims_hint}，无法比对",
+            ))
+            continue
         if not lims_value:
             rows.append(_detail_row(
                 label,
@@ -182,7 +194,7 @@ def cover_audit_node(
 ) -> CoverAuditOutput:
     """
     title: 报告封面内容审核
-    desc: 纯代码节点（不调用大模型）：把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 以 coverData 中实际抽到的字段为行（reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可直接比对，其余字段 LIMS 未提供），两侧均有值时判「一致/不一致」；LIMS 未取到该字段时该项结论为空字符串，limsCoverData 为空（含入参声明无封面、接口失败、报告未抽到字段）时整体结论为空字符串。
+    desc: 纯代码节点（不调用大模型）：把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 固定列出全部 13 个封面项（不论一致/不一致/空结论都不省略，reviewContent 为字段中文名；仅当报告侧未抽到任何封面字段时 details 为空数组），reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可映射比对，其余字段 LIMS 未提供；两侧均有值且相等判「一致」、不等判「不一致」，任一侧无值（报告未抽到 / LIMS 未取到）时该项结论为空字符串；limsCoverData 为空（含声明无封面、接口失败）或无明细行时整体结论为空字符串，存在不一致判「不通过」，否则「通过」。
     integrations: 无
     """
     ctx = runtime.context

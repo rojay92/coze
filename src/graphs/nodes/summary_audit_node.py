@@ -7,7 +7,13 @@ from typing import Dict, Any, List, Tuple
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
-from graphs.nodes._audit_item_schema import item_is_fail, keep_fail_only, read_items, to_payload
+from graphs.nodes._audit_item_schema import (
+    item_is_diff,
+    item_is_fail,
+    keep_fail_only,
+    read_items,
+    to_payload,
+)
 from graphs.nodes._file_item import (
     build_grouped_result,
     collapse_grouped_payload,
@@ -278,10 +284,10 @@ def _cover_items(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _cover_issues(payload: Dict[str, Any]) -> List[str]:
-    """封面内容审核问题清单：只统计 subStatus=不一致 的条目（一致项不计入问题）"""
+    """封面内容审核问题清单：只统计 subStatus=不一致 的条目（一致/空结论均不计入问题）"""
     issues: List[str] = []
     for item in _cover_items(payload):
-        if not item_is_fail(item):
+        if not item_is_diff(item):
             continue
         text = _item_text(item)
         if text:

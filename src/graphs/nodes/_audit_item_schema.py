@@ -77,8 +77,17 @@ def _text(item: Dict[str, Any], *keys: str) -> str:
 
 
 def item_is_fail(item: Dict[str, Any]) -> bool:
-    """条目是否为不通过/不一致（兼容 subStatus / match 两种写法）"""
+    """条目是否为不通过/不一致（兼容 subStatus / match 两种写法）
+
+    注意：历史结构（non_compliant_items）里空结论代表「不合格条目」，按不通过处理；
+    需要区分「空结论=未比对」的比对型契约（封面审核）请使用 item_is_diff。
+    """
     return normalize_sub_status(_text(item, "subStatus", "match")) == SUB_FAIL
+
+
+def item_is_diff(item: Dict[str, Any]) -> bool:
+    """比对型条目是否明确为「不一致」（空结论不算不一致，用于封面审核等可缺数据场景）"""
+    return normalize_sub_status(_text(item, "subStatus", "match"), allow_empty=True) == SUB_FAIL
 
 
 def is_match_style(payload: Any) -> bool:
@@ -155,16 +164,20 @@ def to_details(items: List[Dict[str, Any]], match_style: bool = False) -> List[D
     for item in items:
         if not isinstance(item, dict):
             continue
-        failed: bool = normalize_sub_status(_text(item, "subStatus", "match")) == SUB_FAIL
+        sub_status: str = normalize_sub_status(_text(item, "subStatus", "match"), allow_empty=True)
+        failed: bool = sub_status == SUB_FAIL
         entry: Dict[str, Any] = {
             "index": len(details) + 1,
             "reviewContent": _text(item, "reviewContent", "field"),
             "reviewValue": _text(item, "reviewValue", "type"),
         }
         if match_style:
-            # 比对型契约（封面审核）需保留 rptReviewValue 等扩展字段
+            # 比对型契约（封面审核）需保留 rptReviewValue 等扩展字段，空结论保持空字符串
             entry.update(_extra_fields(item))
-            entry["subStatus"] = MATCH_DIFF if failed else MATCH_SAME
+            if not sub_status:
+                entry["subStatus"] = ""
+            else:
+                entry["subStatus"] = MATCH_DIFF if failed else MATCH_SAME
         else:
             entry["subStatus"] = SUB_FAIL if failed else SUB_PASS
         entry["summary"] = _text(item, "summary", "Summary")

@@ -1123,3 +1123,12 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **下游适配**：`summary_audit` 的 `_cover_status()` 空结论返回空字符串，`cover_dim` 增 `uncompared`，`_dim_status()` 空结论展示为 `""`、`_dim_text()` 展示「未比对：LIMS 系统未获取到封面数据或报告未提取到封面字段」（不计问题数、不计待确认）；`evidence_guard` 新增 `_cover_has_diff()`，封面无「不一致」条目时原样透传（避免把空结论改写成一致/通过）。
 - **测试**：删除 `test_cover_required_fields.py`（必填字段规则已废弃），新增 `test_cover_audit_compare.py`（7 个用例：全一致/值不一致/LIMS 缺字段/LIMS 为空/未抽到字段不产出行/LIMS 不提供字段/报告缺字段不再判不通过）；`test_missing_data_pending.py` 两个封面用例改为断言 `status=""`、`details==[]`。
 - **验证**：`pytest src/tests` 558 项全通过；`test_run` 两轮（hasCover=true：LIMS 返回 `reportCode` 一致、`sampleName` 为空结论、整体通过；hasCover=false：`{"status":"","details":[]}`，全流程 0 类问题）。
+
+### 2026-02 调整：rptCoverAudit 的 details 全量列出 + 空结论不计问题
+
+- **背景**：赵丽补充要求——`rptCoverAudit` 的 `details` 必须**列出所有项，不管是否通过**（不得按一致/不一致过滤）。
+- **`cover_audit_node._build_details()`**：改为固定遍历 `_FIELD_SPECS` 全部 13 项；报告侧未抽到的字段也出行（`rptReviewValue=""`、`subStatus=""`、summary「报告封面未提取到「X」，无法比对」）；仅当报告侧一个封面字段都没抽到时返回空 details（`status=""`）。行序/index 与 13 项顺序一致，`subStatus ∈ {一致, 不一致, ""}`。
+- **`_audit_item_schema`**：新增 `item_is_diff()`（`allow_empty=True`，空结论不算不一致），`to_details(match_style=True)` 保留空结论（不再被写成「不一致」）；`item_is_fail()` 语义保持原样（历史 `non_compliant_items` 空结论仍视为不合格，避免影响内容审核等维度）。
+- **`summary_audit._cover_issues()`**：改用 `item_is_diff()`，只有「不一致」计入问题，空结论不再被算成问题（此前 13 项里 12 项空结论会被误报为 12 类问题）。
+- **测试**：`test_cover_audit_compare.py` 改为断言 13 项全量、含「只抽到报告编号时其余 12 项仍列出」「LIMS 为空时 13 项 subStatus 全为空」等用例。
+- **验证**：`pytest src/tests` 559 项全通过；`test_run`（hasCover=true）`details` 输出 13 项、`status=通过`、整体 `rptResult` 为「四类审核全部通过（共 0 类问题）」。

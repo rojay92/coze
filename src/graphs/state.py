@@ -430,7 +430,7 @@ class CoverAuditInput(BaseModel):
 
 class CoverAuditOutput(BaseModel):
     """封面内容审核节点输出"""
-    rptCoverAudit: str = Field(..., description="封面内容审核结果（JSON 字符串，label=报告封面审核；status(通过/不通过/空字符串) + details[index,reviewContent(字段中文名),reviewValue(LIMS 值),rptReviewValue(封面值),subStatus(一致/不一致/空字符串),summary]）")
+    rptCoverAudit: str = Field(..., description="封面内容审核结果（JSON 字符串，label=报告封面审核；status(通过/不通过/空字符串) + details 固定列出全部 13 个封面项、不论是否一致都保留[index,reviewContent(字段中文名),reviewValue(LIMS 值),rptReviewValue(封面值),subStatus(一致/不一致/空字符串),summary]；仅报告侧未抽到任何封面字段时 details 为空数组）")
 
 
 class FormatAuditInput(BaseModel):
