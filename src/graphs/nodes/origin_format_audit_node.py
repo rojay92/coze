@@ -18,6 +18,7 @@ from graphs.nodes.format_audit_node import _infer_type, _normalize_match
 from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._audit_item_schema import read_items, to_payload
+from graphs.nodes._audit_utils import parse_json_payload, read_invalid_origin_indices
 from graphs.nodes._evidence_guard_helper import drop_absent_blank_items
 
 logger = logging.getLogger(__name__)
@@ -163,12 +164,26 @@ def origin_format_audit_node(
     """
     ctx = runtime.context
 
-    records: List[OriginRecordText] = [item for item in (state.originTexts or []) if item.hasText]
+    # 上游（原始记录侧抽取汇聚节点）已定稿原始记录有效性：整体无效时不审核，原样透传标记
+    invalid_flag: Dict[str, Any] = parse_json_payload(state.InvalidOrigin)
+    if str(invalid_flag.get("status", "") or "").strip() == "0":
+        logger.warning("原始记录整体无效（InvalidOrigin.status=0），跳过原始记录内容格式审核")
+        return OriginFormatAuditOutput(
+            originContextAudit="",
+            InvalidOrigin=state.InvalidOrigin,
+        )
+    invalid_indexes: List[int] = read_invalid_origin_indices(state.InvalidOrigin)
+
+    records: List[OriginRecordText] = [
+        item
+        for item in (state.originTexts or [])
+        if item.hasText and item.fileIndex not in invalid_indexes
+    ]
     if not records:
         logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
         return OriginFormatAuditOutput(
             originContextAudit="",
-            InvalidOrigin='{"status": "0", "message": "未获取到原始记录"}',
+            InvalidOrigin=state.InvalidOrigin or '{"status": "0", "message": "未获取到原始记录"}',
         )
 
     base_map: Dict[int, Dict[str, Any]] = {}
@@ -217,5 +232,6 @@ def origin_format_audit_node(
     }
     return OriginFormatAuditOutput(
         originContextAudit=payload,
-        InvalidOrigin=json.dumps(invalid_group, ensure_ascii=False),
+        # 有效性标记以上游定稿值为准（本节点不再二次判定），上游缺失时回退本节点判定结果
+        InvalidOrigin=state.InvalidOrigin or json.dumps(invalid_group, ensure_ascii=False),
     )

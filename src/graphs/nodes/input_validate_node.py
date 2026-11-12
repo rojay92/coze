@@ -17,7 +17,7 @@ _NO_LY_NAME_RESULT: str = "入参校验未通过：未获取到领域名称（ly
 def input_validate_node(state: InputValidateInput, config: RunnableConfig, runtime: Runtime[Context]) -> InputValidateOutput:
     """
     title: 入参校验
-    desc: 只校验两项必填：reportfiles（报告文件数组非空）与 lyName（去空格非空）。报告文件缺失时写入 InvalidRpt（{"status":"0","message":"未获取到报告文件"}）；领域名称为空时写入 totalResult（「入参校验未通过：未获取到领域名称…」）；两项都缺失则同时写入。不再校验报告份数上限与单份文件 url（允许任意数量报告文件）。任一不通过即终止后续流程（分页连续性由下游分册闸门校验）；hasCover 非必填，报告是否有封面由报告封面抽取节点自行判定。
+    desc: 只校验一项必填：lyName（去空格非空），为空时写入 totalResult（「入参校验未通过：未获取到领域名称…」）并终止流程。reportfiles 缺失时写入 InvalidRpt（{"status":"0","message":"未获取到报告文件"}）但**不终止**，继续进入抽取链路，下游按「只做原始记录日期逻辑审核 + 温湿度逻辑审核 + 原始记录内容格式审核」执行，其余审核维度跳过。hasCover 非必填，报告是否有封面由报告封面抽取节点自行判定。
     """
     _ = config
     _ = runtime
@@ -36,7 +36,7 @@ def input_validate_node(state: InputValidateInput, config: RunnableConfig, runti
     if not ly_name:
         total_result = _NO_LY_NAME_RESULT
 
-    if invalid_rpt or total_result:
+    if not ly_name:
         return InputValidateOutput(
             inputValid=False,
             InvalidRpt=invalid_rpt,
@@ -45,6 +45,6 @@ def input_validate_node(state: InputValidateInput, config: RunnableConfig, runti
 
     return InputValidateOutput(
         inputValid=True,
-        InvalidRpt="",
+        InvalidRpt=invalid_rpt,
         totalResult="",
     )

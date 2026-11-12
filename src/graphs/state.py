@@ -53,6 +53,8 @@ class OriginBaseDataItem(BaseModel):
     fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
     fileName: str = Field(default="", description="原始记录文件名称（由代码写入，不取模型输出）")
     fileData: Dict[str, Any] = Field(default={}, description="该文件抽取出的基础数据（recordNo/engName/sample/testResults/detectionStandards/judgStandards/equipment/testDate/testStartDate/testEndDate/recordDate/archivesName），不含 reportId")
+    valid: bool = Field(default=True, description="该文件是否为有效原始记录：无可读正文，或未抽取出检测数据与样品信息（任一缺失）即为无效")
+    validReason: str = Field(default="", description="判定无效的原因（valid=True 时为空串）")
 
 
 class OriginNoDataItem(BaseModel):
@@ -455,6 +457,7 @@ class OriginFormatAuditInput(BaseModel):
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据抽取结果（按文件分组，供模型参考基本信息；逐份审核）")
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     testName: Optional[str] = Field(default=None, description="检测项目名称（工作流输入参数）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（由原始记录侧抽取汇聚节点定稿）：status=0 时本节点不做审核，直接输出空结论并原样透传该标记；部分 fileItem.itemStatus=0 时仅审核有效文件")
 
 
 class OriginFormatAuditOutput(BaseModel):
@@ -786,6 +789,7 @@ class ReportExtractGroupOutput(BaseModel):
     coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
     numberConflict: dict = Field(default={}, description="编号口径冲突：{reportNo: {cover, text, message}}，封面与正文报告编号归一化后不一致时置位，供汇总阶段提示人工确认")
     ok: bool = Field(default=True, description="汇聚通过标记")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"...\"} 报告文件缺失 / 无可读正文 / 内容不足。由报告侧抽取汇聚节点统一产出，为唯一权威判定")
 
 
 class RecordExtractGroupInput(BaseModel):
@@ -804,6 +808,7 @@ class RecordExtractGroupOutput(BaseModel):
     originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（按文件分组透传，不做合并）")
     originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（按文件分组透传，供温湿度审核使用）")
     originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（按文件分组透传）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1|0\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"x.docx\",\"itemStatus\":\"1|0\",\"itemMessage\":\"\"}]}；逐文件判定（无可读正文，或未抽取出检测数据与样品信息任一缺失即无效），由原始记录侧抽取汇聚节点统一产出")
 
 
 class RecordOriginNoExtractInput(BaseModel):
@@ -982,3 +987,91 @@ class OutputGroupOutput(BaseModel):
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组")
+
+
+class ValidityFilterInput(BaseModel):
+    """有效性过滤节点输入：两个有效性标记 + 报告侧/原始记录侧抽取结果"""
+
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定）")
+    reportText: str = Field(default="", description="报告全文文本")
+    reportData: dict = Field(default={}, description="报告结构化数据")
+    coverData: dict = Field(default={}, description="报告封面抽取结果")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果")
+    reportNo: str = Field(default="", description="报告编号")
+    entrustNo: str = Field(default="", description="委托编号")
+    taskNo: str = Field(default="", description="任务编号")
+    sampleNo: str = Field(default="", description="样品编号")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（按文件分组）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据（按文件分组）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（按文件分组）")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（按文件分组）")
+    standardCodes: list = Field(default=[], description="原始记录检测依据标准编号列表")
+    checkDate: str = Field(default="", description="原始记录检测日期")
+
+
+class ValidityFilterOutput(BaseModel):
+    """有效性过滤节点输出：无效侧输入被置空、无效原始记录文件被剔除（与全局状态同名字段合并）"""
+
+    reportText: str = Field(default="", description="报告全文文本（报告无效时置空）")
+    reportData: dict = Field(default={}, description="报告结构化数据（报告无效时置空）")
+    coverData: dict = Field(default={}, description="报告封面数据（报告无效时置空）")
+    reportNoData: dict = Field(default={}, description="报告侧编号抽取结果（报告无效时置空）")
+    reportNo: str = Field(default="", description="报告编号（报告无效时置空）")
+    entrustNo: str = Field(default="", description="委托编号（报告无效时置空）")
+    taskNo: str = Field(default="", description="任务编号（报告无效时置空）")
+    sampleNo: str = Field(default="", description="样品编号（报告无效时置空）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（剔除无效文件后）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据（剔除无效文件后）")
+    originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（剔除无效文件后）")
+    originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（剔除无效文件后）")
+    standardCodes: list = Field(default=[], description="原始记录标准编号列表（原始记录全部无效时置空）")
+    checkDate: str = Field(default="", description="原始记录检测日期（原始记录全部无效时置空）")
+
+
+class ValidityShortcutInput(BaseModel):
+    """有效性收口节点输入：两个有效性标记 + 全部审核结论字段"""
+
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串，含 fileItem 级判定）")
+    rptCoverAudit: str = Field(default="", description="报告封面审核结果")
+    rptNoAudit: str = Field(default="", description="报告编号合规性审核结果")
+    rptStdAudit: str = Field(default="", description="标准有效性审核结果")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果")
+    rptDataAudit: str = Field(default="", description="报告结果一致性审核结果")
+    rptContextAudit: str = Field(default="", description="报告基础信息审核结果")
+    rptDevAudit: str = Field(default="", description="仪器有效性审核结果")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果")
+    originNoAudit: str = Field(default="", description="原始记录编号合规性审核结果")
+    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果")
+    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果")
+    originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果")
+    originTepAudit: str = Field(default="", description="温湿度逻辑审核结果")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果")
+    entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果")
+
+
+class ValidityShortcutOutput(BaseModel):
+    """有效性收口节点输出：不在执行范围内的维度统一改写为空结论（label + status="" + details=[]），格式与原审核结果一致，不新增任何属性"""
+
+    rptCoverAudit: str = Field(default="", description="报告封面审核结果（跳过时为空结论 JSON）")
+    rptNoAudit: str = Field(default="", description="报告编号合规性审核结果（跳过时为空结论 JSON）")
+    rptStdAudit: str = Field(default="", description="标准有效性审核结果（跳过时为空结论 JSON）")
+    rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（跳过时为空结论 JSON）")
+    rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（跳过时为空结论 JSON）")
+    rptContextAudit: str = Field(default="", description="报告基础信息审核结果（跳过时为空结论 JSON）")
+    rptDevAudit: str = Field(default="", description="仪器有效性审核结果（跳过时为空结论 JSON）")
+    rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（跳过时为空结论对象）")
+    originNoAudit: str = Field(default="", description="原始记录编号合规性审核结果（跳过时为空结论 JSON）")
+    originStdAudit: str = Field(default="", description="原始记录检测标准一致性审核结果（跳过时为空结论 JSON）")
+    originContextAudit: str = Field(default="", description="原始记录内容格式审核结果（跳过时为空结论 JSON）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（跳过时为空结论 JSON）")
+    originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（跳过时为空结论 JSON）")
+    originTepAudit: str = Field(default="", description="温湿度逻辑审核结果（跳过时为空结论 JSON）")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（跳过时为空结论 JSON）")
+    entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（跳过时为空结论 JSON）")
+    entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（跳过时为空结论 JSON）")
+    entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（跳过时为空结论 JSON）")

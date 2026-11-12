@@ -1,6 +1,6 @@
 """原始记录基础数据抽取节点：按文件逐份调用大模型抽取基础数据与仪器清单（正则结果作为先验），结果不合并"""
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -30,6 +30,37 @@ logger = logging.getLogger(__name__)
 AUX_HEAD_CHARS = 2400
 AUX_TAIL_CHARS = 600
 AUX_ANCHOR_CHARS = 6000
+
+
+def _has_items(value: Any) -> bool:
+    """判断数组字段是否至少有一项带非空取值（用于检测数据 / 样品信息是否存在）"""
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if isinstance(item, dict):
+            for raw in item.values():
+                if raw is None:
+                    continue
+                if str(raw).strip():
+                    return True
+        elif item is not None and str(item).strip():
+            return True
+    return False
+
+
+def _judge_file_valid(file_data: Dict[str, Any], model_valid: Any, model_reason: Any) -> Tuple[bool, str]:
+    """逐份原始记录有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失（OR 口径）→ 无效
+
+    口径：检测数据（testResults）与样品信息（sample）任一抽不出即判该文件无效。
+    """
+    reason: str = str(model_reason or "").strip()
+    if model_valid is False:
+        return False, reason or "非原始记录"
+    if not _has_items(file_data.get("sample")):
+        return False, reason or "未抽取出样品信息"
+    if not _has_items(file_data.get("testResults")):
+        return False, reason or "未抽取出检测数据"
+    return True, ""
 
 
 def _empty_output(report_id: str = "") -> AuxStructuredExtractOutput:
@@ -70,7 +101,13 @@ def aux_structured_extract_node(
         if not resolved_text or not resolved_text.strip():
             logger.warning(f"第 {record.fileIndex} 份原始记录无可用文本，跳过该份抽取（{record.fileName}）")
             items.append(
-                OriginBaseDataItem(fileIndex=record.fileIndex, fileName=record.fileName, fileData={})
+                OriginBaseDataItem(
+                    fileIndex=record.fileIndex,
+                    fileName=record.fileName,
+                    fileData={},
+                    valid=False,
+                    validReason="无可读正文",
+                )
             )
             continue
 
@@ -153,11 +190,25 @@ def aux_structured_extract_node(
                 {k: v for k, v in file_data["fieldState"].items() if v != "value"},
             )
 
+        # 6) 有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失 → 该份原始记录无效
+        model_valid: Any = result.get("valid")
+        model_reason: Any = result.get("reason")
+        file_valid: bool = True
+        invalid_reason: str = ""
+        if file_data:
+            file_valid, invalid_reason = _judge_file_valid(file_data, model_valid, model_reason)
+        else:
+            file_valid, invalid_reason = False, "未抽取出检测数据与样品信息"
+        if not file_valid:
+            logger.warning("第 %d 份原始记录判定无效：%s", record.fileIndex, invalid_reason)
+
         items.append(
             OriginBaseDataItem(
                 fileIndex=record.fileIndex,
                 fileName=record.fileName,
                 fileData=file_data,
+                valid=file_valid,
+                validReason=invalid_reason,
             )
         )
 

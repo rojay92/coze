@@ -1,5 +1,6 @@
 """报告侧抽取汇聚节点：收拢报告编号抽取 / 报告基础数据抽取 / 报告封面抽取三条并行分支，
 按「编号权威回填 → 封面缺失字段回填」顺序合并到报告结构化数据。"""
+import json
 import logging
 import re
 import unicodedata
@@ -10,8 +11,26 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ReportExtractGroupInput, ReportExtractGroupOutput
+from graphs.nodes.format_audit_node import _report_valid
 
 logger = logging.getLogger(__name__)
+
+
+def _judge_invalid_rpt(report_text: str, merged_report: Dict[str, Any], has_files: bool) -> str:
+    """报告有效性判定（唯一权威产出）：文件缺失 / 无可读正文 / 内容不足均判无效
+
+    判定口径与 format_audit 的 _report_valid 完全一致（复用同一函数），避免两处口径漂移。
+    """
+    if not has_files:
+        return json.dumps({"status": "0", "message": "未获取到报告文件"}, ensure_ascii=False)
+    text: str = report_text if isinstance(report_text, str) else ""
+    merged: Dict[str, Any] = merged_report if isinstance(merged_report, dict) else {}
+    valid: bool = _report_valid(text, merged)
+    payload: Dict[str, str] = (
+        {"status": "1", "message": ""} if valid else {"status": "0", "message": "报告文件无效"}
+    )
+    return json.dumps(payload, ensure_ascii=False)
+
 
 # 封面字段 → 报告结构化字段（仅在报告侧缺失时回填，保持原有字段完整度）
 _COVER_FILL_MAP: Dict[str, str] = {
@@ -120,8 +139,10 @@ def report_extract_group_node(
     }
     authoritative_merged: Dict[str, Any] = _fill_authoritative_numbers(state.reportData, numbers)
     merged_report: Dict[str, Any] = _merge_cover_into_report(authoritative_merged, state.coverData)
+    invalid_rpt: str = _judge_invalid_rpt(state.reportText, merged_report, bool(state.reportfiles))
     return ReportExtractGroupOutput(
         reportData=merged_report,
         coverData=state.coverData if isinstance(state.coverData, dict) else {},
         ok=True,
+        InvalidRpt=invalid_rpt,
     )

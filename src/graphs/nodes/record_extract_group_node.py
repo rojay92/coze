@@ -1,7 +1,8 @@
 """原始记录侧抽取汇聚节点：按文件分组透传原始记录抽取结果，不做任何跨文件合并"""
+import json
 import logging
 import re
-from typing import Any, List
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -9,6 +10,45 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import RecordExtractGroupInput, RecordExtractGroupOutput
 
 logger = logging.getLogger(__name__)
+
+
+def _judge_invalid_origin(items: List[Any], texts: List[Any]) -> str:
+    """原始记录有效性判定（唯一权威产出）：逐文件判定，检测数据 / 样品信息任一缺失即该文件无效
+
+    fileItem 结构保持与原有 InvalidOrigin 一致：fileIndex / fileName / itemStatus / itemMessage。
+    status=1 表示至少一份有效，status=0 表示无原始记录或全部无效。
+    """
+    text_map: Dict[int, bool] = {}
+    for record in texts:
+        index: Any = getattr(record, "fileIndex", None)
+        if isinstance(index, int):
+            text_map[index] = bool(getattr(record, "hasText", False))
+
+    file_items: List[Dict[str, Any]] = []
+    valid_count: int = 0
+    for item in items:
+        file_index: int = int(getattr(item, "fileIndex", 0) or 0)
+        file_name: str = str(getattr(item, "fileName", "") or "")
+        reason: str = str(getattr(item, "validReason", "") or "")
+        is_valid: bool = bool(getattr(item, "valid", True)) and text_map.get(file_index, True)
+        if is_valid:
+            valid_count += 1
+        file_items.append(
+            {
+                "fileIndex": file_index,
+                "fileName": file_name,
+                "itemStatus": "1" if is_valid else "0",
+                "itemMessage": "" if is_valid else (reason or "原始记录无效"),
+            }
+        )
+
+    if not file_items:
+        payload: Dict[str, Any] = {"status": "0", "message": "未获取到原始记录"}
+    elif valid_count == 0:
+        payload = {"status": "0", "message": "全部原始记录无效", "fileItem": file_items}
+    else:
+        payload = {"status": "1", "message": "", "fileItem": file_items}
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _map_standard_codes(raw_list: Any) -> List[str]:
@@ -97,4 +137,5 @@ def record_extract_group_node(
         originNoData=list(state.originNoData or []),
         originTexts=list(state.originTexts or []),
         originLibrary=list(state.originLibrary or []),
+        InvalidOrigin=_judge_invalid_origin(items, list(state.originTexts or [])),
     )

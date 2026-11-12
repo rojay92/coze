@@ -289,3 +289,106 @@ def build_skipped_payload(label: str, reason: str = ENTRUST_INVALID_SKIP_REASON)
         "skippedReason": str(reason or "").strip(),
         "details": [],
     }
+
+
+# ---------------- 有效性短路（InvalidRpt / InvalidOrigin）共用工具 ----------------
+
+def build_empty_audit(label: str) -> Dict[str, Any]:
+    """构造空审核结论：仅保留 label，status 为空、details 为空
+
+    对外格式与原审核结果完全一致（不含 skipped / uncompared 等附加属性），
+    汇总节点按「status 为空 + details 为空」识别为「未执行」。
+    """
+    return {"label": str(label or "").strip(), "status": "", "details": []}
+
+
+def build_empty_grouped_audit(label: str) -> Dict[str, Any]:
+    """构造带 fileItem 分组的空审核结论（原始记录侧维度使用）"""
+    return {"label": str(label or "").strip(), "status": "", "fileItem": []}
+
+
+def parse_json_payload(raw: Any) -> Dict[str, Any]:
+    """把 JSON 字符串/字典安全解析为字典，失败返回空字典"""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return {}
+    text: str = raw.strip()
+    if not text:
+        return {}
+    try:
+        payload: Any = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def read_invalid_origin_indices(raw: Any) -> List[int]:
+    """读取原始记录无效文件序号列表：InvalidOrigin.fileItem 中 itemStatus == "0" 的 fileIndex"""
+    payload: Dict[str, Any] = parse_json_payload(raw)
+    items: Any = payload.get("fileItem")
+    invalid: List[int] = []
+    if not isinstance(items, list):
+        return invalid
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        status: str = str(item.get("itemStatus", "") or "").strip()
+        if status != "0":
+            continue
+        try:
+            invalid.append(int(item.get("fileIndex", 0) or 0))
+        except (TypeError, ValueError):
+            continue
+    return invalid
+
+
+def read_all_origin_file_indices(raw: Any) -> List[int]:
+    """读取 InvalidOrigin.fileItem 中的全部文件序号"""
+    payload: Dict[str, Any] = parse_json_payload(raw)
+    items: Any = payload.get("fileItem")
+    indices: List[int] = []
+    if not isinstance(items, list):
+        return indices
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            indices.append(int(item.get("fileIndex", 0) or 0))
+        except (TypeError, ValueError):
+            continue
+    return indices
+
+
+def drop_invalid_file_items(raw: Any, invalid_indices: List[int], default_label: str) -> str:
+    """从带 fileItem 分组的审核结果中剔除无效文件的条目
+
+    剔除后无剩余文件项时，返回该维度的空结论（label + status="" + fileItem=[]）。
+    非分组结构/解析失败时原样返回字符串，不做改写。
+    """
+    if not invalid_indices:
+        return raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False) if raw else ""
+    payload: Dict[str, Any] = parse_json_payload(raw)
+    if not payload:
+        return raw if isinstance(raw, str) else ""
+    items: Any = payload.get("fileItem")
+    if not isinstance(items, list):
+        return raw if isinstance(raw, str) else json.dumps(payload, ensure_ascii=False)
+    invalid_set: set = {int(idx) for idx in invalid_indices}
+    kept: List[Any] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            file_index: int = int(item.get("fileIndex", 0) or 0)
+        except (TypeError, ValueError):
+            file_index = 0
+        if file_index in invalid_set:
+            continue
+        kept.append(item)
+    label: str = str(payload.get("label", "") or default_label).strip() or default_label
+    if not kept:
+        return json.dumps(build_empty_grouped_audit(label), ensure_ascii=False)
+    rewrite: Dict[str, Any] = dict(payload)
+    rewrite["fileItem"] = kept
+    return json.dumps(rewrite, ensure_ascii=False)

@@ -22,6 +22,8 @@ from graphs.nodes.record_origin_no_extract_node import record_origin_no_extract_
 from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.report_extract_group_node import report_extract_group_node
 from graphs.nodes.entrust_fetch_node import entrust_fetch_node
+from graphs.nodes.validity_filter_node import validity_filter_node
+from graphs.nodes.validity_shortcut_node import validity_shortcut_node
 # 基础信息审核分组
 from graphs.nodes.cover_audit_node import cover_audit_node
 from graphs.nodes.cover_lims_fetch_node import cover_lims_fetch_node
@@ -101,6 +103,8 @@ builder.add_node("record_extract_group", record_extract_group_node)  # 原始记
 
 # ---- 阶段四：委托单获取（LIMS type=5，按报告编号结构化返回） ----
 builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
+builder.add_node("validity_filter", validity_filter_node)  # 依据 InvalidRpt / InvalidOrigin 清空不参与审核的输入并剔除无效原始记录文件
+builder.add_node("validity_shortcut", validity_shortcut_node)  # 依据两个有效性标记统一收口审核结论（不在范围内的维度改写为空结论，格式不变）
 
 # ---- 阶段五：四类审核分组（11 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
@@ -194,10 +198,11 @@ builder.add_edge(["report_extract_group", "record_extract_group"], "entrust_fetc
 # 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），
 # 使其与正文审核链路重叠，不再阻塞四类审核分组的启动
 # 四类审核分组（透传节点）→ 子维度审核分支，由委托单获取完成后触发
-builder.add_edge("entrust_fetch", "stage_basic_split")
-builder.add_edge("entrust_fetch", "stage_multi_split")
-builder.add_edge("entrust_fetch", "stage_compliance_split")
-builder.add_edge("entrust_fetch", "stage_qualification_link")
+builder.add_edge("entrust_fetch", "validity_filter")
+builder.add_edge("validity_filter", "stage_basic_split")
+builder.add_edge("validity_filter", "stage_multi_split")
+builder.add_edge("validity_filter", "stage_compliance_split")
+builder.add_edge("validity_filter", "stage_qualification_link")
 
 # 基础信息审核分组：stage_basic_split 分发到原始记录侧 / 报告侧两条分支
 builder.add_edge("stage_basic_split", "origin_format_audit")
@@ -268,7 +273,8 @@ builder.add_edge(
 builder.add_edge(["coding_audit", "lims_fetch_instrument", "lims_fetch_standard"], "join_compliance")
 # 资质分组为单链（末尾即 qualification_audit），直接作为汇聚边入参，无需额外透传占位节点
 # 3 个分组收集器 + 资质分支末尾单次汇聚 → 证据复核 → 汇总（保证 summary 只执行一次）
-builder.add_edge(["join_basic", "join_multi", "join_compliance", "qualification_audit"], "evidence_guard")
+builder.add_edge(["join_basic", "join_multi", "join_compliance", "qualification_audit"], "validity_shortcut")
+builder.add_edge("validity_shortcut", "evidence_guard")
 builder.add_edge("evidence_guard", "summary")
 # 汇总为工作流最后一个节点（审核结果网页展示节点已移除）
 builder.add_edge("summary", "output_group")
