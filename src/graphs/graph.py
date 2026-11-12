@@ -105,7 +105,7 @@ builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS
 # ---- 阶段五：四类审核分组（11 个子维度审核 + 4 个分组汇聚节点，全部在主画布可见） ----
 # 基础信息审核分组
 builder.add_node("cover_lims_fetch", cover_lims_fetch_node)
-builder.add_node("rpt_cover_audit", cover_audit_node, metadata={"type": "agent", "llm_cfg": "config/cover_audit_llm_cfg.json"})
+builder.add_node("rpt_cover_audit", cover_audit_node)
 builder.add_node("origin_format_audit", origin_format_audit_node, metadata={"type": "agent", "llm_cfg": "config/origin_format_audit_llm_cfg.json"})
 builder.add_node("rpt_format_audit", format_audit_node, metadata={"type": "agent", "llm_cfg": "config/format_audit_llm_cfg.json"})
 builder.add_node("rpt_context_audit", context_audit_node, metadata={"type": "agent", "llm_cfg": "config/context_audit_llm_cfg.json"})

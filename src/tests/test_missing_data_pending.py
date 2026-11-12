@@ -55,41 +55,29 @@ def test_env_audit_without_env_source_is_empty() -> None:
     assert payload["status"] == ""
 
 
-def test_cover_audit_lims_error_is_pass_with_summary() -> None:
-    """LIMS 封面取数失败：结论归一为通过，原因写入 details 的 summary（不再输出 reason/skipped）"""
+def test_cover_audit_lims_error_is_empty_status() -> None:
+    """LIMS 封面取数失败（limsCoverData 为空）：整体结论为空字符串，details 为空（未提取到可对比数据）"""
     out = cover_audit_node(
-        CoverAuditInput(
-            hasCover="是",
-            reportText="检测报告 报告编号 BG20230710001 工程名称 某某工程",
-            coverData={"isCover": True},
-            limsCoverData={},
-            coverLimsStatus={"status": "error", "message": "网络异常"},
-        ),
+        CoverAuditInput(coverData={"isCover": True}, limsCoverData={}),
         None,
         _DummyRuntime(),
     )
     payload = _payload(out.rptCoverAudit)
     assert payload["label"] == "报告封面审核"
-    assert payload["status"] == "通过"
-    assert "reason" not in payload and "skipped" not in payload and "comparisons" not in payload
-    details = payload["details"]
-    assert len(details) == 1
-    assert details[0]["reviewContent"] == "封面审核执行情况"
-    assert details[0]["subStatus"] == "一致"
-    assert "网络异常" in details[0]["summary"]
+    assert payload["status"] == ""
+    assert payload["details"] == []
 
 
-def test_cover_audit_no_cover_is_pass() -> None:
-    """入参声明无封面：结论归一为通过（原「跳过」），原因写入 details 的 summary"""
+def test_cover_audit_no_cover_is_empty_status() -> None:
+    """入参声明无封面（coverData 为空）：整体结论为空字符串，details 为空"""
     out = cover_audit_node(
-        CoverAuditInput(hasCover="否", reportText="检测报告"),
+        CoverAuditInput(coverData={}, limsCoverData={}),
         None,
         _DummyRuntime(),
     )
     payload = _payload(out.rptCoverAudit)
-    assert payload["status"] == "通过"
-    assert payload["details"][0]["subStatus"] == "一致"
-    assert "hasCover=false" in payload["details"][0]["summary"]
+    assert payload["status"] == ""
+    assert payload["details"] == []
 
 
 def test_rpt_instrument_assemble_from_report_data() -> None:

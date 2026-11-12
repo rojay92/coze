@@ -134,6 +134,9 @@ def _dim_text(result: Dict[str, Any]) -> str:
     if result.get("skipped") is True:
         reason = str(result.get("reason", "") or "").strip()
         return f"跳过：{reason}" if reason else "跳过该维度审核"
+    # 未完成比对（LIMS 无封面数据 / 报告未抽到封面字段）：结论为空字符串，按「未比对」展示
+    if result.get("uncompared") is True:
+        return "未比对：LIMS 系统未获取到封面数据或报告未提取到封面字段"
     issues = _extract_issues(result)
     # 无顶层 issues 但含维度自带总述时（如文档内容格式审核），直接使用总述
     overall = str(result.get("overall_summary", "") or "").strip()
@@ -287,12 +290,17 @@ def _cover_issues(payload: Dict[str, Any]) -> List[str]:
 
 
 def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
-    """封面内容审核状态：只有 通过 / 不通过（原待确认/跳过统一按通过处理，无待确认态）"""
+    """封面内容审核状态：不通过 / 通过 / 空字符串
+
+    空字符串表示未完成比对（LIMS 未取到封面数据或报告未抽到封面字段），不再按通过处理。
+    """
     if issues:
         return "不通过"
     status = str(payload.get("status", "") or "").strip()
     if status in ("不通过", "不合规", "不合格", "不符合", "失败", "不一致"):
         return "不通过"
+    if not status:
+        return ""
     return "通过"
 
 
@@ -1232,6 +1240,9 @@ def _dim_status(result: Dict[str, Any]) -> str:
         return "未执行"
     if result.get("skipped") is True:
         return "跳过"
+    # 未完成比对（状态为空字符串，如 LIMS 无封面数据）：展示为空结论，不当成通过/不通过
+    if result.get("uncompared") is True:
+        return ""
     issues = _extract_issues(result)
     if issues:
         return "通过" if result.get("passed") is True else "不通过"
@@ -1400,6 +1411,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             "status": cover_status,
             "issues": cover_issues,
             "pending": [],
+            # 未完成比对（LIMS 无封面数据 / 报告未抽到封面字段）：状态为空字符串，不计问题
+            "uncompared": cover_status == "",
         }
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单

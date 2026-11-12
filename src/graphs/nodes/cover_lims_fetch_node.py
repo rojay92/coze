@@ -51,13 +51,13 @@ def cover_lims_fetch_node(
 ) -> CoverLimsFetchOutput:
     """
     title: 报告封面获取(LIMS)
-    desc: 节点入参 reportCode（提取到的报告编号）由 reportNo 在节点内映射生成（全角转半角、去噪前缀、去空白；reportCode 为空时回退 reportNo），并以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据并字段化；编号缺失、无数据、接口异常三类情况分别标记状态；失败重试与成功结果缓存由 LIMS 统一出口（_workflow_runner）负责，节点内不重复重试，异常不中断主流程。
+    desc: 入参 reportNo 在节点内映射为 LIMS 请求体 reportCode（全角转半角、去噪前缀、去空白），以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据；接口返回 {"code":"00000","data":{...},"errno":0,"msg":"success"} 时，limsCoverData 直接取 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）。入参 hasCover 非 true 时不发起任何 LIMS 调用，limsCoverData 置空；编号缺失、业务码非 00000、无数据、接口异常等情况同样置空并标记状态，失败不中断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context
     del ctx, config  # 本节点为纯代码节点，不使用上下文与模型配置
 
-    # 入参声明无封面：不调用 LIMS 封面接口，直接返回跳过状态（下游封面审核据此输出「跳过」）
+    # 入参声明无封面：不调用 LIMS 封面接口，limsCoverData 置空
     if not cover_enabled(state.hasCover):
         logger.info(
             f"LIMS 封面获取跳过: hasCover={state.hasCover}, reportNo={str(state.reportNo or '').strip()}（未调用 LIMS 接口）"
@@ -73,6 +73,7 @@ def cover_lims_fetch_node(
                 "elapsedMs": 0,
                 "fieldCount": 0,
                 "retry": 0,
+                "requestId": "",
             },
         )
 
@@ -86,18 +87,12 @@ def cover_lims_fetch_node(
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")
-    fields_raw: Any = result.get("fields")
-    fields: Dict[str, Any] = fields_raw if isinstance(fields_raw, dict) else {}
+    fields_raw: Any = result.get("data")
+    # limsCoverData 直接取 LIMS 响应中的 data 对象，不再二次包装
+    lims_cover_data: Dict[str, Any] = dict(fields_raw) if isinstance(fields_raw, dict) else {}
     message: str = str(result.get("message") or "")
-    cover_text: str = str(result.get("text") or "")
+    request_id: str = str(result.get("requestId") or "")
 
-    lims_cover_data: Dict[str, Any] = {
-        "reportNo": report_no,
-        "reportCode": mapped_code,
-        "fields": fields,
-        "text": cover_text,
-        "count": len(fields),
-    }
     cover_lims_status: Dict[str, Any] = {
         "status": status,
         "message": message,
@@ -105,13 +100,14 @@ def cover_lims_fetch_node(
         "requestPayload": {"reportCode": mapped_code},
         "httpCode": 0,
         "elapsedMs": elapsed_ms,
-        "fieldCount": len(fields),
+        "fieldCount": len(lims_cover_data),
         # 重试由 LIMS 统一出口执行，此处上报其重试预算（总尝试次数 - 首次）
         "retry": max(0, LIMS_MAX_ATTEMPTS - 1),
+        "requestId": request_id,
     }
 
     if status == "ok":
-        logger.info(f"LIMS 封面获取成功: {len(fields)} 个字段, 耗时 {elapsed_ms}ms")
+        logger.info(f"LIMS 封面获取成功: {len(lims_cover_data)} 个字段, 耗时 {elapsed_ms}ms")
     elif status == "empty":
         logger.warning(f"LIMS 封面无数据: {message}")
     else:

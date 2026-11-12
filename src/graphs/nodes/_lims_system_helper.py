@@ -289,33 +289,76 @@ def fetch_entrust(report_no: Optional[str] = None, workflow_id: Optional[str] = 
     return data if isinstance(data, dict) else {}
 
 
+# 封面响应外层噪声字段（不属于封面业务数据）
+_COVER_NOISE_KEYS: tuple = ("code", "msg", "errno", "requestId", "success", "data")
+
+
+def _cover_business_error(cover_obj: Dict[str, Any]) -> str:
+    """校验 LIMS 封面响应业务码：成功返回空串，失败返回错误描述
+
+    LIMS 返回形如 {"code": "00000", "data": {...}, "errno": 0, "msg": "success", "requestId": "..."}，
+    仅 code=00000 且 errno=0 视为成功；缺失该两字段时按旧返回（裸字段对象）兼容处理。
+    """
+    rpc_code: str = str(cover_obj.get("code") or "").strip()
+    rpc_msg: str = str(cover_obj.get("msg") or "").strip()
+    errno_raw: Any = cover_obj.get("errno")
+    errno_ok: bool = True
+    if errno_raw is not None:
+        try:
+            errno_ok = int(errno_raw) == 0
+        except (TypeError, ValueError):
+            errno_ok = str(errno_raw).strip() in ("", "0")
+    if rpc_code and rpc_code != "00000":
+        return f"code={rpc_code}, msg={rpc_msg or '未返回错误信息'}"
+    if not errno_ok:
+        return f"errno={errno_raw}, msg={rpc_msg or '未返回错误信息'}"
+    return ""
+
+
+def _cover_fields(cover_obj: Dict[str, Any]) -> Dict[str, Any]:
+    """从封面响应中取出 data 对象；无 data 时按裸字段对象兼容（剔除 code/msg 等噪声）"""
+    if "data" in cover_obj:
+        inner: Any = cover_obj.get("data")
+        fields_raw: Dict[str, Any] = inner if isinstance(inner, dict) else {}
+    else:
+        fields_raw = {k: v for k, v in cover_obj.items() if k not in _COVER_NOISE_KEYS}
+    fields: Dict[str, Any] = {}
+    for key, value in fields_raw.items():
+        if value is None:
+            continue
+        if str(value).strip() == "":
+            continue
+        fields[str(key)] = value
+    return fields
+
+
 def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
     """获取 LIMS 封面数据（type=3，出参取 cover 字段）
 
     入参 `report_code` 为 LIMS 侧的报告编号（请求体键名固定为 `reportCode`，由调用节点从 reportNo 映射而来）。
 
-    返回 {"status": ok|empty|error, "message": str, "fields": dict, "text": str, "fieldCount": int}
-    status=empty 表示编号缺失或 LIMS 未返回有效封面字段；status=error 表示接口异常。
+    返回 {"status": ok|empty|error, "message": str, "data": dict, "fieldCount": int, "requestId": str}
+    data 直接为 LIMS 响应中的 data 对象（扁平字段：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）；
+    status=empty 表示编号缺失或接口正常但无封面数据；status=error 表示接口异常或业务码非 00000。
     """
+    empty_result: Dict[str, Any] = {
+        "status": "empty",
+        "message": "",
+        "data": {},
+        "fieldCount": 0,
+        "requestId": "",
+    }
     report_code_text: str = (report_code or "").strip()
     if not report_code_text:
-        return {
-            "status": "empty",
-            "message": "缺少报告编号，无法向 LIMS 查询封面",
-            "fields": {},
-            "text": "",
-            "fieldCount": 0,
-        }
+        return {**empty_result, "message": "缺少报告编号，无法向 LIMS 查询封面"}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
     data = _call_lims_workflow(LIMS_TYPE_COVER, input_data)
     if data is None:
         return {
+            **empty_result,
             "status": "error",
             "message": "LIMS 封面接口调用失败（网络异常或返回错误码）",
-            "fields": {},
-            "text": "",
-            "fieldCount": 0,
         }
 
     raw_cover: Any = data.get(LIMS_FIELD_COVER)
@@ -323,39 +366,35 @@ def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
     if isinstance(raw_cover, str):
         try:
             cover_obj = json.loads(raw_cover)
-        except Exception:
+        except (TypeError, ValueError):
             cover_obj = raw_cover
+    if not isinstance(cover_obj, dict):
+        return {**empty_result, "message": f"LIMS 未返回封面数据（报告编号：{report_code_text}）"}
 
-    # 封面对象可能包一层 {"data": {...}}
-    fields_raw: Any = cover_obj
-    if isinstance(cover_obj, dict) and isinstance(cover_obj.get("data"), dict):
-        fields_raw = cover_obj.get("data")
-
-    fields: Dict[str, Any] = {}
-    if isinstance(fields_raw, dict):
-        for key, value in fields_raw.items():
-            if value is None:
-                continue
-            if str(value).strip() == "":
-                continue
-            fields[str(key)] = value
-
-    if not fields:
+    business_error: str = _cover_business_error(cover_obj)
+    if business_error:
         return {
-            "status": "empty",
-            "message": f"LIMS 未返回封面数据（报告编号：{report_code_text}）",
-            "fields": {},
-            "text": "",
-            "fieldCount": 0,
+            **empty_result,
+            "status": "error",
+            "message": f"LIMS 封面接口返回业务错误（{business_error}）",
+            "requestId": str(cover_obj.get("requestId") or ""),
         }
 
-    text: str = fields_raw if isinstance(fields_raw, str) else json.dumps(fields_raw, ensure_ascii=False)
+    fields: Dict[str, Any] = _cover_fields(cover_obj)
+    request_id: str = str(cover_obj.get("requestId") or "")
+    if not fields:
+        return {
+            **empty_result,
+            "message": f"LIMS 未返回封面数据（报告编号：{report_code_text}）",
+            "requestId": request_id,
+        }
+
     return {
         "status": "ok",
         "message": f"LIMS 封面获取成功（报告编号：{report_code_text}）",
-        "fields": fields,
-        "text": text,
+        "data": fields,
         "fieldCount": len(fields),
+        "requestId": request_id,
     }
 
 

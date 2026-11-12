@@ -394,8 +394,8 @@ class CoverLimsFetchInput(BaseModel):
 
 class CoverLimsFetchOutput(BaseModel):
     """LIMS 封面获取节点输出"""
-    limsCoverData: dict = Field(..., description="LIMS 封面数据（字段化：reportNo/engName/entrustUnit/sampleName/sampleNo/issueDate/testUnit/archivesName 等）")
-    coverLimsStatus: dict = Field(..., description="取数状态：{status: ok|empty|error, message, httpCode, elapsedMs, fieldCount}")
+    limsCoverData: dict = Field(..., description="LIMS 响应 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName），无数据时为 {}")
+    coverLimsStatus: dict = Field(..., description="取数状态：{status: ok|empty|error|skipped, message, reportCode, requestPayload, elapsedMs, fieldCount, requestId}")
 
 
 class ReportSealFetchInput(BaseModel):
@@ -424,19 +424,13 @@ class AuxStructuredExtractOutput(BaseModel):
 
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
-    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为否时按声明无封面处理，不抽取、不比对、直接输出跳过结论")
-    reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
-    reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    reportNo: str = Field(default="", description="报告编号（统一变量），用于调用 LIMS 工作流获取系统封面数据")
-    reportData: dict = Field(default={}, description="从报告文件中提取的结构化数据（封面关键字段的实际来源，优先于此判定）")
-    coverData: dict = Field(default={}, description="报告封面抽取结果（代码字段级比对的报告侧数据）")
-    limsCoverData: dict = Field(default={}, description="LIMS 封面数据（代码字段级比对的系统侧数据）")
-    coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error），非 ok 时跳过比对")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（details 明细行的来源：仅取实际抽到的字段）")
+    limsCoverData: dict = Field(default={}, description="LIMS 响应 data 对象（扁平 6 字段）；为空表示 LIMS 未取到封面数据，整体结论输出空字符串")
 
 
 class CoverAuditOutput(BaseModel):
     """封面内容审核节点输出"""
-    rptCoverAudit: str = Field(..., description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）")
+    rptCoverAudit: str = Field(..., description="封面内容审核结果（JSON 字符串，label=报告封面审核；status(通过/不通过/空字符串) + details[index,reviewContent(字段中文名),reviewValue(LIMS 值),rptReviewValue(封面值),subStatus(一致/不一致/空字符串),summary]）")
 
 
 class FormatAuditInput(BaseModel):

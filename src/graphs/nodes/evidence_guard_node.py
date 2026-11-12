@@ -117,6 +117,30 @@ def _collect_cluster_fields(raw_list: List[Tuple[str, str, str]]) -> List[str]:
     return fields
 
 
+def _cover_has_diff(raw: str) -> bool:
+    """封面审核结果是否含「不一致」条目
+
+    封面审核为「全字段明细」契约：subStatus 取 一致/不一致/空字符串（LIMS 未取到该字段），
+    无「不一致」时不进入通用复核，避免把空结论条目改写成通过/不通过。
+    """
+    text: str = str(raw or "").strip()
+    if not text:
+        return False
+    try:
+        payload: Any = json.loads(text)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    details: Any = payload.get("details")
+    if not isinstance(details, list):
+        return False
+    for item in details:
+        if isinstance(item, dict) and str(item.get("subStatus", "") or "").strip() == "不一致":
+            return True
+    return False
+
+
 def evidence_guard_node(
     state: EvidenceGuardInput,
     config: RunnableConfig,
@@ -171,6 +195,9 @@ def evidence_guard_node(
         if field_name == "rptDataAudit":
             # 该输出变量已是「扁平 details」契约，无需按文件分组重排
             return guard_result_audit_json(raw, report_text, origin_texts)
+        if field_name == "rptCoverAudit" and not _cover_has_diff(raw):
+            # 封面无「不一致」条目（含 LIMS 空结论场景）：原样透传，不改写一致/空结论明细
+            return raw, [], {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
         if not is_grouped_payload(raw):
             return guard_audit_json(raw, label, clusters, report_text)
 
