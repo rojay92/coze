@@ -198,8 +198,13 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → eviden
 | 维度 | 策略 | 限制实现位置 |
 |------|------|-------------|
 | `rptDataAudit` | 仅不通过项 | `rpt_data_audit_node` 只 append 差异行 + `_result_guard` 过滤 |
-| `rptContextAudit` | 仅不通过项 | `evidence_guard._apply_fail_only` + `summary_audit._fail_only_json`（合并结果同样过滤） |
 | `originContextAudit` | 仅不通过项 | `evidence_guard._apply_fail_only` |
+
+**按「审核项」全量输出的维度（同类问题合并为一条，不论是否通过都列出）**：
+
+| 维度 | 输出形态 | 实现位置 |
+|------|---------|---------|
+| `rptContextAudit`（报告基础信息审核） | 固定 13 条审核项：字段缺失/字段不一致/编号不一致/错别字/语句不通/逻辑矛盾/格式异常/页眉页脚异常/页码异常/章节缺失/章节序号异常/内容不连续/其他；命中→`reviewValue="发现 N 处"`+summary 汇总多点，未命中→`"未发现"`+`通过` | `_audit_kind_group.group_audit_kinds`（`summary_audit` 合并后调用） |
 
 - 例外维度即使 `details=[]` 也必须返回**规范化结构**（`index` 从 1 连续、键齐全、`status` 与明细一致），不得回吐原始串。
 - 新增维度若需列入例外，必须同步修改本表与 `evidence_guard_node.FAIL_ONLY_FIELDS`。
@@ -247,7 +252,7 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → eviden
 | rptDateAudit / DateAudit | 报告日期逻辑审核（`rptDateAudit` 为 **扁平 details** JSON，固定带 `label=报告日期逻辑性审核`：`{label, status(通过/不通过，取各条最差), details[{index(全局连续序号), reviewContent(日期逻辑规则名称), reviewValue(实际日期对，来源于原始记录时标注「（原始记录《文件名》）」), subStatus(通过/不通过), summary(不通过原因；通过项固定「日期先后逻辑符合要求」)}]}`；**拿报告日期逐份与各份原始记录的日期比对 R1-R8 规则**，试验日期优先取该份原始记录、缺失才回落报告，明细按序号连续拼接，两端日期都可解析的规则才输出；无原始记录时按报告+委托单审一次并把明细放顶层 details；**原 fileItem/audited_dates/date_sources/rules/suggestions/tsummary 字段已删除**；`DateAudit` 由 `details` 中 `subStatus=不通过` 的条目派生，格式「规则名称：原因」） |
 | originDateAudit | 原始记录日期逻辑审核（**fileItem 分组** JSON，固定带 `label=原始记录日期逻辑性审核`：顶层 status（各份最差）+ fileItem[{fileIndex,fileName,itemStatus,details[{index,reviewContent,reviewValue,subStatus,summary}]}]；**逐份只看该份原始记录自身**的 `testStartDate`/`testEndDate`/`testDate`/`recordDate`，规则 O1-O4，不引用报告与委托单日期、不跨文件合并；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不带来源标注；无原始记录时为空字符串；归入 `originReview`） |
 | originContextAudit | 原始记录内容审核（含错别字与语言逻辑，**fileItem 分组**）：JSON 字符串 `{"label":"原始记录内容审核","status":"各份最差","fileItem":[{"fileIndex","fileName","itemStatus","details":[{"index","reviewContent","reviewValue","subStatus","summary"}]}]}`；`origin_format_audit` 对每份原始记录文件单独审核，无效原始记录文件该份按通过处理并留痕 |
-| rptContextAudit | **报告上下文一致性审核 + 报告内容格式审核（含错别字与语言逻辑）的合并结果（唯一输出变量）**：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status","total_count"}`；`format_audit` 输出 `rptContentAudit`、`context_audit` 输出 `rptContextAudit`（两者格式相同：`non_compliant_items` + `status`），由 `summary_audit` 节点经 `_merge_content_audit` 合并（同 `type` 合并为一条、`status` 取两侧最差、待确认项单列不计数）后**覆盖写回 `rptContextAudit`**，不添加内部标识字段；`rptContentAudit` 不再作为结束节点变量输出 |
+| rptContextAudit | **报告上下文一致性审核 + 报告内容格式审核（含错别字与语言逻辑）的合并结果（唯一输出变量）**：JSON 字符串 `{"non_compliant_items":[{"aNo","field","match","summary","type"}],"status","total_count"}`；`format_audit` 输出 `rptContentAudit`、`context_audit` 输出 `rptContextAudit`（两者格式相同：`non_compliant_items` + `status`），由 `summary_audit` 节点经 `_merge_content_audit` 合并（同 `type` 合并为一条、`status` 取两侧最差、待确认项单列不计数）后**覆盖写回 `rptContextAudit`**，不添加内部标识字段；`rptContentAudit` 不再作为结束节点变量输出 |；**对外明细已改为按「审核项」归并（固定 13 条，不论是否通过都列出，同类多处问题合并在该条 summary 内），由 `_audit_kind_group.group_audit_kinds` 在合并后统一生成**
 | rptDevAudit | 「仪器获取(LIMS)」输出（JSON 字符串，**仅三个字段**）：`label`(=仪器有效性审核) + `status`(=通过/不通过，由 `details` 推导) + `details[{index,reviewContent(仪器名称（仪器编号）),checkDate,validityDate,subStatus(有效/无效/空串),summary}]`；**subStatus 允许空字符串**＝未取得判定结论（LIMS 接口失败 / 部分或全部设备未返回检定数据 / 状态非空但无法识别）：该台设备仍输出明细，subStatus=""，summary 分别为「LIMS 台账未提供检定状态」「LIMS系统未返回有效检定数据」，空结论不计入不通过（不阻断）；以报告侧 equipmentCodes 为主键遍历，LIMS 未返回的设备同样出行。原附加字段 `test_date`/`equipment_codes`/`equipment`/`lims_status`/`overall_summary`/`reason` **已全部删除**，取数失败原因仅记录运行日志 |
 | originDevAudit | 原始记录仪器一致性审核（**fileItem 分组**）：JSON `label`(=原始记录仪器一致性审核) + 顶层 status（各份最差）+ `fileItem[{fileIndex,fileName,itemStatus,matched,orgDev,rptDev,summary,reason}]`，matched=一致/不一致/无法判定；逐份比对各份 `fileData.equipment` 与 `reportData.equipment`，不再含适配性/有效期组合口径 |
 | originJudgAudit | **原始记录判定标准一致性审核结果（`rpt_standard_audit` 节点输出，details 契约的 fileItem 分组 JSON，固定带 `label=原始记录判定标准一致性审核`）**：顶层 status(通过/不通过) + `fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]`，逐份对各份 `judgStandards` 经 `tools/std_basis.basis_equal` 判定整体一致性并按多值拆条生成明细；**任一侧缺失或两侧均缺失 → 该份 `一致`/`通过`（原「无法判定」归一）**。汇总节点折叠后按 `judg_branch` 计入问题数（orgJudg 非空 → 原始记录一致性审核，否则 → 标准适配及废止审核） |
@@ -1140,3 +1145,16 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **文档/描述**：`cover_audit_node` 的 docstring、`desc`、`state.py` 中 `rptCoverAudit` 字段说明同步改为「只列抽取到的字段」。
 - **测试**：`test_cover_audit_compare.py` 重写断言——全一致时 details 恰为 6 项（reportNo/engName/entrustUnit/sampleName/archivesName/issueDate）；只抽到报告编号时 details 仅 1 项；报告侧未抽到工程名称时该行不出现；新增自定义字段（buildingUnit）补录用例。
 - **验证**：`pytest src/tests` **560 项全通过**；`test_run`（hasCover=true）`details` 为 2 项（报告编号=一致、样品名称=空结论）、`status=通过`、整体「四类审核全部通过（共 0 类问题）」。
+
+### 2026-02 实施：rptContextAudit 明细改为「按审核项归并 + 全量输出」
+
+- **背景**：赵丽要求 `rptContextAudit` 的 `details` 以「审核问题类型」为一行（错别字、页码错误…），同类多处问题合并进同一行，且**不论是否通过都要列出**。
+- **新增 `nodes/_audit_kind_group.py`**（唯一入口 `group_audit_kinds(payload, label)`）：
+  - `KIND_ORDER` 固定 13 个审核项：字段缺失 / 字段不一致 / 编号不一致 / 错别字 / 语句不通 / 逻辑矛盾 / 格式异常 / 页眉页脚异常 / 页码异常 / 章节缺失 / 章节序号异常 / 内容不连续 / 其他；`index` 按此顺序从 1 连续。
+  - 归并：先用 `read_items` 把格式审核 + 上下文审核条目统一为内部结构，再按 `reviewValue` 精确匹配 `KIND_ORDER`，未命中时走 `_KEYWORD_RULES` 关键字兜底（页眉/页脚 → 页眉页脚异常；页码 → 页码异常；章节序号 → …；编号不一致 → …；`summary` 兜底），仍无法归类 → 其他。
+  - 输出：命中项 `reviewValue="发现 N 处"`、`subStatus=不通过`（含待确认条目时可为「待确认」）、`summary="共N处：…；…；… 等"`（最多列 3 处、去重、截断 200 字）；未命中项 `reviewValue="未发现"`、`subStatus=通过`、`summary="未发现该类问题"`；顶层 `status` = 不通过 > 待确认 > 通过，上游无结论且无条目时保持空字符串（不臆造通过）。
+- **`summary_audit_node`**：`_merge_content_audit` 结果先算「类/处」（`_content_issues` 只统计不通过项，口径不变），再经 `group_audit_kinds` 归并后写入 `rptContextAudit`；删除此处的 `_fail_only_json` 整包过滤。
+- **`evidence_guard_node`**：`FAIL_ONLY_FIELDS` 移除 `rptContextAudit`（保留 `rptDataAudit` / `originContextAudit`），复核后不再把通过行删掉。
+- **`_audit_item_schema.keep_fail_only`** 注释、AGENTS.md「明细输出策略登记表」同步更新（新增「按审核项全量输出」小节）。
+- **测试**：新增 `src/tests/test_audit_kind_group.py`（6 例：无问题仍出 13 条全通过 / 3 处错别字合并为 1 条且 summary 含「共3处」/ 不同类型各自成行且顺序固定 / 未知 reviewValue 落「其他」/ 上游不通过且无条目时保留不通过 / 空 payload 不臆造通过）。
+- **验证**：`pytest src/tests` **566 项全通过**；`test_run`（hasCover=true）`rptContextAudit` 输出 13 条（全部「未发现 / 通过」）、`status=通过`，整体「四类审核全部通过（共 0 类问题）」口径不变。

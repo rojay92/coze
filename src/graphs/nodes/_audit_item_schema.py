@@ -204,8 +204,9 @@ def entry_is_fail(entry: Any) -> bool:
 def keep_fail_only(payload: Any) -> Dict[str, Any]:
     """只保留「不通过/不一致」明细，index 连续重排
 
-    用途：明细输出策略登记为「仅保留不通过」的维度（rptDataAudit / rptContextAudit /
-    originContextAudit），目的是防止前端与 checkpoint 被逐项通过明细撑爆。
+    用途：明细输出策略登记为「仅保留不通过」的维度（rptDataAudit / originContextAudit），
+    目的是防止前端与 checkpoint 被逐项通过明细撑爆。
+    注意：rptContextAudit（报告基础信息审核）已改为按「审核项」全量输出，不再走本策略。
 
     支持两种对外结构：
     - 平铺型 ``{"label","status","details":[条目...]}``

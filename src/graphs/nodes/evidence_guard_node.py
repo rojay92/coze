@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 
 # 明细输出策略登记为「仅保留不通过项」的维度（防止前端 / checkpoint 被逐项通过明细撑爆）
 # 其余维度一律走公共契约：details 允许全通过 / 全不通过 / 混合，不做过滤
-FAIL_ONLY_FIELDS: Tuple[str, ...] = ("rptDataAudit", "rptContextAudit", "originContextAudit")
+# 注意：rptContextAudit（报告基础信息审核）按「审核项」全量输出，已不在此列
+FAIL_ONLY_FIELDS: Tuple[str, ...] = ("rptDataAudit", "originContextAudit")
 
 # 参与复核的审核结果来源：（状态字段名, 中文名）
 SOURCES: Tuple[Tuple[str, str], ...] = (

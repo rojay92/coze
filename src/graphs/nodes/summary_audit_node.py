@@ -14,6 +14,7 @@ from graphs.nodes._audit_item_schema import (
     read_items,
     to_payload,
 )
+from graphs.nodes._audit_kind_group import group_audit_kinds
 from graphs.nodes._file_item import (
     build_grouped_result,
     collapse_grouped_payload,
@@ -1544,13 +1545,16 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     content_final_json, content_places = _merge_content_audit(
         rpt_content_payload, state.rptContextAudit
     )
-    # rptContextAudit 属于「明细输出策略登记表」中的「仅保留不通过」例外，
-    # 合并结果对外输出前同样只保留不通过项（防前端/checkpoint 膨胀）
-    content_final_json = _fail_only_json(content_final_json)
-    content_final = _as_dict(content_final_json)
-    content_classes = len(_content_issues(content_final))
+    # 「类/处」口径仍按问题条目统计（只算不通过项），必须先于归并计算
+    content_merged = _as_dict(content_final_json)
+    content_classes = len(_content_issues(content_merged))
     if content_places <= 0:
         content_places = content_classes
+    # 对外明细改为按「审核项（问题类型）」归并后全量输出：
+    # 固定 13 条，不论是否通过都列出，同类多处问题合并进该条 summary
+    content_final_json = json.dumps(
+        group_audit_kinds(content_merged, CONTENT_MERGE_LABEL), ensure_ascii=False
+    )
     # 合并前的基础信息类问题条目数（格式审核 + 上下文一致性审核），用于把「其他维度问题」折算成处数
     content_before = len(_content_issues(rpt_content_payload)) + len(
         _content_issues(_parse_content_audit(state.rptContextAudit))
