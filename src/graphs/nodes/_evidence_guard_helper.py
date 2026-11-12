@@ -1107,6 +1107,11 @@ def guard_payload(
         kept: List[Dict[str, Any]] = []
         for item in targets:
             stats["total"] += 1
+            # 「未发现」是按审核项全量铺行时的占位结论（subStatus=通过），无证据可复核，原样保留
+            if str(item.get("type", "") or "").strip() == "未发现":
+                stats["kept"] += 1
+                kept.append(item)
+                continue
             patched, action = guard_item(item, clusters, report_text)
             if action:
                 actions.append(action)

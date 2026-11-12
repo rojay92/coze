@@ -171,16 +171,19 @@ def test_merge_content_audit_output_shape() -> None:
     assert output["status"] == "不通过"
     assert "total_count" not in output
     assert set(output["details"][0]) == {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
-    assert [item["index"] for item in output["details"]] == [1, 2]
+    # 13 类审核项固定全量列出，index 连续
+    assert [item["index"] for item in output["details"]] == list(range(1, 14))
     contents = [detail["reviewContent"] for detail in output["details"]]
-    assert "错别字" in contents
-    assert all(detail["subStatus"] == "不通过" for detail in output["details"])
-    assert len(items) == 2
-    assert [item["aNo"] for item in items] == [1, 2]
-    typo = [item for item in items if item["type"] == "错别字"][0]
-    assert set(typo) == {"aNo", "field", "type", "match", "summary"}
-    assert typo["summary"].startswith("共 3 处：1) 第3页「检侧」")
-    assert "2) 第12页「检则」" in typo["summary"]
+    assert "错别字" in contents and "页码异常" in contents
+    failed = [d for d in output["details"] if d["subStatus"] == "不通过"]
+    assert {d["reviewContent"] for d in failed} == {"错别字", "页码异常"}
+    assert all(("第3页" in d["reviewValue"]) for d in failed if d["reviewContent"] == "错别字")
+    assert len(items) == 13
+    typo = next(d for d in output["details"] if d["reviewContent"] == "错别字")
+    assert "第3页「检侧」应为「检测」" in typo["reviewValue"]
+    assert "第12页「检则」应为「检测」" in typo["reviewValue"]
+    assert "第45页「构仵」应为「构件」" in typo["reviewValue"]
+    assert typo["summary"] == "发现 3 处错别字，需修订后复核"
 
 
 def test_single_item_truncated_at_max_item_chars() -> None:

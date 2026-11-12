@@ -95,4 +95,7 @@ def test_payload_status_passes_when_only_layout_issue_suppressed() -> None:
     payload = _to_content_payload(result, [], False, {"线路长度": ["5.2公里"]})
     body = json.loads(json.dumps(payload, ensure_ascii=False))
     assert body["status"] == "通过"
-    assert read_items(body) == []
+    # 11 类审核项固定全量列出，全部为「未发现/通过」，不产生不通过条目
+    assert len(body["details"]) == 11
+    assert all(d["reviewValue"] == "未发现" for d in body["details"])
+    assert all(d["subStatus"] == "通过" for d in body["details"])

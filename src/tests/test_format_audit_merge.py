@@ -185,7 +185,10 @@ def test_to_content_payload_drops_order_only_items() -> None:
         ],
     }
     payload = _to_content_payload(result)
-    assert read_items(payload) == []
+    # 11 类审核项固定全量列出；噪声条目被剔除后全部为「未发现/通过」
+    assert len(payload["details"]) == 11
+    assert all(d["reviewValue"] == "未发现" for d in payload["details"])
+    assert all(d["subStatus"] == "通过" for d in payload["details"])
     assert payload["status"] == "通过"
 
 
@@ -210,8 +213,9 @@ def test_to_content_payload_keeps_real_page_issue_and_drops_order_noise() -> Non
     }
     payload = _to_content_payload(result)
     details = payload["details"]
-    assert len(details) == 1
-    assert details[0]["reviewContent"] == "页码异常"
+    assert len(details) == 11
+    assert next(d for d in details if d["reviewContent"] == "页码异常")["subStatus"] == "不通过"
+    assert next(d for d in details if d["reviewContent"] == "页眉页脚异常")["reviewValue"] == "未发现"
     assert "顺序" not in str(details[0]["reviewValue"])
 
 

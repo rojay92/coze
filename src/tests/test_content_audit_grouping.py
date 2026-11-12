@@ -34,21 +34,32 @@ def test_review_value_lists_all_without_truncation():
     assert all(f"第{i}页" in value for i in range(3, 15))
 
 
-def test_only_hit_kinds_output_and_index_contiguous():
+def test_all_eleven_kinds_output_and_index_contiguous():
     items = [
         _item("页码异常", "第2页页码缺失"),
         _item("逻辑矛盾", "结论与数据矛盾"),
     ]
     payload = build_content_audit_payload(items, "不通过")
     details = payload["details"]
-    assert [d["reviewContent"] for d in details] == ["页码异常", "逻辑矛盾"]
-    assert [d["index"] for d in details] == [1, 2]
-    assert len(details) == 2  # 未命中的审核项不占行
+    # 11 类审核项固定全量列出（不论是否通过），顺序固定、index 从 1 连续
+    assert [d["reviewContent"] for d in details] == list(CONTENT_KIND_ORDER)
+    assert [d["index"] for d in details] == list(range(1, 12))
+    hit = {d["reviewContent"]: d for d in details}
+    assert "第2页页码缺失" in hit["页码异常"]["reviewValue"]
+    assert hit["页码异常"]["subStatus"] == "不通过"
+    assert hit["错别字"]["reviewValue"] == "未发现"
+    assert hit["错别字"]["subStatus"] == "通过"
+    assert hit["错别字"]["summary"] == "未发现该类问题"
 
 
-def test_empty_status_passthrough():
+def test_empty_status_still_lists_all_kinds():
     payload = build_content_audit_payload([], "")
-    assert payload == {"label": CONTENT_AUDIT_LABEL, "status": "", "details": []}
+    # 只允许通过/不通过；未命中就是通过
+    assert payload["label"] == CONTENT_AUDIT_LABEL
+    assert payload["status"] == "通过"
+    assert len(payload["details"]) == 11
+    assert all(d["reviewValue"] == "未发现" for d in payload["details"])
+    assert all(d["subStatus"] == "通过" for d in payload["details"])
 
 
 def test_pending_items_kept_and_marked():
@@ -59,19 +70,21 @@ def test_pending_items_kept_and_marked():
     payload = build_content_audit_payload(items, "待确认")
     detail = next((d for d in payload["details"] if d["reviewContent"] == "错别字"), None)
     assert detail is not None
-    assert detail["subStatus"] == "待确认"
-    assert "待人工确认" in detail["summary"]
+    # 有明细即不通过（只允许通过/不通过），summary 不再写待人工确认
+    assert detail["subStatus"] == "不通过"
+    assert "待人工确认" not in detail["summary"]
     assert "第5页" in detail["reviewValue"]
     assert "第8页" not in detail["reviewValue"]  # 通过条目不列出
-    assert payload["status"] == "待确认"
+    assert payload["status"] == "不通过"
 
 
 def test_summary_carriers_review_requirement():
     items = [_item("格式异常", "标题未居中"), _item("格式异常", "行距不一致")]
     payload = build_content_audit_payload(items, "不通过")
-    detail = payload["details"][0]
+    detail = next(d for d in payload["details"] if d["reviewContent"] == "格式异常")
     assert "需修订后复核" in detail["summary"]
     assert "2 处" in detail["summary"]
+    assert "待人工确认" not in detail["summary"]
 
 
 def test_review_value_uses_location_colon_form():

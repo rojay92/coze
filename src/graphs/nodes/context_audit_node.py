@@ -132,14 +132,16 @@ def _context_kind(item: Dict[str, Any]) -> str:
 def _build_context_payload(
     items: List[Dict[str, Any]], status: str, label: str
 ) -> Dict[str, Any]:
-    """出口归并：同类问题合并为一条，具体结果写入 reviewValue，summary 只写结论说明
+    """出口归并：固定输出 2 类审核项（不论是否命中），具体结果写入 reviewValue
 
-    - reviewContent：CONTEXT_KIND_ORDER 中的审核项（只输出命中的审核项，index 从 1 连续）；
-    - reviewValue：该审核项下全部具体结果（「字段：位置+两处取值」去重后「；」连接，不截断）；
-    - summary：「共 N 处{审核项}，需修订后复核」，含待确认项时补充待人工确认处数。
+    - reviewContent：CONTEXT_KIND_ORDER 中的审核项，未命中也占一行，index 从 1 连续；
+    - reviewValue：命中 → 该审核项下全部具体结果（「字段：位置+两处取值」去重后「；」连接，不截断）；
+      未命中 → 「未发现」；
+    - subStatus：命中 → 不通过；未命中 → 通过（只允许这两个值）；
+    - summary：命中 → 「发现 N 处{审核项}，需修订后复核」；未命中 → 「未发现该类问题」；
+    - status：任一行不通过 → 不通过，否则通过（只允许这两个值，不产出待确认/空串）。
     """
     buckets: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
-    states: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -151,33 +153,38 @@ def _build_context_payload(
             continue
         if text not in buckets[kind]:
             buckets[kind].append(text)
-        states[kind].append(str(item.get("match", "") or "").strip())
 
     details: List[Dict[str, Any]] = []
-    for kind in CONTEXT_KIND_ORDER:
+    has_issue: bool = False
+    for index, kind in enumerate(CONTEXT_KIND_ORDER, start=1):
         values: List[str] = buckets[kind]
-        if not values:
-            continue
-        kind_states: List[str] = states[kind]
-        fail_count = sum(1 for state in kind_states if state == "不通过")
-        pending_count = sum(1 for state in kind_states if state == "待确认")
-        if fail_count == 0 and pending_count == 0:
-            continue
-        summary_text = f"共 {len(values)} 处{kind}，需修订后复核"
-        if pending_count:
-            summary_text = (
-                f"共 {len(values)} 处{kind}，其中 {pending_count} 处待人工确认，需修订后复核"
+        if values:
+            has_issue = True
+            details.append(
+                {
+                    "index": index,
+                    "reviewContent": kind,
+                    "reviewValue": "；".join(values),
+                    "subStatus": "不通过",
+                    "summary": f"发现 {len(values)} 处{kind}，需修订后复核",
+                }
             )
+            continue
         details.append(
             {
-                "index": len(details) + 1,
+                "index": index,
                 "reviewContent": kind,
-                "reviewValue": "；".join(values),
-                "subStatus": "不通过" if fail_count else "通过",
-                "summary": summary_text,
+                "reviewValue": "未发现",
+                "subStatus": "通过",
+                "summary": "未发现该类问题",
             }
         )
-    return {"label": label, "status": str(status or "").strip(), "details": details}
+    # status 仅由命中情况决定（通过/不通过）；上游待确认语义不再透出到 status
+    return {
+        "label": label,
+        "status": "不通过" if has_issue else "通过",
+        "details": details,
+    }
 
 
 # ===================== 仪器设备「名称—编号」配对确定性核查 =====================
@@ -456,15 +463,15 @@ def context_audit_node(
     report_text: str = read_doc_text(state.reportText)
     report_data = state.reportData if isinstance(state.reportData, dict) else {}
 
-    # 报告全文为空：无法审核，收敛为待确认
+    # 报告全文为空：无法审核，按契约只输出「通过/不通过」两值 → 全量 2 行未发现 + 通过
     if not report_text.strip():
-        payload = to_payload([], "待确认", CONTEXT_AUDIT_LABEL)
+        payload = _build_context_payload([], "通过", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 报告全文为空")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
     # 无抽取到的关键数据：无可审核对象，不阻断
     if not report_data:
-        payload = to_payload([], "通过", CONTEXT_AUDIT_LABEL)
+        payload = _build_context_payload([], "通过", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 

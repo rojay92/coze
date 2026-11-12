@@ -14,6 +14,7 @@ from graphs.nodes._audit_item_schema import (
     read_items,
     to_payload,
 )
+from graphs.nodes._audit_kind_group import CONTENT_KIND_ORDER, KIND_ORDER, _resolve_kind
 from graphs.nodes._file_item import (
     build_grouped_result,
     collapse_grouped_payload,
@@ -524,6 +525,43 @@ def _slim_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return slim
 
 
+_KIND_NAMES: set = set(KIND_ORDER) | set(CONTENT_KIND_ORDER)
+
+
+def _content_item_detail(item: Dict[str, Any]) -> str:
+    """取一条审核明细的「具体结果」文本
+
+    detail_all 结构里 type 承载已归并的明细串（如「报告编号：封面为 A，第3页为 B」）；
+    历史逐条结构里 type 是问题类型（如「编号不一致」），此时退回 field：summary。
+    """
+    type_text = str(item.get("type", "") or "").strip()
+    if type_text and type_text not in _KIND_NAMES and type_text != "未发现":
+        return type_text
+    return _item_text(item)
+
+
+def _detail_places(text: str) -> int:
+    """明细串中的问题处数（按「；」分隔计数）"""
+    parts: List[str] = [part.strip() for part in str(text or "").split("；") if part.strip()]
+    if parts:
+        return len(parts)
+    return 1 if str(text or "").strip() else 0
+
+
+_CLAIM_PLACES_RE = re.compile(r"(?:发现|共)\s*(\d+)\s*处")
+
+
+def _claim_places(item: Dict[str, Any], text: str) -> int:
+    """一条审核明细的问题处数：优先取上游 summary 的「发现 N 处」结论，兜底按明细「；」计数"""
+    matched = _CLAIM_PLACES_RE.search(str(item.get("summary", "") or ""))
+    if matched is not None:
+        try:
+            return max(1, int(matched.group(1)))
+        except (TypeError, ValueError):
+            return 1
+    return max(1, _detail_places(text))
+
+
 def _merge_content_audit(
     rpt_content_payload: Dict[str, Any], rpt_context_audit_raw: str
 ) -> Tuple[str, int]:
@@ -531,57 +569,80 @@ def _merge_content_audit(
 
     输出 JSON：{"label":"报告基础信息审核","status":"通过/不通过",
     "details":[{"index","reviewContent","reviewValue","subStatus","summary"}]}，
-    供结束节点 rptContextAudit 变量使用；同时返回合并前的问题处数（用于结论文本口径）。
+    **13 类审核项固定全量列出**（不论是否通过）：
+      - 字段不一致 / 编号不一致 取上下文一致性审核侧，其余 11 类取格式审核侧；
+      - 命中 → reviewValue=该类全部具体结果、subStatus=不通过、summary=发现 N 处…；
+      - 未命中 → reviewValue="未发现"、subStatus=通过、summary=未发现该类问题；
+      - 顶层 status 只允许通过/不通过；返回合并后的问题处数（按明细「；」计数）。
     不添加 _audit_source 等内部标识字段。
     """
-    # 1. 取格式审核的审核明细
+    # 1. 取格式审核的审核明细（11 类，固定全量）
     format_items: List[Dict[str, Any]] = _content_items(rpt_content_payload)
 
-    # 2. 解析上下文一致性审核 JSON（格式与 rptContentAudit 一致：details / non_compliant_items + status，由 read_items 兼容解析）
+    # 2. 解析上下文一致性审核 JSON（2 类，固定全量）
     context_payload: Dict[str, Any] = _parse_content_audit(rpt_context_audit_raw)
     context_items: List[Dict[str, Any]] = _content_items(context_payload)
 
     # 2.1 上下文一致性审核结论为「含 status 键的空串」时，是有效性短路（InvalidRpt=0）
-    #     置空的结构化空结论，属于权威跳过信号；此时 format 端的「通过」只是早退占位，
-    #     直接返回空结论，不参与合并与状态重算。
+    #     置空的结构化空结论，属于权威跳过信号；直接返回空结论，不参与合并与状态重算。
     #     注意与 State 默认空串 "" 区分："" 解析后无 status 键，走原有合并逻辑。
     if "status" in context_payload and not str(context_payload.get("status", "") or "").strip():
         empty_result = {"label": CONTENT_MERGE_LABEL, "status": "", "details": []}
         return json.dumps(empty_result, ensure_ascii=False), 0
 
-    # 3. 合并列表与状态
-    merged_items = format_items + context_items
-    # 3.0 结论为通过的条目（如版式/抽取导致的疑似空缺，原「待确认」已归一为通过）
-    #     单列在末尾，不计入问题处数、不参与同 reviewValue 合并
-    passed_items: List[Dict[str, Any]] = [
-        item for item in merged_items if not item_is_fail(item)
-    ]
-    confirmed_items: List[Dict[str, Any]] = [
-        item for item in merged_items if item_is_fail(item)
-    ]
-    # 3.1 相同 reviewValue 的问题合并成一条（只保留一个序号），summary 汇总合并前全部条目明细
-    confirmed_items, total_count = _merge_by_type(confirmed_items)
-    merged_items = confirmed_items + passed_items
-    for idx, item in enumerate(merged_items, start=1):
-        item["aNo"] = idx
+    # 3. 按 13 类审核项固定落槽（顺序固定，index 从 1 连续）
+    buckets: Dict[str, List[str]] = {kind: [] for kind in KIND_ORDER}
+    places_by_kind: Dict[str, int] = {kind: 0 for kind in KIND_ORDER}
+    for item in format_items + context_items:
+        if not item_is_fail(item):
+            continue
+        field_text: str = str(item.get("field", "") or "").strip()
+        kind: str = field_text if field_text in KIND_ORDER else _resolve_kind(item)
+        if kind not in buckets:
+            kind = "其他"
+        text: str = _content_item_detail(item) if field_text == kind else _item_text(item)
+        if text and text not in buckets[kind]:
+            buckets[kind].append(text)
+            places_by_kind[kind] += _claim_places(item, text)
 
-    format_status = str(rpt_content_payload.get("status", "") or "").strip()
-    context_status = str(context_payload.get("status", "") or "").strip()
-    merged_status = _worse_status(format_status, context_status)
-    if not merged_status:
-        if confirmed_items:
-            merged_status = "不通过"
-        elif merged_items:
-            merged_status = "待确认"
-        else:
-            merged_status = "通过"
-    # 条目被复核闸门全部剔除后，不得再维持「不通过/待确认」（否则出现 0 条却判不通过的矛盾结论）
-    if not merged_items and merged_status in ("不通过", "不合规", "待确认"):
-        merged_status = "通过"
+    details: List[Dict[str, Any]] = []
+    total_places: int = 0
+    has_issue: bool = False
+    for index, kind in enumerate(KIND_ORDER, start=1):
+        parts: List[str] = buckets[kind]
+        if not parts:
+            details.append(
+                {
+                    "index": index,
+                    "reviewContent": kind,
+                    "reviewValue": "未发现",
+                    "subStatus": "通过",
+                    "summary": "未发现该类问题",
+                }
+            )
+            continue
+        has_issue = True
+        review_value: str = "；".join(parts)
+        places: int = max(1, places_by_kind[kind])
+        total_places += places
+        details.append(
+            {
+                "index": index,
+                "reviewContent": kind,
+                "reviewValue": review_value,
+                "subStatus": "不通过",
+                "summary": f"发现 {places} 处{kind}，需修订后复核",
+            }
+        )
 
-    # 页码、处数与明细均已写入 summary，对外只输出 index/reviewContent/reviewValue/subStatus/summary
-    result = to_payload(_slim_items(merged_items), merged_status, CONTENT_MERGE_LABEL)
-    return json.dumps(result, ensure_ascii=False), total_count
+    # 4. 顶层状态：无命中即通过（条目被复核闸门全部剔除时不再出现「0 条却不通过」）
+    merged_status: str = "不通过" if has_issue else "通过"
+    result: Dict[str, Any] = {
+        "label": CONTENT_MERGE_LABEL,
+        "status": merged_status,
+        "details": details,
+    }
+    return json.dumps(result, ensure_ascii=False), total_places
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:

@@ -104,8 +104,10 @@ def test_unverified_slot_item_suppressed_on_unverified_page():
     slots = find_empty_slots(BASE_LINE)
     quality = page_quality_report(BASE_LINE, [], slots, 0, slots)
     payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=quality)
-    assert read_items(payload) == []
-    # 待确认态对外归一为通过（status 只允许 通过/不通过）
+    # 条目被抑制后仍固定列出 11 类审核项，全部为「未发现/通过」
+    assert len(payload["details"]) == 11
+    assert all(d["reviewValue"] == "未发现" for d in payload["details"])
+    assert all(d["subStatus"] == "通过" for d in payload["details"])
     assert payload["status"] == "通过"
 
 
@@ -116,6 +118,6 @@ def test_true_missing_still_fails_without_residual_signal():
     clean_quality["suspect_pages"] = []
     payload = _to_content_payload({"审核内容": []}, extra_items=_rule_based_items(BASE_LINE), table_fields={}, extraction_quality=clean_quality)
     details = payload["details"]
-    assert len(details) == 1
-    assert details[0]["subStatus"] == "不通过"
-    assert "空括号" in details[0]["reviewValue"]
+    assert len(details) == 11
+    failed = [d for d in details if d["subStatus"] == "不通过"]
+    assert failed and "空括号" in failed[0]["reviewValue"]

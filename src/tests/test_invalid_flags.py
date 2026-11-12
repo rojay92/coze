@@ -96,7 +96,11 @@ def test_invalid_rpt_when_report_all_pages_blank(monkeypatch: pytest.MonkeyPatch
         _fake_runtime(),
     )
     assert _flag(out.InvalidRpt) == {"status": "2", "message": "报告文件无效"}
-    assert _flag(out.rptContentAudit)["details"] == []
+    # 无效报告不阻断：按契约仍固定列出 11 类审核项，且全部为「未发现/通过」
+    content_audit = _flag(out.rptContentAudit)
+    assert len(content_audit["details"]) == 11
+    assert all(d["reviewValue"] == "未发现" for d in content_audit["details"])
+    assert all(d["subStatus"] == "通过" for d in content_audit["details"])
 
 
 def test_invalid_rpt_when_report_partly_blank(monkeypatch: pytest.MonkeyPatch) -> None:

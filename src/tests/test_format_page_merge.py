@@ -49,13 +49,14 @@ def test_merge_layer_collapses_model_per_page_items():
     }
     result = _to_content_payload(payload)
     details = result["details"]
-    assert len(details) == 1
-    assert details[0]["reviewContent"] == "页码异常"
+    assert len(details) == 11  # 11 类审核项固定全量列出
+    target = next(d for d in details if d["reviewContent"] == "页码异常")
+    assert target["subStatus"] == "不通过"
     # 页范围与每页明细全量保留在 reviewValue 中（合并成 1 条，不省略）
-    assert "共10处" in details[0]["reviewValue"]
-    assert "涉及正文第1-10页" in details[0]["reviewValue"]
-    assert "本页实际为第1页" in details[0]["reviewValue"]
-    assert "本页实际为第10页" in details[0]["reviewValue"]
+    assert "共10处" in target["reviewValue"]
+    assert "涉及正文第1-10页" in target["reviewValue"]
+    assert "本页实际为第1页" in target["reviewValue"]
+    assert "本页实际为第10页" in target["reviewValue"]
 
 
 def test_merge_layer_keeps_distinct_types():
@@ -69,6 +70,10 @@ def test_merge_layer_keeps_distinct_types():
     }
     result = _to_content_payload(payload)
     details = result["details"]
-    assert len(details) == 2
-    assert {d["reviewContent"] for d in details} == {"页码异常", "章节缺失"}
-    assert [d["index"] for d in details] == [1, 2]
+    assert len(details) == 11  # 11 类审核项固定全量列出
+    hit = {d["reviewContent"]: d for d in details}
+    assert hit["页码异常"]["subStatus"] == "不通过"
+    assert hit["章节缺失"]["subStatus"] == "不通过"
+    assert "页码错误" in hit["页码异常"]["reviewValue"]
+    assert "缺少检测依据章节" in hit["章节缺失"]["reviewValue"]
+    assert [d["index"] for d in details] == list(range(1, 12))
