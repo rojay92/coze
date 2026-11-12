@@ -1538,7 +1538,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         conclusion = "四类审核全部通过"
 
     # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
-    date_r = _dim_result(sub_details_all, DIM_DATE)
     qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
 
     # 文档内容格式审核结果（同 type 已合并）：先算出来，结论里的「类/处」口径需要用到
@@ -1615,7 +1614,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         rptStdAudit=str(state.rptStdAudit or ""),
         rptDateAudit=_ensure_label(state.rptDateAudit, _OUTPUT_LABELS["rptDateAudit"]),
         rptDataAudit=_ensure_label(state.rptDataAudit, _OUTPUT_LABELS["rptDataAudit"]),
-        DateAudit=_extract_issues(date_r),
         rptContextAudit=content_final_json,
         originContextAudit=_ensure_label(state.originContextAudit, _OUTPUT_LABELS["originContextAudit"]),
         originDevAudit=str(state.originDevAudit or ""),
