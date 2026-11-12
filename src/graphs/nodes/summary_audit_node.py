@@ -134,53 +134,6 @@ def _dim_result(sub_details: Dict[str, Any], name: str) -> Dict[str, Any]:
     return result if isinstance(result, dict) else {}
 
 
-def _dim_text(result: Dict[str, Any]) -> str:
-    """将单维度审核结果转为结论文本：跳过原因 / 待确认 / 通过 / 不通过（问题+建议）"""
-    if not isinstance(result, dict) or not result:
-        return "未执行该维度审核"
-    if result.get("skipped") is True:
-        reason = str(result.get("reason", "") or "").strip()
-        return f"跳过：{reason}" if reason else "跳过该维度审核"
-    # 未完成比对（LIMS 无封面数据 / 报告未抽到封面字段）：结论为空字符串，按「未比对」展示
-    if result.get("uncompared") is True:
-        return "未比对：LIMS 系统未获取到封面数据或报告未提取到封面字段"
-    issues = _extract_issues(result)
-    # 无顶层 issues 但含维度自带总述时（如文档内容格式审核），直接使用总述
-    overall = str(result.get("overall_summary", "") or "").strip()
-    status = str(result.get("status", "") or "").strip()
-    suggestion_texts: List[str] = []
-    raw_suggestions: Any = result.get("suggestions", [])
-    if isinstance(raw_suggestions, list):
-        suggestion_texts = [str(s) for s in raw_suggestions if str(s)]
-    # 待确认 / 跳过 / 规则未定义：按状态输出，避免被误呈现为「不通过」
-    if not issues and status in ("待确认", "需确认", "跳过", "规则未定义"):
-        label: str = "跳过" if status == "跳过" else "待确认"
-        detail: str = (
-            overall
-            or str(result.get("reason", "") or "").strip()
-            or str(result.get("tsummary", "") or "").strip()
-        )
-        status_text: str = f"{label}：{detail}" if detail else label
-        if suggestion_texts:
-            status_text += "（建议：" + "；".join(suggestion_texts) + "）"
-        return status_text
-    if not issues and overall:
-        return overall
-    if result.get("passed") is True and not issues:
-        return "通过"
-    parts: List[str] = []
-    if issues:
-        parts.append(("通过；" if result.get("passed") is True else "不通过：") + "；".join(issues))
-    else:
-        parts.append("通过" if result.get("passed") is True else "不通过")
-    suggestions = result.get("suggestions", [])
-    if isinstance(suggestions, list):
-        sug = [str(s) for s in suggestions if str(s)]
-        if sug:
-            parts.append("建议：" + "；".join(sug))
-    return " ".join(parts)
-
-
 def _parse_coding_audit(raw: Any) -> Dict[str, Any]:
     """解析编码审核结果（JSON 字符串：details + status），解析失败返回空字典"""
     if isinstance(raw, dict):
@@ -1537,9 +1490,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     else:
         conclusion = "四类审核全部通过"
 
-    # ---- 结束节点输出变量（与资源库 Report_Approval2_R 一致） ----
-    qualification_r = _dim_result(sub_details_all, DIM_QUALIFICATION)
-
+    # ---- 结束节点输出变量 ----
     # 文档内容格式审核结果（同 type 已合并）：先算出来，结论里的「类/处」口径需要用到
     content_final_json, content_places = _merge_content_audit(
         rpt_content_payload, state.rptContextAudit
@@ -1623,7 +1574,6 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         entrustContextAudit=_ensure_label(state.entrustContextAudit, _OUTPUT_LABELS["entrustContextAudit"]),
         entrustParamAudit=_ensure_label(state.entrustParamAudit, _OUTPUT_LABELS["entrustParamAudit"]),
         entrustSampleAudit=_ensure_label(state.entrustSampleAudit, _OUTPUT_LABELS["entrustSampleAudit"]),
-        InvalidQual=_dim_text(qualification_r),
         InvalidOrg=str(state.InvalidOrg or ""),
         InvalidRpt=str(state.InvalidRpt or ""),
     )

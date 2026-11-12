@@ -114,8 +114,7 @@ class GlobalState(BaseModel):
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName 均非空为通过；hasCover 非必填，不参与校验）")
-    inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过；hasCover 非必填，报告份数与单份文件 url 不做校验）；仅用于图内条件边路由，不对外输出")
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
@@ -188,7 +187,7 @@ class GlobalState(BaseModel):
     guardStats: dict = Field(default={}, description="证据复核统计（total/kept/downgraded/rejected/clusterFields/reportChars），供画布快速查看复核效果")
     # ---- 最终汇总 ----
     # ---- 工作流结束节点输出（历史上与资源库 Report_Approval2_R 对齐，现已按需求收敛，资源库侧不再同步） ----
-    rptResult: str = Field(default="", description="审核结果总述")
+    rptResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：status(通过/不通过) + details[index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary]）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")
@@ -204,9 +203,8 @@ class GlobalState(BaseModel):
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
-    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败；入参阶段报告文件为空时同样写入 {\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），由报告文档内容格式审核 / 入参校验输出")
     # ---- 对外输出分组（由输出分组节点组装，GraphOutput 直接取用） ----
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（对外输出）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（对外输出）")
@@ -223,19 +221,17 @@ class GraphInput(BaseModel):
 
 
 class GraphOutput(BaseModel):
-    """工作流输出（8 个顶层变量：5 个特殊字段 + 3 个审核分组）
+    """工作流输出（6 个顶层变量：3 个特殊字段 + 3 个审核分组）
 
     - 报告侧「rpt 开头 + Audit 结尾」的 8 个变量（对外统一为 JSON 字符串）→ rptReview
     - 原始记录侧「origin 开头 + Audit 结尾」的 6 个变量 → originReview
     - 委托单侧「entrust 开头 + Audit 结尾」的变量 → entrustReview
-    - rptResult / InvalidRpt / InvalidOrg / InvalidQual / inputError 无分组归属，保留顶层
+    - rptResult / InvalidRpt / InvalidOrg 无分组归属，保留顶层
     """
 
-    rptResult: str = Field(default="", description="审核结果总述")
-    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
+    rptResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）")
-    inputError: str = Field(default="", description="入参校验失败原因（为空表示校验通过）")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：status=1 报告有效 / status=0 报告缺失或无效；报告文件为空时由入参校验写入 status=0 并附 message）")
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（原始记录侧全部审核结果）")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组（委托单侧全部审核结果）")
@@ -245,14 +241,15 @@ class GraphOutput(BaseModel):
 
 class InputValidateInput(BaseModel):
     """入参校验节点输入"""
-    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：非空且每份文件 url 均有效）")
-    lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验）")
+    reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：仅校验数组是否为空；不再限制份数上限与单份文件 url）")
+    lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验：去空格后是否为空）")
 
 
 class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles/lyName 均非空为通过；hasCover 非必填，不参与校验）")
-    inputError: str = Field(default="", description="入参校验失败原因（缺失必填项说明）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过）；仅用于图内条件边路由，不对外输出")
+    InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），空串表示该项通过")
+    rptResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
 
 
 class StagePassOutput(BaseModel):
@@ -736,7 +733,7 @@ class SummaryAuditInput(BaseModel):
 class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
     # ---- 结束节点输出变量（报告格式审核 + 上下文一致性审核已合并为单一 rptContextAudit） ----
-    rptResult: str = Field(default="", description="审核结果总述")
+    rptResult: str = Field(default="", description="审核结果总述（四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时可能已写入「入参校验未通过」提示）")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：status(通过/不通过) + details[index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary]）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")
@@ -753,9 +750,8 @@ class SummaryAuditOutput(BaseModel):
     entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（10 个样品信息字段，按原始记录份数平铺，JSON 字符串）")
-    InvalidQual: str = Field(default="", description="机构资质范围审核结论文本")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败；入参阶段报告文件为空时同样写入 {\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），由报告文档内容格式审核 / 入参校验输出")
 
 
 class JoinBasicInput(BaseModel):

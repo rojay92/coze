@@ -4,14 +4,14 @@
 1. 页标记全局平移（局部页 → 全局页）；
 2. 页脚印刷页码解析（第X页 共Y页 / 独立成行的 X/Y / 忽略正文页码引用与日期）；
 3. 分册拼接的分页连续性判定（连续通过 / 缺页不通过 / 单文件不因缺页码阻断）；
-4. 入参校验对报告文件数组的处理（空数组 / 超份数 / 单文件对象兼容）。
+4. 入参校验对报告文件数组的处理（空数组拦截 / 份数与单份 url 不再校验 / 单文件对象兼容）。
 """
+import json
 from types import SimpleNamespace
 from typing import Dict, List
 
 from graphs.nodes import _report_parts_helper as parts_helper
 from graphs.nodes._report_parts_helper import (
-    MAX_REPORT_PARTS,
     _label_of,
     _page_texts,
     _shift_markers,
@@ -199,7 +199,7 @@ def test_merge_single_part_without_footer(monkeypatch) -> None:
 
 
 def test_input_validate_report_file_list() -> None:
-    """入参校验：报告文件数组非空、每份 url 有效、份数不超上限，兼容单个文件对象；hasCover 非必填"""
+    """入参校验：只校验报告文件数组非空与领域名称非空；份数上限、单份 url、hasCover 均不再校验"""
     runtime = SimpleNamespace(context=None)
     ok = input_validate_node(
         InputValidateInput(
@@ -210,17 +210,22 @@ def test_input_validate_report_file_list() -> None:
         runtime,
     )
     assert ok.inputValid is True
+    assert ok.InvalidRpt == ""
+    assert ok.rptResult == ""
 
-    empty = input_validate_node(
-        InputValidateInput(reportfiles=[], lyName="公路工程"),
+    # 份数上限已取消：任意数量报告文件都放行
+    many = input_validate_node(
+        InputValidateInput(
+            reportfiles=[File(url=f"https://x/{index}.pdf") for index in range(60)],
+            lyName="公路工程",
+        ),
         None,
         runtime,
     )
-    assert empty.inputValid is False
-    assert "reportfiles" in empty.inputError
-    assert "hasCover" not in empty.inputError
+    assert many.inputValid is True
 
-    bad_url = input_validate_node(
+    # 单份文件 url 为空不再拦截
+    empty_url = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url="https://x/a.pdf"), File(url="")],
             lyName="公路工程",
@@ -228,19 +233,39 @@ def test_input_validate_report_file_list() -> None:
         None,
         runtime,
     )
-    assert bad_url.inputValid is False
-    assert "第2份" in bad_url.inputError
+    assert empty_url.inputValid is True
 
-    too_many = input_validate_node(
-        InputValidateInput(
-            reportfiles=[File(url=f"https://x/{index}.pdf") for index in range(MAX_REPORT_PARTS + 1)],
-            lyName="公路工程",
-        ),
+    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），rptResult 保持空
+    no_report = input_validate_node(
+        InputValidateInput(reportfiles=[], lyName="公路工程"),
         None,
         runtime,
     )
-    assert too_many.inputValid is False
-    assert str(MAX_REPORT_PARTS) in too_many.inputError
+    assert no_report.inputValid is False
+    assert no_report.rptResult == ""
+    report_flag = json.loads(no_report.InvalidRpt)
+    assert report_flag["status"] == "0"
+    assert "报告没有或无效" in report_flag["message"]
+
+    # 领域名称为空（含纯空格）→ 写到 rptResult，InvalidRpt 保持空
+    no_ly_name = input_validate_node(
+        InputValidateInput(reportfiles=[File(url="https://x/a.pdf")], lyName="   "),
+        None,
+        runtime,
+    )
+    assert no_ly_name.inputValid is False
+    assert no_ly_name.InvalidRpt == ""
+    assert "未获取到领域名称" in no_ly_name.rptResult
+
+    # 两项都缺失 → 两个字段同时写入
+    both_missing = input_validate_node(
+        InputValidateInput(reportfiles=[], lyName=None),
+        None,
+        runtime,
+    )
+    assert both_missing.inputValid is False
+    assert json.loads(both_missing.InvalidRpt)["status"] == "0"
+    assert "未获取到领域名称" in both_missing.rptResult
 
     # 兼容历史调用方：GraphInput 传单个文件对象会被归一为数组
     assert len(GraphInput(reportfiles={"url": "https://x/a.pdf"}).reportfiles) == 1

@@ -4,7 +4,7 @@
 - 「rpt 开头 + Audit 结尾」 → rptReview
 - 「origin 开头 + Audit 结尾」 → originReview
 - 「entrust 开头 + Audit 结尾」 → entrustReview
-其余无分组归属的字段（rptResult / InvalidRpt / InvalidOrg / InvalidQual / inputError）保留在顶层。
+其余无分组归属的字段（rptResult / InvalidRpt / InvalidOrg）保留在顶层。
 """
 import json
 from typing import Any

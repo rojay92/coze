@@ -48,8 +48,6 @@ _FOOTER_SCAN_CHARS = 200
 _FOOTER_LINE_MAX_CHARS = 30
 # 表格字段合并时每个标签保留的最大值个数
 _MAX_FIELD_VALUES = 20
-# 单次工作流允许上传的报告分册数上限
-MAX_REPORT_PARTS = 20
 
 
 def _file_name(file_obj: Optional[File]) -> str:
