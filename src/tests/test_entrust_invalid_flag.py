@@ -1,4 +1,4 @@
-"""InvalidEntrust 契约单测：接口失败 / 数据全空 / 缺必填字段判无效，无效时三个委托单维度跳过审核"""
+"""InvalidEntrust 契约单测：接口失败 / 接口未返回数据 → 未获取到委托单文件；数据全空 / 缺必填字段 → 委托单无效；无效时三个委托单维度跳过审核"""
 import json
 from typing import Any, Dict, Optional
 
@@ -86,12 +86,12 @@ def test_empty_entrust_data(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_blank_values_entrust_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    """接口返回了字段但全部为占位符：仍属空数据形态「未获取到委托单文件」"""
+    """接口返回了字段但全部为占位符：属「委托单无效」（数据全空）"""
     data: Dict[str, Any] = {"工程名称": "-", "委托单位": "无", "委托日期": "null", "检测项目": "暂无"}
     out = _run_fetch(monkeypatch, data, status="ok")
     flag = _flag(out.InvalidEntrust)
     assert flag["status"] == "0"
-    assert flag["message"] == "未获取到委托单文件"
+    assert flag["message"] == "委托单无效"
     missing = out.entrustFetchStatus.get("missingFields")
     assert isinstance(missing, list)
     assert set(missing) == {"engNameNew", "entrustUnit", "entrustDate", "parName"}
@@ -138,7 +138,7 @@ def test_placeholder_values_treated_as_blank(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_fetch_error_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """接口调用失败且无数据：判无效，文案为空数据形态「未获取到委托单文件」"""
+    """接口调用失败且无数据：文案为「未获取到委托单文件」"""
     out = _run_fetch(monkeypatch, None, status="error", message="调用 LIMS 接口失败")
     flag = _flag(out.InvalidEntrust)
     assert flag["status"] == "0"
@@ -146,11 +146,12 @@ def test_fetch_error_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out.entrustFetchStatus.get("status") == "error"
 
 
-def test_fetch_error_with_data_still_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
-    """接口状态为 error 时，即便回传了数据也判无效（保持与「接口失败」口径一致）"""
+def test_fetch_error_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """接口调用失败（即便返回了数据）：文案为「未获取到委托单文件」"""
     out = _run_fetch(monkeypatch, _full_entrust(), status="error")
     flag = _flag(out.InvalidEntrust)
     assert flag["status"] == "0"
+    assert flag["message"] == "未获取到委托单文件"
 
 
 # ---------------------------------------------------------------- 跳过审核

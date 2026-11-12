@@ -78,7 +78,9 @@ def aux_structured_extract_node(
     """
     ctx = runtime.context
 
-    records: List[OriginRecordText] = [item for item in (state.originTexts or []) if item.hasText]
+    # 注意：hasText=False 的文件不再提前过滤，而是生成一条 valid=False 的占位记录，
+    # 供 record_extract_group 汇总 InvalidOrigin 的 fileItem 粒度（无正文 → 无效）
+    records: List[OriginRecordText] = list(state.originTexts or [])
     if not records:
         logger.info("未提供有效原始记录，跳过原始记录基础数据抽取")
         return _empty_output(state.reportId)
@@ -89,6 +91,18 @@ def aux_structured_extract_node(
 
     items: List[OriginBaseDataItem] = []
     for record in records:
+        if not record.hasText:
+            logger.warning(f"第 {record.fileIndex} 份原始记录无可读正文，标记为无效（{record.fileName}）")
+            items.append(
+                OriginBaseDataItem(
+                    fileIndex=record.fileIndex,
+                    fileName=record.fileName,
+                    fileData={},
+                    valid=False,
+                    validReason="无可读正文",
+                )
+            )
+            continue
         record_text: str = read_doc_text(record.fileText)
         library_id: str = library_map.get(record.fileIndex, "")
         resolved_text: str = resolve_document_text(
