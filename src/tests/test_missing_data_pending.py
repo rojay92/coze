@@ -511,6 +511,6 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
     # 顶层只表达「有没有拿到文件」：已获取 → status=0 且 message 空串；文件级无效由 itemStatus=1 表达
     org_flag = _payload(out.InvalidOrigin)
     assert org_flag["status"] == "0"
-    assert org_flag["message"] == ""
+    assert org_flag["message"] == "正常"
     assert org_flag["fileItem"][0]["itemStatus"] == "1"
     assert org_flag["fileItem"][0]["itemMessage"] == "原始记录无效"

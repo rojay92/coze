@@ -44,7 +44,7 @@ def _judge_invalid_origin(items: List[Any], texts: List[Any]) -> str:
     if not file_items:
         payload: Dict[str, Any] = {"status": "1", "message": "未获取到原始记录"}
     else:
-        payload = {"status": "0", "message": "", "fileItem": file_items}
+        payload = {"status": "0", "message": "正常", "fileItem": file_items}
     return json.dumps(payload, ensure_ascii=False)
 
 

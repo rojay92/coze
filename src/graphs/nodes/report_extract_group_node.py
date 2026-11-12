@@ -28,7 +28,7 @@ def _judge_invalid_rpt(report_text: str, merged_report: Dict[str, Any], has_file
     merged: Dict[str, Any] = merged_report if isinstance(merged_report, dict) else {}
     valid: bool = _report_valid(text, merged)
     payload: Dict[str, str] = (
-        {"status": "0", "message": ""} if valid else {"status": "2", "message": "报告文件无效"}
+        {"status": "0", "message": "正常"} if valid else {"status": "2", "message": "报告文件无效"}
     )
     return json.dumps(payload, ensure_ascii=False)
 

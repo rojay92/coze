@@ -70,7 +70,7 @@ def test_valid_entrust(monkeypatch: pytest.MonkeyPatch) -> None:
     out = _run_fetch(monkeypatch, _full_entrust())
     flag = _flag(out.InvalidEntrust)
     assert flag["status"] == "0"
-    assert flag["message"] == ""
+    assert flag["message"] == "正常"
     assert out.entrustFetchStatus.get("missingFields") == []
 
 
@@ -192,7 +192,7 @@ def test_skip_sample_audit() -> None:
 
 def test_valid_flag_keeps_normal_audit() -> None:
     """委托单正常（status=0）时不跳过，正常产出明细"""
-    valid_flag = json.dumps({"status": "0", "message": ""}, ensure_ascii=False)
+    valid_flag = json.dumps({"status": "0", "message": "正常"}, ensure_ascii=False)
     report: Dict[str, Any] = {"engName": "某市政道路工程", "entrustUnit": "某检测公司"}
     entrust: Dict[str, Any] = {"engNameNew": "某市政道路工程", "entrustUnit": "某检测公司"}
     out = entrust_consistency_module.entrust_consistency_node(
@@ -226,7 +226,7 @@ def test_is_entrust_broken() -> None:
     assert is_entrust_broken('{"status":"2","message":"委托单无效"}') is True
     assert is_entrust_broken('{"status":"1","message":"未获取到委托单文件"}') is True
     assert is_entrust_broken({"status": "2"}) is True
-    assert is_entrust_broken('{"status":"0","message":""}') is False
+    assert is_entrust_broken('{"status":"0","message":"正常"}') is False
     assert is_entrust_broken("") is False
     assert is_entrust_broken("not-json") is False
     assert is_entrust_broken(None) is False

@@ -2325,7 +2325,7 @@ def _drop_cover_from_result(result: Dict[str, Any], has_cover: bool = False) -> 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 先判定报告是否「存在且有效」（需有可读正文：空白报告/无正文即判无效；有正文时再按文本长度达标或结构化抽取有内容判定），输出 InvalidRpt（JSON 字符串：{"status":"1","message":""} 有效 / {"status":"0","message":"报告文件无效"} 无效，整份报告各页均无正文（空白报告页）也归为无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（需有可读正文：空白报告/无正文即判无效；有正文时再按文本长度达标或结构化抽取有内容判定），输出 InvalidRpt（JSON 字符串：{"status":"0","message":"正常"} 正常 / {"status":"2","message":"报告文件无效"} 报告文件无效；上游已定稿为「未获取到报告文件」时原样透传 {"status":"1","message":"未获取到报告文件"}，不降级为无效，整份报告各页均无正文（空白报告页）也归为无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -2342,7 +2342,7 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         invalid_flag: str = state.InvalidRpt.strip()
     else:
         invalid_flag = json.dumps(
-            {"status": "0", "message": ""} if valid else {"status": "2", "message": "报告文件无效"},
+            {"status": "0", "message": "正常"} if valid else {"status": "2", "message": "报告文件无效"},
             ensure_ascii=False,
         )
     if not valid:

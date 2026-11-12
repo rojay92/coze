@@ -77,7 +77,7 @@ def test_invalid_rpt_when_report_valid(monkeypatch: pytest.MonkeyPatch) -> None:
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": ""}
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": "正常"}
 
 
 def test_invalid_rpt_when_report_all_pages_blank(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,7 +119,7 @@ def test_invalid_rpt_when_report_partly_blank(monkeypatch: pytest.MonkeyPatch) -
         None,
         _fake_runtime(),
     )
-    assert _flag(out.InvalidRpt) == {"status": "0", "message": ""}
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": "正常"}
 
 
 def test_invalid_rpt_when_short_text_without_page_marker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +201,7 @@ def test_invalid_org_all_valid(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "0"
-    assert flag["message"] == ""
+    assert flag["message"] == "正常"
     items: List[Dict[str, Any]] = flag["fileItem"]
     assert [row["itemStatus"] for row in items] == ["0", "0"]
     assert [row["itemMessage"] for row in items] == ["", ""]
@@ -222,7 +222,7 @@ def test_invalid_org_mixed_files(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "0"
-    assert flag["message"] == ""
+    assert flag["message"] == "正常"
     items: List[Dict[str, Any]] = flag["fileItem"]
     assert [row["itemStatus"] for row in items] == ["0", "1", "1"]
     assert [row["itemMessage"] for row in items] == ["", "原始记录无效", "原始记录无效"]
@@ -241,7 +241,7 @@ def test_invalid_org_all_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     flag = _flag(out.InvalidOrigin)
     assert flag["status"] == "0"
-    assert flag["message"] == ""
+    assert flag["message"] == "正常"
     items: List[Dict[str, Any]] = flag["fileItem"]
     assert [row["itemStatus"] for row in items] == ["1", "1"]
     assert [row["itemMessage"] for row in items] == ["原始记录无效", "原始记录无效"]
