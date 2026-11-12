@@ -211,7 +211,7 @@ def test_input_validate_report_file_list() -> None:
     )
     assert ok.inputValid is True
     assert ok.InvalidRpt == ""
-    assert ok.rptResult == ""
+    assert ok.totalResult == ""
 
     # 份数上限已取消：任意数量报告文件都放行
     many = input_validate_node(
@@ -235,19 +235,19 @@ def test_input_validate_report_file_list() -> None:
     )
     assert empty_url.inputValid is True
 
-    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），rptResult 保持空
+    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），totalResult 保持空
     no_report = input_validate_node(
         InputValidateInput(reportfiles=[], lyName="公路工程"),
         None,
         runtime,
     )
     assert no_report.inputValid is False
-    assert no_report.rptResult == ""
+    assert no_report.totalResult == ""
     report_flag = json.loads(no_report.InvalidRpt)
     assert report_flag["status"] == "0"
     assert report_flag == {"status": "0", "message": "未获取到报告文件"}
 
-    # 领域名称为空（含纯空格）→ 写到 rptResult，InvalidRpt 保持空
+    # 领域名称为空（含纯空格）→ 写到 totalResult，InvalidRpt 保持空
     no_ly_name = input_validate_node(
         InputValidateInput(reportfiles=[File(url="https://x/a.pdf")], lyName="   "),
         None,
@@ -255,7 +255,7 @@ def test_input_validate_report_file_list() -> None:
     )
     assert no_ly_name.inputValid is False
     assert no_ly_name.InvalidRpt == ""
-    assert "未获取到领域名称" in no_ly_name.rptResult
+    assert "未获取到领域名称" in no_ly_name.totalResult
 
     # 两项都缺失 → 两个字段同时写入
     both_missing = input_validate_node(
@@ -265,7 +265,7 @@ def test_input_validate_report_file_list() -> None:
     )
     assert both_missing.inputValid is False
     assert json.loads(both_missing.InvalidRpt)["status"] == "0"
-    assert "未获取到领域名称" in both_missing.rptResult
+    assert "未获取到领域名称" in both_missing.totalResult
 
     # 兼容历史调用方：GraphInput 传单个文件对象会被归一为数组
     assert len(GraphInput(reportfiles={"url": "https://x/a.pdf"}).reportfiles) == 1

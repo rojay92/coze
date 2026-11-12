@@ -187,7 +187,7 @@ class GlobalState(BaseModel):
     guardStats: dict = Field(default={}, description="证据复核统计（total/kept/downgraded/rejected/clusterFields/reportChars），供画布快速查看复核效果")
     # ---- 最终汇总 ----
     # ---- 工作流结束节点输出（历史上与资源库 Report_Approval2_R 对齐，现已按需求收敛，资源库侧不再同步） ----
-    rptResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
+    totalResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：status(通过/不通过) + details[index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary]）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")
@@ -226,10 +226,10 @@ class GraphOutput(BaseModel):
     - 报告侧「rpt 开头 + Audit 结尾」的 8 个变量（对外统一为 JSON 字符串）→ rptReview
     - 原始记录侧「origin 开头 + Audit 结尾」的 6 个变量 → originReview
     - 委托单侧「entrust 开头 + Audit 结尾」的变量 → entrustReview
-    - rptResult / InvalidRpt / InvalidOrg 无分组归属，保留顶层
+    - totalResult / InvalidRpt / InvalidOrg 无分组归属，保留顶层
     """
 
-    rptResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
+    totalResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
     InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告无效")
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
@@ -249,7 +249,7 @@ class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过）；仅用于图内条件边路由，不对外输出")
     InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"0\",\"message\":\"未获取到报告文件\"}），空串表示该项通过")
-    rptResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
+    totalResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
 
 
 class StagePassOutput(BaseModel):
@@ -733,7 +733,7 @@ class SummaryAuditInput(BaseModel):
 class SummaryAuditOutput(BaseModel):
     """汇总节点输出"""
     # ---- 结束节点输出变量（报告格式审核 + 上下文一致性审核已合并为单一 rptContextAudit） ----
-    rptResult: str = Field(default="", description="审核结果总述（四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时可能已写入「入参校验未通过」提示）")
+    totalResult: str = Field(default="", description="审核结果总述（四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时可能已写入「入参校验未通过」提示）")
     rptCoverAudit: str = Field(default="", description="封面内容审核结果（JSON 字符串，label=报告封面审核；字段：status(通过/不通过) + details[index,reviewContent,reviewValue,rptReviewValue,subStatus(一致/不一致),summary]）")
     rptNoAudit: str = Field(default="", description="报告侧编号编码审核结果（JSON 字符串，label=报告编号合规性审核；字段：status(通过/不通过) + details[index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary]）")
     originNoAudit: str = Field(default="", description="原始记录编号编码审核结果（JSON 字符串，label=原始记录编号合规性审核；字段：fileItem[{fileIndex,fileName,itemStatus,details[index,reviewContent,reviewValue,subStatus,summary]}] + status(通过/不通过)，不含 reason 与每份文件级 status）")

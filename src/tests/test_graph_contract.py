@@ -226,7 +226,7 @@ def test_graph_output_fields_have_producer() -> None:
     assert "summary" in nodes
     assert "output_group" in nodes
     # 汇总节点负责产出 5 个无分组归属的顶层字段（DateAudit 已删除）
-    produced = {"rptResult", "InvalidRpt", "InvalidOrg"}
+    produced = {"totalResult", "InvalidRpt", "InvalidOrg"}
     # 输出分组节点负责产出三个分组字段
     produced |= {"rptReview", "originReview", "entrustReview"}
     missing = output_fields - produced
@@ -410,8 +410,8 @@ def test_summary_conflict_notice_not_blocking() -> None:
         None,
         SimpleNamespace(context=None),
     )
-    assert "R2024-001、R2024-002" in out.rptResult
-    assert "已按首个编号继续审核，请人工确认" in out.rptResult
+    assert "R2024-001、R2024-002" in out.totalResult
+    assert "已按首个编号继续审核，请人工确认" in out.totalResult
 
 
 def test_report_extract_group_fills_authoritative_numbers() -> None:

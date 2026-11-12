@@ -1319,7 +1319,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（rptResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度；报告侧标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）互不相关、已拆为两个独立子维度：前者构成「标准适配及废止审核」（按 details 的 subStatus 判定，结论二值化），后者新增「原始记录标准一致性审核」子维度归入多源数据审核分组
+    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（totalResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度；报告侧标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）互不相关、已拆为两个独立子维度：前者构成「标准适配及废止审核」（按 details 的 subStatus 判定，结论二值化），后者新增「原始记录标准一致性审核」子维度归入多源数据审核分组
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1521,22 +1521,22 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     issue_places = content_places + other_issues + result_places
 
     if pending_items and failed_cats:
-        rpt_result = (
+        total_result = (
             f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
             f"另有 {len(pending_items)} 项待确认）"
         )
     elif failed_cats:
-        rpt_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
+        total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
     elif pending_cats:
-        rpt_result = (
+        total_result = (
             f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
             f"{len(pending_items)} 项待确认）"
         )
     else:
-        rpt_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
+        total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
 
     if number_conflict_notice:
-        rpt_result = f"{rpt_result}；{number_conflict_notice}"
+        total_result = f"{total_result}；{number_conflict_notice}"
 
     # 维度大模型调用失败时，在结论中显式提示，避免「条目骤减但无告警」
     failure_hint = _dim_failure_hint(
@@ -1549,14 +1549,14 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         state.entrustSampleAudit,
     )
     if failure_hint:
-        rpt_result = f"{rpt_result}；{failure_hint}"
+        total_result = f"{total_result}；{failure_hint}"
 
     logger.info(
         f"审核汇总完成: overall_passed={all_passed}, total_issues={len(total_issues)}, "
         f"pending_items={len(pending_items)}, failed_cats={failed_cats}, pending_cats={pending_cats}"
     )
     return SummaryAuditOutput(
-        rptResult=rpt_result,
+        totalResult=total_result,
         rptCoverAudit=_ensure_label(state.rptCoverAudit, _OUTPUT_LABELS["rptCoverAudit"]),
         rptNoAudit=_ensure_label(state.rptNoAudit, _OUTPUT_LABELS["rptNoAudit"]),
         originNoAudit=_ensure_label(state.originNoAudit, _OUTPUT_LABELS["originNoAudit"]),

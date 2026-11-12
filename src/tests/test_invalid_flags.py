@@ -44,7 +44,7 @@ def test_invalid_rpt_without_report_files() -> None:
     )
     assert out.inputValid is False
     assert _flag(out.InvalidRpt) == {"status": "0", "message": "未获取到报告文件"}
-    assert out.rptResult == ""
+    assert out.totalResult == ""
 
 
 def test_invalid_rpt_when_report_invalid(monkeypatch: pytest.MonkeyPatch) -> None:

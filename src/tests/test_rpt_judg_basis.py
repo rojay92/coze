@@ -119,7 +119,7 @@ def test_summary_passthrough_and_counts_issue() -> None:
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
     # 汇总节点输出前会补齐全输出变量的 label 属性（其余字段原样透传）
     assert json.loads(out.originJudgAudit) == {**json.loads(judg), "label": "原始记录判定标准一致性审核"}
-    assert "共 2 类问题" in out.rptResult
+    assert "共 2 类问题" in out.totalResult
     detail: Dict[str, Any] = json.loads(out.originJudgAudit)
     assert detail["itemStatus"] == "不通过"
     assert detail["label"] == "原始记录判定标准一致性审核"
@@ -129,5 +129,5 @@ def test_summary_no_pending_when_side_missing() -> None:
     """结论二值化后，任一侧缺失不再计入待确认，也不计问题"""
     judg = _dump(_judg_payload("", ORG_JUDG))
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
-    assert "待确认" not in out.rptResult
-    assert "共 0 类问题" in out.rptResult
+    assert "待确认" not in out.totalResult
+    assert "共 0 类问题" in out.totalResult
