@@ -225,7 +225,9 @@ def keep_fail_only(payload: Any) -> Dict[str, Any]:
         )
         result["details"] = kept_flat
         # 过滤后必须同步结论，否则会出现「status=不通过 + details=[]」的矛盾
-        result["status"] = SUB_FAIL if kept_flat else SUB_PASS
+        # 例外：空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
+        if str(payload.get("status", "") or "").strip():
+            result["status"] = SUB_FAIL if kept_flat else SUB_PASS
 
     raw_files = payload.get("fileItem")
     if isinstance(raw_files, list):
@@ -241,11 +243,13 @@ def keep_fail_only(payload: Any) -> Dict[str, Any]:
                 kept = [item for item in file_details if entry_is_fail(item)]
                 file_entry["details"] = to_details(kept)
                 file_status: str = SUB_FAIL if kept else SUB_PASS
-                if "itemStatus" in file_entry:
+                # 空 itemStatus（有效性短路剔除后的占位）保持原样不参与重算
+                if "itemStatus" in file_entry and str(file_entry.get("itemStatus", "") or "").strip():
                     file_entry["itemStatus"] = file_status
                 any_fail = any_fail or bool(kept)
             files.append(file_entry)
         result["fileItem"] = files
-        if "details" not in payload:
+        # 空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
+        if "details" not in payload and str(payload.get("status", "") or "").strip():
             result["status"] = SUB_FAIL if any_fail else SUB_PASS
     return result
