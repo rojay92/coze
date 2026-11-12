@@ -42,7 +42,7 @@ def test_invalid_rpt_without_report_files() -> None:
         None,
         _fake_runtime(),
     )
-    assert out.inputValid is False
+    assert out.inputValid is True  # 报告文件缺失不再终止流程，继续走后续审核（仅保留原始记录日期/温湿度/内容格式三项）
     assert _flag(out.InvalidRpt) == {"status": "0", "message": "未获取到报告文件"}
     assert out.totalResult == ""
 

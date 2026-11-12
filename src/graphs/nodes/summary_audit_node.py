@@ -1207,6 +1207,9 @@ def _dim_status(result: Dict[str, Any]) -> str:
     if issues:
         return "通过" if result.get("passed") is True else "不通过"
     status_raw = str(result.get("status", "") or "").strip()
+    # 未执行（有效性短路置空结论：status 为空且无问题明细）：展示「未执行」，不计通过/不通过/待确认
+    if not status_raw:
+        return "未执行"
     if status_raw == "待确认":
         return "待确认"
     if status_raw == "不通过":

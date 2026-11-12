@@ -235,13 +235,13 @@ def test_input_validate_report_file_list() -> None:
     )
     assert empty_url.inputValid is True
 
-    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），totalResult 保持空
+    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），不再终止流程，totalResult 保持空
     no_report = input_validate_node(
         InputValidateInput(reportfiles=[], lyName="公路工程"),
         None,
         runtime,
     )
-    assert no_report.inputValid is False
+    assert no_report.inputValid is True
     assert no_report.totalResult == ""
     report_flag = json.loads(no_report.InvalidRpt)
     assert report_flag["status"] == "0"
