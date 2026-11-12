@@ -105,7 +105,7 @@ def test_explicit_workflow_id_has_highest_priority(monkeypatch: pytest.MonkeyPat
 
 
 def test_runtime_env_file_as_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    """config/runtime/env.json 可作为兜底配置（环境变量仍优先）"""
+    """assets/runtime_env.json 可作为兜底配置（环境变量仍优先）"""
     cfg = tmp_path / "runtime_env.json"
     cfg.write_text('{"LIMS_ENV": "test", "LIMS_PROD_WORKFLOW_ID": "5555555555555555555"}', encoding="utf-8")
     monkeypatch.setattr(cw, "RUNTIME_ENV_FILE", str(cfg))

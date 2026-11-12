@@ -13,7 +13,7 @@ from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._anchor_helper import value_occurrence_excerpt
-from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
+from graphs.nodes._issue_merge_helper import merge_language_items
 from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
@@ -106,6 +106,78 @@ def _infer_type(field: str, summary: str) -> str:
     if any(word in text for word in ("等级", "数值", "强度", "抗渗", "尺寸", "数量", "规格")):
         return "数值不一致"
     return "字段不一致"
+
+
+# ===================== 出口归并：2 类审核项 =====================
+# 对外明细按「审核项」归并（画布/前端按此渲染，与报告文档内容格式审核同构）：
+#   reviewContent = 2 类枚举之一；reviewValue = 该审核项下全部具体结果；
+#   summary = 该审核项的结论说明（处数 + 处置要求）。
+CONTEXT_KIND_ORDER: Tuple[str, str] = ("编号不一致", "字段不一致")
+_CONTEXT_KIND_SET = set(CONTEXT_KIND_ORDER)
+
+
+def _context_kind(item: Dict[str, Any]) -> str:
+    """把一条问题归入 2 类审核项：编号类 → 编号不一致，其余 → 字段不一致"""
+    type_name = str(item.get("type", "") or "").strip()
+    if type_name in _CONTEXT_KIND_SET:
+        return type_name
+    if "编号" in type_name:
+        return "编号不一致"
+    field = str(item.get("field", "") or "").strip()
+    if not type_name and "编号" in field:
+        return "编号不一致"
+    return "字段不一致"
+
+
+def _build_context_payload(
+    items: List[Dict[str, Any]], status: str, label: str
+) -> Dict[str, Any]:
+    """出口归并：同类问题合并为一条，具体结果写入 reviewValue，summary 只写结论说明
+
+    - reviewContent：CONTEXT_KIND_ORDER 中的审核项（只输出命中的审核项，index 从 1 连续）；
+    - reviewValue：该审核项下全部具体结果（「字段：位置+两处取值」去重后「；」连接，不截断）；
+    - summary：「共 N 处{审核项}，需修订后复核」，含待确认项时补充待人工确认处数。
+    """
+    buckets: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
+    states: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kind: str = _context_kind(item)
+        field = str(item.get("field", "") or "").strip()
+        summary = str(item.get("summary", "") or "").strip()
+        text = f"{field}：{summary}" if field and summary else (field or summary)
+        if not text:
+            continue
+        if text not in buckets[kind]:
+            buckets[kind].append(text)
+        states[kind].append(str(item.get("match", "") or "").strip())
+
+    details: List[Dict[str, Any]] = []
+    for kind in CONTEXT_KIND_ORDER:
+        values: List[str] = buckets[kind]
+        if not values:
+            continue
+        kind_states: List[str] = states[kind]
+        fail_count = sum(1 for state in kind_states if state == "不通过")
+        pending_count = sum(1 for state in kind_states if state == "待确认")
+        if fail_count == 0 and pending_count == 0:
+            continue
+        summary_text = f"共 {len(values)} 处{kind}，需修订后复核"
+        if pending_count:
+            summary_text = (
+                f"共 {len(values)} 处{kind}，其中 {pending_count} 处待人工确认，需修订后复核"
+            )
+        details.append(
+            {
+                "index": len(details) + 1,
+                "reviewContent": kind,
+                "reviewValue": "；".join(values),
+                "subStatus": "不通过" if fail_count else "通过",
+                "summary": summary_text,
+            }
+        )
+    return {"label": label, "status": str(status or "").strip(), "details": details}
 
 
 # ===================== 仪器设备「名称—编号」配对确定性核查 =====================
@@ -480,8 +552,9 @@ def context_audit_node(
     else:
         payload_failed_note = False
 
-    # 页码等信息已写入 summary，对外结构为 label + status(仅通过/不通过) + details
-    payload: Dict[str, Any] = to_payload(slim_audit_items(items), status, CONTEXT_AUDIT_LABEL)
+    # 对外结构：label + status(仅通过/不通过) + details
+    # 明细按 2 类审核项归并：reviewContent=审核项、reviewValue=该类全部具体结果、summary=结论说明
+    payload: Dict[str, Any] = _build_context_payload(items, status, CONTEXT_AUDIT_LABEL)
     if payload_failed_note:
         payload["partial_scan"] = True
         payload["error"] = "部分分片未成功扫描，一致性结论可能不完整"

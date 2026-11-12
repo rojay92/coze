@@ -5,7 +5,7 @@ platform 上的工作流已统一改名为 `*_v1`（workflow_id 未变），本�
 
 LIMS_ENV 配置优先级（高 -> 低）：
 1. 环境变量 `LIMS_ENV`（部署环境变量，推荐）
-2. `config/runtime/env.json` 中的 `LIMS_ENV`（仓库内小文件，本地/临时切换用）
+2. `assets/runtime_env.json` 中的 `LIMS_ENV`（仓库内小文件，本地/临时切换用）
 3. 默认值 `prod`
 
 LIMS_ENV 取值语义：
@@ -16,7 +16,7 @@ LIMS_ENV 取值语义：
 workflow_id 覆盖优先级（高 -> 低）：
 1. 调用方显式传入的 workflow_id
 2. 当前环境对应的环境变量（如 LIMS_PROD_WORKFLOW_ID / CODING_RULE_WORKFLOW_ID 等）
-3. `config/runtime/env.json` 中的同名键
+3. `assets/runtime_env.json` 中的同名键
 4. 注册表内置默认 ID
 """
 
@@ -35,9 +35,9 @@ ENV_PROD: str = "prod"
 DEFAULT_LIMS_ENV: str = ENV_PROD
 
 # 运行时配置文件（可选，便于在仓库内切换环境而无需改代码/改部署变量）
-# 注意：必须放在 config/runtime/ 子目录下，避免被 config/*.json 的大模型配置校验测试误扫
+# 注意：必须放在 assets/ 下（不能在 config/ 目录内），否则会被大模型配置校验当作 llm_cfg 扫描
 RUNTIME_ENV_FILE: str = os.path.join(
-    os.environ.get("COZE_WORKSPACE_PATH", ""), "config", "runtime", "env.json"
+    os.environ.get("COZE_WORKSPACE_PATH", ""), "assets", "runtime_env.json"
 )
 
 _RUNTIME_CONFIG_CACHE: Optional[Dict[str, Any]] = None
@@ -122,7 +122,7 @@ _SPECS: Dict[str, WorkflowSpec] = {
 
 # ---------------------------------------------------------------- 配置读取
 def _load_runtime_config() -> Dict[str, Any]:
-    """读取 config/runtime/env.json（不存在或非法时返回空字典，不影响主流程）。"""
+    """读取 assets/runtime_env.json（不存在或非法时返回空字典，不影响主流程）。"""
     global _RUNTIME_CONFIG_CACHE
     if _RUNTIME_CONFIG_CACHE is not None:
         return _RUNTIME_CONFIG_CACHE

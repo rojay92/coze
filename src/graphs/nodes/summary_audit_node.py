@@ -14,7 +14,6 @@ from graphs.nodes._audit_item_schema import (
     read_items,
     to_payload,
 )
-from graphs.nodes._audit_kind_group import group_audit_kinds
 from graphs.nodes._file_item import (
     build_grouped_result,
     collapse_grouped_payload,
@@ -468,9 +467,8 @@ def _merge_by_type(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], i
         group = groups[type_name]
         if len(group) == 1:
             single = dict(group[0])
-            existing = single.get("count")
-            # 上游已按「类」聚合过（如错别字带 count），保留其处数，避免被重置为 1
-            single["count"] = int(existing) if isinstance(existing, int) and existing > 0 else 1
+            # 上游按「审核项」聚合时会把处数写在 summary「共N处」中，优先保留/解析处数
+            single["count"] = _item_count(single)
             single["type"] = type_name
             places += single["count"]
             merged.append(single)
@@ -1511,11 +1509,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     content_classes = len(_content_issues(content_merged))
     if content_places <= 0:
         content_places = content_classes
-    # 对外明细改为按「审核项（问题类型）」归并后全量输出：
-    # 固定 13 条，不论是否通过都列出，同类多处问题合并进该条 summary
-    content_final_json = json.dumps(
-        group_audit_kinds(content_merged, CONTENT_MERGE_LABEL), ensure_ascii=False
-    )
+    # 对外明细保持「审核项」归并结构：reviewContent=审核项（格式审核 11 类 / 上下文一致性 2 类），
+    # reviewValue=该审核项下全部具体结果，summary=该审核项结论说明；只输出命中的审核项
+    content_final_json = json.dumps(content_merged, ensure_ascii=False)
     # 合并前的基础信息类问题条目数（格式审核 + 上下文一致性审核），用于把「其他维度问题」折算成处数
     content_before = len(_content_issues(rpt_content_payload)) + len(
         _content_issues(_parse_content_audit(state.rptContextAudit))
