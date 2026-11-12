@@ -80,6 +80,63 @@ def test_invalid_rpt_when_report_valid(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _flag(out.InvalidRpt) == {"status": "1", "message": ""}
 
 
+def test_invalid_rpt_when_report_all_pages_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """空白报告（各页均无可读正文）：即使结构化抽取有分页信息也判无效"""
+    monkeypatch.setattr(
+        format_audit_module,
+        "resolve_document_text",
+        lambda *args, **kwargs: "【第1页】\n第1页 共2页\n【第2页】\n第2页 共2页",
+    )
+    out = format_audit_module.format_audit_node(
+        FormatAuditInput(
+            reportText="空白报告",
+            reportData={"pages": [{"physical": 1}, {"physical": 2}], "pageCount": 2},
+        ),
+        None,
+        _fake_runtime(),
+    )
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+    assert _flag(out.rptContentAudit)["details"] == []
+
+
+def test_invalid_rpt_when_report_partly_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """仅部分页空白：整份报告仍判有效，空白页由内容连续性审核作为格式问题上报"""
+    monkeypatch.setattr(
+        format_audit_module,
+        "resolve_document_text",
+        lambda *args, **kwargs: (
+            "【第1页】\n第1页 共2页\n检测报告正文内容，足够长度的有效文本用于判定\n"
+            "【第2页】\n第2页 共2页"
+        ),
+    )
+    monkeypatch.setattr(
+        format_audit_module,
+        "call_review_llm",
+        lambda *args, **kwargs: {"status": "通过", "details": []},
+    )
+    out = format_audit_module.format_audit_node(
+        FormatAuditInput(reportText="有效正文", reportData={}),
+        None,
+        _fake_runtime(),
+    )
+    assert _flag(out.InvalidRpt) == {"status": "1", "message": ""}
+
+
+def test_invalid_rpt_when_short_text_without_page_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """无页标记且可见字符过短（<20）：判报告无效"""
+    monkeypatch.setattr(
+        format_audit_module,
+        "resolve_document_text",
+        lambda *args, **kwargs: "无正文",
+    )
+    out = format_audit_module.format_audit_node(
+        FormatAuditInput(reportText="无正文", reportData={"pageCount": 1}),
+        None,
+        _fake_runtime(),
+    )
+    assert _flag(out.InvalidRpt) == {"status": "0", "message": "报告文件无效"}
+
+
 # ---------------------------------------------------------------- InvalidOrg
 
 

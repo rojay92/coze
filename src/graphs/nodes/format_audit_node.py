@@ -2267,8 +2267,39 @@ def _has_structured_content(data: Any) -> bool:
     return bool(data)
 
 
+def _report_has_no_body_text(report_text: str) -> bool:
+    """报告全文是否「完全没有可读正文」（空白报告页 / 空文本）
+
+    与「内容连续性」审核里的空白页判定同源（依赖页脚页码标注 + 去页码行后的可见字符数），但口径不同：
+    - 这里只判「整份报告都没有正文」→ 整份报告判为无效（InvalidRpt.status=0）
+    - 部分页空白仍由「内容连续性」审核作为格式问题上报，不判整份报告无效
+    页脚无页码标注（扫描件/图片页）时不做空白判定，避免把插图页误判为空白。
+    """
+    stripped = report_text.strip()
+    if not stripped:
+        return True
+    pages = _page_body_texts(report_text)
+    labeled: List[Tuple[int, str]] = [
+        (printed, body) for _physical, printed, body in pages if isinstance(printed, int)
+    ]
+    if labeled:
+        for _printed, body in labeled:
+            visible = re.sub(r"\s+", "", body)
+            if len(visible) >= _BLANK_PAGE_MIN_CHARS or _looks_like_figure_page(body):
+                return False
+        return True
+    residual = _PAGE_MARKER_RE.sub("", stripped)
+    return len(re.sub(r"\s+", "", residual)) < MIN_VALID_TEXT_LEN
+
+
 def _report_valid(report_text: str, report_data: Any) -> bool:
-    """报告是否「存在且有效」：文本长度达标或结构化抽取有有效字段"""
+    """报告是否「存在且有效」：有可读正文，且（文本长度达标或结构化抽取有有效字段）
+
+    空白报告（所有页均无可读正文）即使结构化抽取里有分页等结构信息也判为无效，
+    输出 InvalidRpt={"status":"0","message":"报告文件无效"} 并跳过文档内容类审核。
+    """
+    if _report_has_no_body_text(report_text):
+        return False
     if len(report_text.strip()) >= MIN_VALID_TEXT_LEN:
         return True
     return _has_structured_content(report_data)
@@ -2293,7 +2324,7 @@ def _drop_cover_from_result(result: Dict[str, Any], has_cover: bool = False) -> 
 def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> FormatAuditOutput:
     """
     title: 报告文档内容格式审核
-    desc: 先判定报告是否「存在且有效」（文本长度达标或结构化抽取有内容），输出 InvalidRpt（JSON 字符串：{"status":"1","message":""} 有效 / {"status":"0","message":"报告文件无效"} 无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 先判定报告是否「存在且有效」（需有可读正文：空白报告/无正文即判无效；有正文时再按文本长度达标或结构化抽取有内容判定），输出 InvalidRpt（JSON 字符串：{"status":"1","message":""} 有效 / {"status":"0","message":"报告文件无效"} 无效，整份报告各页均无正文（空白报告页）也归为无效）；报告无效时跳过审核并返回「无法判定」。报告有效时按"已解析文本 > 知识库 > 重新解析URL"的顺序获取报告内容，审核文档内容与格式（页眉页脚、页码连续性、必要章节完整性、章节序号、章节编排逻辑、排版格式；不含封面页，封面由封面审核节点单独审核）以及错别字、语句通顺性、前后一致性等语言文字与逻辑问题，输出 rptContentAudit（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
