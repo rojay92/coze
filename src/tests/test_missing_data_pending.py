@@ -508,5 +508,9 @@ def test_origin_format_audit_invalid_file_is_pending(monkeypatch: pytest.MonkeyP
     assert file_items[0]["fileName"] == ""
     assert payload["status"] == "通过"
     assert file_items[0]["details"] == []
-    # 无效原始记录仍需标记为无效（0），下游据此跳过审核
-    assert _payload(out.InvalidOrg)["status"] == "0"
+    # 无效原始记录标记为 0，并给出固定原因（无 fileItem 之外的原因透传）
+    org_flag = _payload(out.InvalidOrg)
+    assert org_flag["status"] == "0"
+    assert org_flag["message"] == "全部原始记录无效"
+    assert org_flag["fileItem"][0]["itemStatus"] == "0"
+    assert org_flag["fileItem"][0]["itemMessage"] == "原始记录无效"

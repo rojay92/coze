@@ -245,7 +245,7 @@ def test_input_validate_report_file_list() -> None:
     assert no_report.rptResult == ""
     report_flag = json.loads(no_report.InvalidRpt)
     assert report_flag["status"] == "0"
-    assert "报告没有或无效" in report_flag["message"]
+    assert report_flag == {"status": "0", "message": "未获取到报告文件"}
 
     # 领域名称为空（含纯空格）→ 写到 rptResult，InvalidRpt 保持空
     no_ly_name = input_validate_node(

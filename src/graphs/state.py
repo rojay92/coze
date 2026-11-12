@@ -203,8 +203,8 @@ class GlobalState(BaseModel):
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（JSON 字符串：label=委托单样品信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     originTepAudit: str = Field(default="", description='原始记录温湿度逻辑性审核结果（JSON 字符串：{"label":"温湿度逻辑性审核","status":"通过/不通过/需确认","fileItem":[{"fileIndex":序号,"fileName":原始记录文件名称,"itemStatus":"通过/不通过/需确认","details":[{"index":序号,"tempActual":实际值（含单位）,"tempRequired":标准要求值,"subStatus":"通过/不通过/需确认","summary":说明}]}]}；按原始记录文件逐份审核，顶层 status 取各份最差，温度与湿度各占一条 detail')
-    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败；入参阶段报告文件为空时同样写入 {\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），由报告文档内容格式审核 / 入参校验输出")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告存在但无效（文本过短且结构化无内容）。由入参校验 / 报告文档内容格式审核输出")
     # ---- 对外输出分组（由输出分组节点组装，GraphOutput 直接取用） ----
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（对外输出）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（对外输出）")
@@ -230,8 +230,8 @@ class GraphOutput(BaseModel):
     """
 
     rptResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
-    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：status=1 报告有效 / status=0 报告缺失或无效；报告文件为空时由入参校验写入 status=0 并附 message）")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告无效")
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（原始记录侧全部审核结果）")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组（委托单侧全部审核结果）")
@@ -248,7 +248,7 @@ class InputValidateInput(BaseModel):
 class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过）；仅用于图内条件边路由，不对外输出")
-    InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），空串表示该项通过")
+    InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"0\",\"message\":\"未获取到报告文件\"}），空串表示该项通过")
     rptResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
 
 
@@ -444,7 +444,7 @@ class FormatAuditInput(BaseModel):
 class FormatAuditOutput(BaseModel):
     """报告文档内容格式审核节点输出（含错别字与语言逻辑审核）"""
     rptContentAudit: str = Field(..., description='报告文档内容格式审核结果（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}；status/subStatus 仅通过、不通过）')
-    InvalidRpt: str = Field(..., description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
+    InvalidRpt: str = Field(..., description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告存在且解析出有效内容；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告缺失或解析失败"),
 
 
 class OriginFormatAuditInput(BaseModel):
@@ -458,7 +458,7 @@ class OriginFormatAuditInput(BaseModel):
 class OriginFormatAuditOutput(BaseModel):
     """原始记录内容格式审核节点输出"""
     originContextAudit: str = Field(..., description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    InvalidOrg: str = Field(..., description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征）")
+    InvalidOrg: str = Field(..., description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」")
 
 
 class ContextAuditInput(BaseModel):
@@ -725,9 +725,9 @@ class SummaryAuditInput(BaseModel):
     # 资质审核（1 个子维度）
     rptQualificationAudit: dict = Field(default={}, description="资质范围审核结果（{label, status, details}；details 每项：index/reviewContent(领域/检测项目/检测参数)/reviewValue(LIMS 报告印章值)/subStatus/summary）")
     # 报告有效性标记（由报告文档内容格式审核输出）
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败），由报告文档内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告缺失或解析失败"),
     # 原始记录有效性标记（由原始记录内容格式审核输出）
-    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
 
 
 class SummaryAuditOutput(BaseModel):
@@ -750,8 +750,8 @@ class SummaryAuditOutput(BaseModel):
     entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustParamAudit: str = Field(default="", description="委托单检测项目参数一致性审核结果（2 项：检测项目、检测参数；JSON 字符串：label=委托单检测项目参数一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
     entrustSampleAudit: str = Field(default="", description="委托单样品信息一致性审核结果（10 个样品信息字段，按原始记录份数平铺，JSON 字符串）")
-    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串：{\"status\": \"1\"} 表示原始记录存在且有效，{\"status\": \"0\"} 表示原始记录缺失、解析失败或不具备原始记录特征），由原始记录内容格式审核输出")
-    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串：{\"status\": \"1\"} 表示报告存在且解析出有效内容，{\"status\": \"0\"} 表示报告缺失或解析失败；入参阶段报告文件为空时同样写入 {\"status\": \"0\", \"message\": \"未获取到报告文件，报告没有或无效\"}），由报告文档内容格式审核 / 入参校验输出")
+    InvalidOrg: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录（不含 fileItem）；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效。itemStatus：1=有效 / 0=无效；itemMessage 仅在 itemStatus=0 时固定为「原始记录无效」，否则为空串。由原始记录内容格式审核输出")
+    InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 入参未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告存在但无效（文本过短且结构化无内容）。由入参校验 / 报告文档内容格式审核输出")
 
 
 class JoinBasicInput(BaseModel):
