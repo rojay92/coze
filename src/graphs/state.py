@@ -169,9 +169,9 @@ class GlobalState(BaseModel):
     coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
     coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
     # ---- LIMS 封面取数 ----
-    limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 dzm_lims_http_request_test type=3 获取并字段化）")
+    limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 lims_http_request_test_v1 / lims_http_request_prod_v1（按 LIMS_ENV 选择） type=3 获取并字段化）")
     coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
-    limsSealData: List[str] = Field(default=[], description="报告印章文本列表（经 dzm_lims_http_request_test type=6 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
+    limsSealData: List[str] = Field(default=[], description="报告印章文本列表（经 lims_http_request_test_v1 / lims_http_request_prod_v1（按 LIMS_ENV 选择） type=6 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
     limsSealStatus: dict = Field(default={}, description="LIMS 报告印章取数状态：{status: ok|empty|error, message, count, elapsedMs}，用于区分接口失败与无印章")
     # ---- 资质审核 ----
     qualifScopeData: dict = Field(default={}, description="机构资质范围数据（来源：资源库 qualif_param 数据库，经资质检索工作流获取）")
@@ -587,7 +587,7 @@ class RptStandardAuditOutput(BaseModel):
 
 class CodingRuleFetchInput(BaseModel):
     """编码规则获取节点输入"""
-    lyName: Optional[str] = Field(default=None, description="领域名称（工作流开始节点输入参数），作为编码规则检索工作流dzm_number_rules_search的查询条件")
+    lyName: Optional[str] = Field(default=None, description="领域名称（工作流开始节点输入参数），作为编码规则检索工作流number_rules_search_v1的查询条件")
 
 
 class CodingRuleFetchOutput(BaseModel):
@@ -612,7 +612,7 @@ class CodingAuditOutput(BaseModel):
 
 class QualifScopeFetchInput(BaseModel):
     """资质范围获取节点输入"""
-    lyName: str = Field(default="", description="领域名称（通用章「检验检测报告专用章/检测报告专用章」时用于 dzm_lyName_mapping 查询映射后的领域）")
+    lyName: str = Field(default="", description="领域名称（通用章「检验检测报告专用章/检测报告专用章」时用于 lyName_mapping_v1 查询映射后的领域）")
     limsSealData: List[str] = Field(default=[], description="报告印章文本列表（由报告印章获取节点产出，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]）")
 
 

@@ -1,4 +1,4 @@
-"""报告印章获取(LIMS)节点：调用测试环境工作流 dzm_lims_http_request_test（type=6），按报告编号获取报告印章文本列表（limsSealData）"""
+"""报告印章获取(LIMS)节点：调用测试环境工作流 lims_http_request_test_v1 / lims_http_request_prod_v1（按 LIMS_ENV 选择）（type=6），按报告编号获取报告印章文本列表（limsSealData）"""
 import logging
 import re
 import time
@@ -58,7 +58,7 @@ def report_seal_fetch_node(
 ) -> ReportSealFetchOutput:
     """
     title: 报告印章获取(LIMS)
-    desc: 按报告编号调用测试环境 LIMS 工作流 dzm_lims_http_request_test（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章文本列表 limsSealData（形如 ["CNAS检验","湘SJC材乙2019-002","CMA"]），同时输出取数状态 limsSealStatus（ok/empty/error + message），供资质审核区分「接口失败」与「无印章」；编号缺失/无数据/接口异常时返回空列表，失败重试与成功结果缓存由 LIMS 统一出口（_workflow_runner）负责，节点内不重复重试且不阻断主流程。
+    desc: 按报告编号调用测试环境 LIMS 工作流 lims_http_request_test_v1 / lims_http_request_prod_v1（按 LIMS_ENV 选择）（type=6，请求体 {"reportCode": 报告编号}，reportCode 由 reportNo 映射）获取报告印章文本列表 limsSealData（形如 ["CNAS检验","湘SJC材乙2019-002","CMA"]），同时输出取数状态 limsSealStatus（ok/empty/error + message），供资质审核区分「接口失败」与「无印章」；编号缺失/无数据/接口异常时返回空列表，失败重试与成功结果缓存由 LIMS 统一出口（_workflow_runner）负责，节点内不重复重试且不阻断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context

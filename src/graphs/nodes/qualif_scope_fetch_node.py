@@ -1,5 +1,4 @@
-"""资质范围获取节点：按报告印章映射领域（dzm_lyName_mapping），再逐个领域调用 dzm_qualification_search 拉取资质范围"""
-import os
+"""资质范围获取节点：按报告印章映射领域（lyName_mapping_v1），再逐个领域调用 qualification_search_v1 拉取资质范围"""
 import re
 import json
 import time
@@ -11,14 +10,17 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import QualifScopeFetchInput, QualifScopeFetchOutput
+from graphs.nodes._coze_workflows import resolve
 from graphs.nodes._workflow_runner import run_coze_workflow
 
 logger = logging.getLogger(__name__)
 
-# 资源库工作流：领域映射（mapping_tbl，入参 lyName → 出参 output）
-_WF_LYNAME_MAPPING: str = os.getenv("QUALIF_LYNAME_MAPPING_WORKFLOW_ID", "7699753218885156899")
-# 资源库工作流：资质范围检索（入参 domain → 出参 output 数组）
-_WF_QUALIFICATION: str = os.getenv("QUALIF_SCOPE_WORKFLOW_ID", "7698428027038056498")
+# 资源库工作流：领域映射（lyName_mapping_v1，入参 lyName → 出参 output）
+# test/prod 共用同一版本；workflow_id 可用环境变量 QUALIF_LYNAME_MAPPING_WORKFLOW_ID 覆盖
+_WF_LYNAME_MAPPING: str = resolve("lyname_mapping").workflow_id
+# 资源库工作流：资质范围检索（qualification_search_v1，入参 domain → 出参 output 数组）
+# test/prod 共用同一版本；workflow_id 可用环境变量 QUALIF_SCOPE_WORKFLOW_ID 覆盖
+_WF_QUALIFICATION: str = resolve("qualification").workflow_id
 
 _MAPPING_TIMEOUT: int = 60
 _QUALIFICATION_TIMEOUT: int = 60
@@ -31,7 +33,7 @@ _SEAL_RULES: List[Tuple[Tuple[str, ...], str]] = [
     (("CNAS",), "CNAS实验室"),
     (("CMA",), "CMA资质认定"),
 ]
-# 通用章：需借助 lyName 经 dzm_lyName_mapping 判定建设/水利
+# 通用章：需借助 lyName 经 lyName_mapping_v1 判定建设/水利
 _GENERIC_SEAL_KEYS: Tuple[str, ...] = ("检验检测报告专用章", "检测报告专用章", "检验检测报告章", "检测报告章")
 # 检测报告章（不含公章）：用于印章组合识别
 _REPORT_SEAL_KEYS: Tuple[str, ...] = ("检验检测报告专用章", "检测报告专用章", "检验检测报告章", "检测报告章")
@@ -144,7 +146,7 @@ def _push_name(container: List[str], value: Any) -> None:
 
 
 def _extract_mapping_names(output: Any) -> List[str]:
-    """从 dzm_lyName_mapping 的出参中解析映射后的领域名称（兼容 names/name/领域名称/lyname）"""
+    """从 lyName_mapping_v1 的出参中解析映射后的领域名称（兼容 names/name/领域名称/lyname）"""
     names: List[str] = []
     name_keys: List[str] = ["names", "name", "orgname", "领域名称", "领域", "lyname", "domain"]
 
@@ -175,7 +177,7 @@ def _extract_mapping_names(output: Any) -> List[str]:
 
 
 def _lookup_mapping_names(ly_name: str) -> Tuple[List[str], Dict[str, Any]]:
-    """以 lyName 调用 dzm_lyName_mapping，返回映射后的领域名称与状态"""
+    """以 lyName 调用 lyName_mapping_v1，返回映射后的领域名称与状态"""
     key: str = ly_name.strip()
     status: Dict[str, Any] = {"status": "no_hit", "input": key, "names": [], "used": ""}
     if not key:
@@ -295,7 +297,7 @@ def _classify_seals(seal_texts: List[str]) -> Dict[str, Any]:
 
 
 def _resolve_generic_domains(ly_name: str) -> Tuple[List[str], Dict[str, Any]]:
-    """通用章领域解析：先经 dzm_lyName_mapping 映射，判定不出建设/水利时回退原始 lyName"""
+    """通用章领域解析：先经 lyName_mapping_v1 映射，判定不出建设/水利时回退原始 lyName"""
     names, mapping_status = _lookup_mapping_names(ly_name)
 
     judged: List[str] = []
@@ -437,8 +439,8 @@ def _fetch_domain_rows(domain: str) -> Tuple[str, Optional[List[Any]], int]:
 def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> QualifScopeFetchOutput:
     """
     title: 资质范围获取
-    desc: 按报告印章 limsSealData 分类并输出 sealInfo（CMA/CNAS/检测报告章/领域专用章 → R1/R2/R3a/R3b/M27）；再映射领域（交检桥隧/交检公甲→公路工程、湘SJC结乙/湘SJC材乙→水运工程、CNAS→CNAS实验室、CMA→CMA资质认定；通用章经 dzm_lyName_mapping 由 lyName 判定建设工程/水利工程，判定不出时回退原始 lyName；建设/水利无领域专用章），逐个领域调用 dzm_qualification_search 拉取资质范围，并固定追加 CMA/CNAS 参考领域用于范围外参数覆盖判断；单领域失败降级不阻断
-    integrations: Coze Workflow（dzm_lyName_mapping / dzm_qualification_search）
+    desc: 按报告印章 limsSealData 分类并输出 sealInfo（CMA/CNAS/检测报告章/领域专用章 → R1/R2/R3a/R3b/M27）；再映射领域（交检桥隧/交检公甲→公路工程、湘SJC结乙/湘SJC材乙→水运工程、CNAS→CNAS实验室、CMA→CMA资质认定；通用章经 lyName_mapping_v1 由 lyName 判定建设工程/水利工程，判定不出时回退原始 lyName；建设/水利无领域专用章），逐个领域调用 qualification_search_v1 拉取资质范围，并固定追加 CMA/CNAS 参考领域用于范围外参数覆盖判断；单领域失败降级不阻断
+    integrations: Coze Workflow（lyName_mapping_v1 / qualification_search_v1）
     """
     ctx = runtime.context
     del ctx, config
@@ -464,7 +466,7 @@ def qualif_scope_fetch_node(state: QualifScopeFetchInput, config: RunnableConfig
             domains.append(domain)
     domain_source.update(fixed_source)
 
-    # 2) 通用章：经 dzm_lyName_mapping 由 lyName 判定建设/水利，判定不出回退原始 lyName
+    # 2) 通用章：经 lyName_mapping_v1 由 lyName 判定建设/水利，判定不出回退原始 lyName
     if _has_generic_seal(normalized_seals):
         generic_domains, mapping_status = _resolve_generic_domains(ly_name)
         for domain in generic_domains:

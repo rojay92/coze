@@ -1,9 +1,19 @@
-"""LIMS 系统数据获取辅助：封装 dzm_lims_http_request_test 工作流调用，获取仪器/标准/封面/委托单/报告印章等参考数据"""
+"""LIMS 系统数据获取辅助：封装 LIMS 取数工作流调用，获取仪器/标准/封面/委托单/报告印章等参考数据
+
+工作流选择由 graphs.nodes._coze_workflows 注册表统一决定（禁止硬编码 workflow_id）：
+- LIMS_ENV=test        -> lims_http_request_test_v1
+- LIMS_ENV=prod（默认） -> lims_http_request_prod_v1
+"""
 import os
 import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from graphs.nodes._coze_workflows import (
+    WorkflowRef,
+    log_registry_once,
+    resolve,
+)
 from graphs.nodes._workflow_runner import (
     WORKFLOW_CACHE_TTL_SECONDS,
     WORKFLOW_MAX_ATTEMPTS,
@@ -14,16 +24,11 @@ from graphs.nodes._workflow_runner import (
 
 logger = logging.getLogger(__name__)
 
-# LIMS 测试环境工作流 dzm_lims_http_request_test（workflow_id 由平台工作流列表接口确认）
-# 可通过环境变量 LIMS_TEST_WORKFLOW_ID 覆盖
-_LIMS_TEST_WORKFLOW_ID: str = os.environ.get("LIMS_TEST_WORKFLOW_ID", "7699012669826793512")
-
-# LIMS 生产环境工作流 dzm_lims_http_request_prod（平台确认 id：7696062975732793398）
-# 可通过环境变量 LIMS_PROD_WORKFLOW_ID 覆盖，避免硬编码导致环境切换失败
-_LIMS_PROD_WORKFLOW_ID: str = os.environ.get("LIMS_PROD_WORKFLOW_ID", "7696062975732793398")
-
-# 取数统一出口：所有 LIMS 取数节点默认走测试环境工作流 dzm_lims_http_request_test
-_LIMS_WORKFLOW_ID: str = _LIMS_TEST_WORKFLOW_ID
+# LIMS 取数统一出口：workflow_id 由 _coze_workflows 注册表按 LIMS_ENV 解析
+#   LIMS_ENV=test        -> lims_http_request_test_v1
+#   LIMS_ENV=prod（默认） -> lims_http_request_prod_v1
+# 各环境 workflow_id 可用环境变量 LIMS_TEST_WORKFLOW_ID / LIMS_PROD_WORKFLOW_ID 覆盖
+LIMS_WORKFLOW_KEY: str = "lims"
 
 # LIMS 工作流（test/prod，实测均支持）type 映射：
 #   1=仪器审核  2=标准判定  3=标准封面内容审核  4=编号系统一致性审核  5=委托单获取  6=报告印章获取
@@ -58,15 +63,26 @@ def clear_lims_cache() -> None:
 
 
 def _call_lims_workflow(type_: str, input_data: str, workflow_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """调用 LIMS 工作流并解析返回的 data 字段
+    """调用 LIMS 取数工作流并解析返回的 data 字段
 
-    workflow_id 为空时默认使用测试环境工作流 dzm_lims_http_request_test，
-    传入时按指定工作流（如生产版 dzm_lims_http_request_prod）调用。
+    工作流由 _coze_workflows 注册表按 LIMS_ENV 统一解析：
+    - LIMS_ENV=test        -> lims_http_request_test_v1
+    - LIMS_ENV=prod（默认） -> lims_http_request_prod_v1
+    workflow_id 非空时按显式指定调用（仅用于灰度/测试注入）。
     失败重试、超时、成功结果缓存统一由 _workflow_runner.run_coze_workflow 负责，
     本函数只做「type/input 参数封装 + 返回结构校验」。
     """
+    log_registry_once()
+    ref: WorkflowRef = resolve(LIMS_WORKFLOW_KEY, workflow_id=workflow_id)
+    logger.info(
+        "LIMS 取数调用: env=%s workflow=%s(%s) type=%s",
+        ref.env,
+        ref.name,
+        ref.workflow_id,
+        type_,
+    )
     data: Optional[Any] = run_coze_workflow(
-        workflow_id or _LIMS_WORKFLOW_ID,
+        ref.workflow_id,
         {"type": type_, "input": input_data},
         timeout=LIMS_TIMEOUT_SECONDS,
         attempts=LIMS_MAX_ATTEMPTS,
@@ -150,17 +166,25 @@ def _build_standard_input(check_date: str, standard_codes: List[str]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def fetch_instruments(check_date: str, equipment_codes: List[str]) -> List[Any]:
+def fetch_instruments(
+    check_date: str,
+    equipment_codes: List[str],
+    workflow_id: Optional[str] = None,
+) -> List[Any]:
     """按检测日期与仪器编号列表获取仪器列表（type=1，出参取 dev 字段内的 data 列表）"""
     input_data = _build_instrument_input(check_date, equipment_codes)
     logger.info(f"LIMS 仪器获取请求参数: {input_data}")
-    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data)
+    data = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data, workflow_id=workflow_id)
     instruments = _parse_lims_field_list(data, LIMS_FIELD_INSTRUMENT)
     logger.info(f"LIMS 仪器获取返回 {len(instruments)} 条")
     return instruments
 
 
-def fetch_instruments_detail(check_date: str, equipment_codes: List[str]) -> Dict[str, Any]:
+def fetch_instruments_detail(
+    check_date: str,
+    equipment_codes: List[str],
+    workflow_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """获取仪器台账并返回取数状态
 
     返回 {"status": ok|empty|error, "message": str, "data": list}：
@@ -173,7 +197,7 @@ def fetch_instruments_detail(check_date: str, equipment_codes: List[str]) -> Dic
 
     input_data = _build_instrument_input(check_date, equipment_codes)
     logger.info(f"LIMS 仪器获取请求参数: {input_data}")
-    raw = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data)
+    raw = _call_lims_workflow(LIMS_TYPE_INSTRUMENT, input_data, workflow_id=workflow_id)
     if raw is None:
         logger.warning("LIMS 仪器台账接口调用失败(type=%s)", LIMS_TYPE_INSTRUMENT)
         return {"status": "error", "message": "LIMS 仪器台账接口调用失败（网络异常或返回错误码）", "data": []}
@@ -185,17 +209,25 @@ def fetch_instruments_detail(check_date: str, equipment_codes: List[str]) -> Dic
     return {"status": "ok", "message": "", "data": instruments}
 
 
-def fetch_standards(check_date: str, standard_codes: List[str]) -> List[Any]:
+def fetch_standards(
+    check_date: str,
+    standard_codes: List[str],
+    workflow_id: Optional[str] = None,
+) -> List[Any]:
     """按检测日期与标准编号列表获取标准规范列表（type=2，出参取 std 字段内的 data 列表）"""
     input_data = _build_standard_input(check_date, standard_codes)
     logger.info(f"LIMS 标准获取请求参数: {input_data}")
-    data = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data)
+    data = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data, workflow_id=workflow_id)
     standards = _parse_lims_field_list(data, LIMS_FIELD_STANDARD)
     logger.info(f"LIMS 标准获取返回 {len(standards)} 条")
     return standards
 
 
-def fetch_standards_detail(check_date: str, standard_codes: List[str]) -> Dict[str, Any]:
+def fetch_standards_detail(
+    check_date: str,
+    standard_codes: List[str],
+    workflow_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """获取标准台账并返回取数状态
 
     返回 {"status": ok|empty|error, "message": str, "data": list}：
@@ -208,7 +240,7 @@ def fetch_standards_detail(check_date: str, standard_codes: List[str]) -> Dict[s
 
     input_data = _build_standard_input(check_date, standard_codes)
     logger.info(f"LIMS 标准获取请求参数: {input_data}")
-    raw = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data)
+    raw = _call_lims_workflow(LIMS_TYPE_STANDARD, input_data, workflow_id=workflow_id)
     if raw is None:
         logger.warning("LIMS 标准台账接口调用失败(type=%s)", LIMS_TYPE_STANDARD)
         return {"status": "error", "message": "LIMS 标准台账接口调用失败（网络异常或返回错误码）", "data": []}
@@ -223,7 +255,7 @@ def fetch_standards_detail(check_date: str, standard_codes: List[str]) -> Dict[s
 def fetch_entrust_detail(report_no: Optional[str] = None, workflow_id: Optional[str] = None) -> Dict[str, Any]:
     """获取委托单结构化数据并返回取数状态（LIMS 系统接口 type=5，按报告编号查询）
 
-    调用 LIMS 测试环境工作流 dzm_lims_http_request_test（_LIMS_TEST_WORKFLOW_ID，type=5）。
+    调用 LIMS 取数工作流（由 LIMS_ENV 决定：lims_http_request_test_v1 / lims_http_request_prod_v1，type=5）。
     请求体固定为 `{"reportCode": 报告编号}`（reportCode 由报告编号 reportNo 映射）。
     出参为 `entrustInfo`（JSON 字符串，形如 `{"code":"00000","data":{...},"msg":"..."}`）。
 
@@ -237,8 +269,7 @@ def fetch_entrust_detail(report_no: Optional[str] = None, workflow_id: Optional[
         return {"status": "empty", "message": "缺少报告编号，无法向 LIMS 查询委托单", "data": {}}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
-    target_workflow: str = workflow_id or _LIMS_TEST_WORKFLOW_ID
-    data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=target_workflow)
+    data = _call_lims_workflow(LIMS_TYPE_ENTRUST, input_data, workflow_id=workflow_id)
     if data is None:
         logger.warning("LIMS 委托单接口调用失败(type=%s, reportCode=%s)", LIMS_TYPE_ENTRUST, report_code_text)
         return {"status": "error", "message": "LIMS 委托单接口调用失败（网络异常或返回错误码）", "data": {}}
@@ -332,7 +363,7 @@ def _cover_fields(cover_obj: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
-def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
+def fetch_cover(report_code: Optional[str], workflow_id: Optional[str] = None) -> Dict[str, Any]:
     """获取 LIMS 封面数据（type=3，出参取 cover 字段）
 
     入参 `report_code` 为 LIMS 侧的报告编号（请求体键名固定为 `reportCode`，由调用节点从 reportNo 映射而来）。
@@ -353,7 +384,7 @@ def fetch_cover(report_code: Optional[str]) -> Dict[str, Any]:
         return {**empty_result, "message": "缺少报告编号，无法向 LIMS 查询封面"}
 
     input_data: str = json.dumps({"reportCode": report_code_text}, ensure_ascii=False)
-    data = _call_lims_workflow(LIMS_TYPE_COVER, input_data)
+    data = _call_lims_workflow(LIMS_TYPE_COVER, input_data, workflow_id=workflow_id)
     if data is None:
         return {
             **empty_result,
@@ -488,8 +519,8 @@ def _seal_obj_to_texts(seal_obj: Any) -> List[str]:
     return deduped
 
 
-def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
-    """获取报告印章信息（测试环境工作流 dzm_lims_http_request_test，type=6）
+def fetch_report_seal(report_no: Optional[str], workflow_id: Optional[str] = None) -> Dict[str, Any]:
+    """获取报告印章信息（LIMS 取数工作流，由 LIMS_ENV 决定 test/prod，type=6）
 
     入参为报告编号，请求体键名为 `reportCode`（由报告编号 reportNo 映射而来）。
     返回 {"status": ok|empty|error, "message": str, "fields": dict|list, "text": str,
@@ -510,8 +541,8 @@ def fetch_report_seal(report_no: Optional[str]) -> Dict[str, Any]:
 
     # reportNo → reportCode 映射：LIMS 生产接口以 reportCode 作为报告编号入参
     input_data: str = json.dumps({"reportCode": report_no_text}, ensure_ascii=False)
-    logger.info(f"LIMS 报告印章获取请求参数: {input_data}, workflow={_LIMS_TEST_WORKFLOW_ID}")
-    data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, _LIMS_TEST_WORKFLOW_ID)
+    logger.info(f"LIMS 报告印章获取请求参数: {input_data}")
+    data = _call_lims_workflow(LIMS_TYPE_REPORT_SEAL, input_data, workflow_id=workflow_id)
     if data is None:
         return {
             "status": "error",

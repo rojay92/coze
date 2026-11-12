@@ -61,7 +61,7 @@ def qualification_audit_node(
     """
     title: 资质范围审核
     desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「领域/检测项目/检测参数」，值为 LIMS 报告印章值，子项结论仅「通过/不通过」；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、待确认、规则未定义等因数据缺失无法判定的场景一律判定通过并说明原因
-    integrations: 无（读取 qualifScopeData 与 limsSealData，数据由 dzm_qualification_search / dzm_lyName_mapping / LIMS 报告印章接口提供）
+    integrations: 无（读取 qualifScopeData 与 limsSealData，数据由 qualification_search_v1 / lyName_mapping_v1 / LIMS 报告印章接口提供）
     """
     _ = config
     _ = runtime

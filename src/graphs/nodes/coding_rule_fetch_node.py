@@ -1,11 +1,10 @@
 """编码规则获取节点：按领域名称(lyName)调用资源库编码规则检索工作流获取编码规则原文
 
 双通道策略：
-1. 资源库工作流 dzm_number_rules_search（编码规则知识库检索，入参 lyName 领域名称，出参 output）
+1. 资源库工作流 number_rules_search_v1（编码规则知识库检索，入参 lyName 领域名称，出参 output）
 2. 工作区知识库 coding_rules 数据集（兜底）
 """
 import logging
-import os
 import json
 from typing import Any, Dict, List, Optional
 
@@ -15,12 +14,14 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingRuleFetchInput, CodingRuleFetchOutput
+from graphs.nodes._coze_workflows import resolve
 from graphs.nodes._workflow_runner import run_coze_workflow
 
 logger = logging.getLogger(__name__)
 
-# 资源库编码规则检索工作流（dzm_number_rules_search：入参 lyName 领域名称，出参 output）
-CODING_RULE_WORKFLOW_ID: str = os.getenv("CODING_RULE_WORKFLOW_ID", "7696039798683680819")
+# 资源库编码规则检索工作流（number_rules_search_v1：入参 lyName 领域名称，出参 output）
+# test/prod 共用同一版本；workflow_id 可用环境变量 CODING_RULE_WORKFLOW_ID 覆盖
+CODING_RULE_WORKFLOW_ID: str = resolve("number_rules").workflow_id
 
 # 工作区知识库编码规则数据集名称
 CODING_RULES_TABLE: str = "coding_rules"
@@ -29,7 +30,7 @@ MIN_RULE_TEXT_LEN: int = 30
 
 
 def _fetch_rule_from_workflow(ly_name: str) -> str:
-    """通道1：按领域名称调用资源库编码规则检索工作流 dzm_number_rules_search，返回规则文本
+    """通道1：按领域名称调用资源库编码规则检索工作流 number_rules_search_v1，返回规则文本
 
     工作流入参：lyName（领域名称，必填，工作流内部按领域检索编码规则知识库）
     工作流出参：output（检索到的编码规则原文）
@@ -126,7 +127,7 @@ def coding_rule_fetch_node(
 ) -> CodingRuleFetchOutput:
     """
     title: 编码规则获取
-    desc: 以工作流输入的领域名称(lyName)调用资源库编码规则检索工作流（dzm_number_rules_search，入参lyName）获取编码规则原文，未命中时兜底检索工作区编码规则知识库数据集，返回报告编号/委托编号/任务编号/样品编号的编码规则原文（段位/长度/类型/固定值/含义）
+    desc: 以工作流输入的领域名称(lyName)调用资源库编码规则检索工作流（number_rules_search_v1，入参lyName）获取编码规则原文，未命中时兜底检索工作区编码规则知识库数据集，返回报告编号/委托编号/任务编号/样品编号的编码规则原文（段位/长度/类型/固定值/含义）
     integrations: Coze工作流, 扣子知识库
     """
     ctx = runtime.context
