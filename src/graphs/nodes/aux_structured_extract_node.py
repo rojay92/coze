@@ -212,7 +212,10 @@ def aux_structured_extract_node(
         if file_data:
             file_valid, invalid_reason = _judge_file_valid(file_data, model_valid, model_reason)
         else:
-            file_valid, invalid_reason = False, "未抽取出检测数据与样品信息"
+            # 未抽出任何结构化数据：模型给出了无效原因时沿用模型原因（如「非原始记录：目录页」），
+            # 否则回落到固定文案，保证无效原因可追溯到具体文件页
+            empty_reason: str = str(model_reason or "").strip()
+            file_valid, invalid_reason = False, empty_reason or "未抽取出检测数据与样品信息"
         if not file_valid:
             logger.warning("第 %d 份原始记录判定无效：%s", record.fileIndex, invalid_reason)
 
