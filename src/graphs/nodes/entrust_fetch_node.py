@@ -53,6 +53,17 @@ _ENTRUST_STANDARD_FIELDS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("moldingDate", ("moldingDate", "成型日期")),
 )
 
+# 委托单必填字段：(内部 key, 业务名称)，缺失任一即判委托单无效
+_REQUIRED_ENTRUST_FIELDS: Tuple[Tuple[str, str], ...] = (
+    ("engNameNew", "工程名称"),
+    ("entrustUnit", "委托单位"),
+    ("entrustDate", "委托日期"),
+    ("parName", "检测项目"),
+)
+
+# 视为「空」的占位值（LIMS 常用占位符，避免被误判为有效数据）
+_BLANK_PLACEHOLDERS: Tuple[str, ...] = ("-", "--", "—", "无", "暂无", "不适用", "n/a", "null", "none", "未提供")
+
 
 def _to_english_keys(structured: Dict[str, Any]) -> Dict[str, Any]:
     """将 LIMS 返回的中文 key 映射为内部英文驼峰 key；未知 key 原样保留"""
@@ -107,10 +118,33 @@ def _normalize_entrust(merged: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
+def _normalize_for_check(value: Any) -> str:
+    """判空归一：转文本后去掉首尾空格，占位符（- / 无 / null 等）统一视为空"""
+    text: str = _to_text(value)
+    return "" if text.strip().lower() in _BLANK_PLACEHOLDERS else text
+
+
+def _judge_invalid_entrust(entrust_data: Dict[str, Any], fetch_status: str) -> Tuple[str, List[str]]:
+    """判定委托单有效性：接口调用失败 / 数据全空 / 缺少必填字段（工程名称、委托单位、委托日期、检测项目）任一即为无效
+
+    返回 (InvalidEntrust JSON 字符串, 缺失的必填字段 key 列表)
+    """
+    missing_fields: List[str] = []
+    for key, _name in _REQUIRED_ENTRUST_FIELDS:
+        if not _normalize_for_check(entrust_data.get(key)):
+            missing_fields.append(key)
+    invalid: bool = fetch_status == "error" or not entrust_data or bool(missing_fields)
+    flag: Dict[str, str] = {
+        "status": "0" if invalid else "1",
+        "message": "委托单无效" if invalid else "",
+    }
+    return json.dumps(flag, ensure_ascii=False), missing_fields
+
+
 def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustFetchOutput:
     """
     title: 委托单获取(LIMS)
-    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用
+    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用；同时输出委托单有效性标记 InvalidEntrust：接口调用失败、委托单数据全空、或缺少必填字段（工程名称、委托单位、委托日期、检测项目）任一，均判为委托单无效（{"status":"0","message":"委托单无效"}），下游委托单相关一致性审核维度据此跳过；entrustFetchStatus.missingFields 记录缺失的必填字段 key
     integrations: LIMS系统数据获取
     """
     _ = config
@@ -133,11 +167,18 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
 
     merged: Dict[str, Any] = _to_english_keys(raw)
     entrust_data: Dict[str, Any] = _normalize_entrust(merged) if raw else {}
+
+    invalid_entrust: str
+    missing_fields: List[str]
+    invalid_entrust, missing_fields = _judge_invalid_entrust(entrust_data, fetch_status)
+
     logger.info(
-        "委托单获取(LIMS)完成: reportNo=%s, status=%s, 非空字段=%s",
+        "委托单获取(LIMS)完成: reportNo=%s, status=%s, 非空字段=%s, 缺失必填字段=%s, InvalidEntrust=%s",
         report_no,
         fetch_status,
         [k for k, v in entrust_data.items() if _to_text(v)],
+        missing_fields,
+        invalid_entrust,
     )
     return EntrustFetchOutput(
         entrustData=entrust_data,
@@ -145,5 +186,7 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
             "status": fetch_status,
             "message": fetch_message,
             "reportNo": report_no,
+            "missingFields": missing_fields,
         },
+        InvalidEntrust=invalid_entrust,
     )

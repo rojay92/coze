@@ -225,8 +225,8 @@ def test_graph_output_fields_have_producer() -> None:
     nodes = set(graph_module.main_graph.nodes.keys())
     assert "summary" in nodes
     assert "output_group" in nodes
-    # 汇总节点负责产出 5 个无分组归属的顶层字段（DateAudit 已删除）
-    produced = {"totalResult", "InvalidRpt", "InvalidOrigin"}
+    # 汇总节点负责产出顶层字段（InvalidEntrust 由委托单获取(LIMS) 节点产出）
+    produced = {"totalResult", "InvalidRpt", "InvalidOrigin", "InvalidEntrust"}
     # 输出分组节点负责产出三个分组字段
     produced |= {"rptReview", "originReview", "entrustReview"}
     missing = output_fields - produced

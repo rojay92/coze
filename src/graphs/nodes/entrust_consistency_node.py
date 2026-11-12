@@ -8,7 +8,7 @@ from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput, OriginBaseDataItem
-from graphs.nodes._audit_utils import has_content
+from graphs.nodes._audit_utils import build_skipped_payload, has_content, is_invalid_flag
 from graphs.nodes._entrust_compare import FieldSources, build_payload, origin_views
 
 logger = logging.getLogger(__name__)
@@ -86,11 +86,18 @@ _PARAM_LABEL: str = "委托单检测项目参数一致性审核"
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单基础信息一致性审核
-    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个固定字段逐项比对，并拆成两个输出变量：① entrustContextAudit（label=委托单基础信息一致性审核）覆盖 5 项——工程名称、委托单位、建设单位、施工单位、监理单位；② entrustParamAudit（label=委托单检测项目参数一致性审核）覆盖 2 项——检测项目、检测参数。两变量格式一致（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]），details 均按「原始记录份数 × 字段」平铺、index 各自从 1 连续；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个固定字段逐项比对，并拆成两个输出变量：① entrustContextAudit（label=委托单基础信息一致性审核）覆盖 5 项——工程名称、委托单位、建设单位、施工单位、监理单位；② entrustParamAudit（label=委托单检测项目参数一致性审核）覆盖 2 项——检测项目、检测参数。两变量格式一致（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]），details 均按「原始记录份数 × 字段」平铺、index 各自从 1 连续；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）；当委托单无效（InvalidEntrust.status=0）时，本节点直接跳过上述两个维度，输出 {"label":...,"status":"","skipped":true,"skippedReason":"委托单无效，跳过审核","details":[]}（汇总显示「跳过」，不计问题、不计待确认）
     """
     ctx = runtime.context
     _ = config
     _ = ctx
+
+    if is_invalid_flag(state.InvalidEntrust):
+        logger.warning("委托单无效（InvalidEntrust.status=0），跳过委托单基础信息一致性审核与委托单检测项目参数一致性审核")
+        return EntrustConsistencyOutput(
+            entrustContextAudit=json.dumps(build_skipped_payload(_CONTEXT_LABEL), ensure_ascii=False),
+            entrustParamAudit=json.dumps(build_skipped_payload(_PARAM_LABEL), ensure_ascii=False),
+        )
 
     sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}

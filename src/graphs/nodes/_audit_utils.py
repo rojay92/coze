@@ -253,3 +253,39 @@ def has_content(value: Any) -> bool:
     if isinstance(value, (list, tuple, set)):
         return any(has_content(item) for item in value)
     return bool(value)
+
+
+# ---------------- 委托单有效性（InvalidEntrust）共用标记 ----------------
+
+# 委托单无效时跳过审核的统一原因（写入 skippedReason，便于人工排查）
+ENTRUST_INVALID_SKIP_REASON: str = "委托单无效，跳过审核"
+
+
+def is_invalid_flag(raw: Any) -> bool:
+    """判断有效性标记是否为「无效」：支持 JSON 字符串或字典，仅 status == "0" 时返回 True
+
+    空串 / 解析失败 / 非字典 / status 非 "0" 一律视为有效或不适用，避免误跳过审核。
+    """
+    payload: Any = raw
+    if isinstance(raw, str):
+        text: str = raw.strip()
+        if not text:
+            return False
+        try:
+            payload = json.loads(text)
+        except (ValueError, TypeError):
+            return False
+    if not isinstance(payload, dict):
+        return False
+    return str(payload.get("status", "") or "").strip() == "0"
+
+
+def build_skipped_payload(label: str, reason: str = ENTRUST_INVALID_SKIP_REASON) -> Dict[str, Any]:
+    """构造「跳过审核」结果：skipped=True 供汇总节点识别为跳过（不计问题、不计待确认）"""
+    return {
+        "label": str(label or "").strip(),
+        "status": "",
+        "skipped": True,
+        "skippedReason": str(reason or "").strip(),
+        "details": [],
+    }

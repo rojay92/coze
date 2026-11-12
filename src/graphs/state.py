@@ -149,7 +149,8 @@ class GlobalState(BaseModel):
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
-    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}，用于区分接口失败与委托单缺失")
+    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}，用于区分接口失败与委托单缺失")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 委托单有效；{\"status\":\"0\",\"message\":\"委托单无效\"} LIMS 接口调用失败 / 委托单数据全空 / 缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一。由委托单获取(LIMS)节点输出，无效时委托单相关一致性审核维度跳过")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileData；不做跨文件合并）")
     standardCodes: list = Field(default=[], description="标准编号列表（由报告标准数据组装节点从 reportData 的标准数组提取，按归一化编号去重保序），供标准数据获取(LIMS)使用")
     originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录存入知识库的文档列表（按文件分组：fileIndex/fileName/libraryId）")
@@ -221,17 +222,18 @@ class GraphInput(BaseModel):
 
 
 class GraphOutput(BaseModel):
-    """工作流输出（6 个顶层变量：3 个特殊字段 + 3 个审核分组）
+    """工作流输出（7 个顶层变量：4 个特殊字段 + 3 个审核分组）
 
     - 报告侧「rpt 开头 + Audit 结尾」的 8 个变量（对外统一为 JSON 字符串）→ rptReview
     - 原始记录侧「origin 开头 + Audit 结尾」的 6 个变量 → originReview
     - 委托单侧「entrust 开头 + Audit 结尾」的变量 → entrustReview
-    - totalResult / InvalidRpt / InvalidOrigin 无分组归属，保留顶层
+    - totalResult / InvalidRpt / InvalidOrigin / InvalidEntrust 无分组归属，保留顶层
     """
 
     totalResult: str = Field(default="", description="审核结果总述（正常链路：四类审核总结论 + 类/处统计 + 编号冲突/未完成维度提示；入参阶段 lyName 为空时写入「入参校验未通过：未获取到领域名称…」并直接终止流程）")
     InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"未获取到原始记录\"} 未上传原始记录；{\"status\":\"1\",\"message\":\"\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"a.pdf\",\"itemStatus\":\"1\",\"itemMessage\":\"\"}]} 至少一份有效；{\"status\":\"0\",\"message\":\"全部原始记录无效\",\"fileItem\":[...]} 全部无效")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 报告有效；{\"status\":\"0\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"0\",\"message\":\"报告文件无效\"} 报告无效")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"\"} 委托单有效；{\"status\":\"0\",\"message\":\"委托单无效\"} 委托单无效（接口失败 / 数据为空 / 缺必填字段），此时委托单基础信息、检测项目参数、样品信息三个一致性维度跳过审核")
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（原始记录侧全部审核结果）")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组（委托单侧全部审核结果）")
@@ -480,6 +482,7 @@ class EntrustConsistencyInput(BaseModel):
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与委托单比对）")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status=0 表示委托单无效，本节点跳过委托单基础信息一致性与检测项目参数一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
 
 
 class EntrustConsistencyOutput(BaseModel):
@@ -842,6 +845,7 @@ class StageMultiEntrustSyncInput(BaseModel):
     """多源数据审核-委托单样品信息一致性审核节点输入（三方比对所需结构化数据）"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status=0 表示委托单无效，本节点跳过委托单样品信息一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与报告/委托单比对样品信息）")
 
 
@@ -874,7 +878,8 @@ class EntrustFetchInput(BaseModel):
 class EntrustFetchOutput(BaseModel):
     """委托单获取节点输出"""
     entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
-    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo}；error 表示接口调用失败，empty 表示接口正常但无委托单数据")
+    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}；error 表示接口调用失败，empty 表示接口正常但无委托单数据，missingFields 为缺失的必填字段 key 列表")
+    InvalidEntrust: str = Field(..., description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"委托单无效\"} 接口调用失败 / 数据全空 / 缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一；{\"status\":\"1\",\"message\":\"\"} 委托单有效")
 
 
 # ---------------- 长文档分片扫描（四层漏斗：规则 → 分片 → 锚点 → 裁决） ----------------
