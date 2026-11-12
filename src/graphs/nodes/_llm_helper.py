@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -45,6 +46,12 @@ DEFAULT_TIER_MODELS: Dict[str, str] = {
 MODEL_TIER_ENV_PREFIX = "AUDIT_MODEL_"
 # 全局环境变量：设置后所有节点统一走同一个模型（用于整体切到自有/第三方模型）
 MODEL_ALL_ENV = "AUDIT_MODEL_ALL"
+
+# JSON 解析失败后，下一轮重试追加的纠正提示（不额外增加调用次数，只提高重试命中率）
+_JSON_RETRY_HINT: str = (
+    "上一次输出不是合法 JSON，无法解析。请重新输出：只输出一个合法的 JSON 对象，"
+    "不要输出任何解释文字、不要使用 markdown 代码块，字符串内部的英文双引号必须转义为 \\\"。"
+)
 
 
 def resolve_model_id(_cfg: Dict[str, Any], cfg_model: Any = "") -> str:
@@ -249,6 +256,21 @@ def _fix_bare_quotes(text: str) -> str:
     return ''.join(result)
 
 
+def _sanitize_json_text(text: str) -> str:
+    """常见格式污染的兜底清洗：中文引号、对象/数组尾逗号、单引号键名
+
+    只做确定性字符串替换，不改变 JSON 结构；若清洗后仍非法，由调用方继续走截断恢复。
+    """
+    cleaned: str = text
+    # 中文引号统一降级为单引号：值内部的引号替换成英文双引号会破坏 JSON 结构，
+    # 替换成单引号可保住结构；若中文引号被用作键名包裹符，下面的键名正则会再修正。
+    cleaned = cleaned.replace("“", "'").replace("”", "'")
+    cleaned = cleaned.replace("‘", "'").replace("’", "'")
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    cleaned = re.sub(r"'([A-Za-z_][A-Za-z0-9_]*)'(\s*:)", r'"\1"\2', cleaned)
+    return cleaned
+
+
 def _close_brackets(candidate: str) -> str:
     """为被截断的 JSON 片段补齐未闭合的 } / ]（字符串内的括号不计数）"""
     stack: List[str] = []
@@ -324,7 +346,7 @@ def extract_json(text: str) -> Dict[str, Any]:
                     return data
                 return {"result": data}
             except json.JSONDecodeError:
-                # 尝试修复字符串值中的裸引号后再解析
+                # 第 1 层：修复字符串值中的裸引号
                 try:
                     fixed = _fix_bare_quotes(sub)
                     data = json.loads(fixed)
@@ -332,11 +354,26 @@ def extract_json(text: str) -> Dict[str, Any]:
                         return data
                     return {"result": data}
                 except json.JSONDecodeError:
-                    recovered = _repair_truncated_json(text)
-                    if recovered:
-                        return recovered
-                    logger.warning("模型输出 JSON 解析失败（裸引号修复后仍失败），长度 %d", len(text))
-                    return {"raw": text}
+                    pass
+                # 第 2 层：清洗中文引号 / 尾逗号 / 单引号键名
+                try:
+                    cleaned = _sanitize_json_text(sub)
+                    data = json.loads(cleaned)
+                    if isinstance(data, dict):
+                        return data
+                    return {"result": data}
+                except json.JSONDecodeError:
+                    pass
+                # 第 3 层：按 } 回退截断并补齐括号，保留已生成的条目
+                recovered = _repair_truncated_json(text)
+                if recovered:
+                    return recovered
+                logger.warning(
+                    "模型输出 JSON 解析失败（裸引号/格式清洗后仍失败），长度 %d，前 200 字符：%s",
+                    len(text),
+                    text[:200],
+                )
+                return {"raw": text}
         recovered = _repair_truncated_json(text)
         if recovered:
             return recovered
@@ -403,10 +440,11 @@ def call_review_llm(
     up_rendered = render_prompt(up, up_params)
     # sp 同样支持 Jinja2 模板变量（如 coding_audit 的 {{rule}}），统一渲染，避免变量未注入
     sp_rendered = render_prompt(sp, up_params)
-    messages = [
+    base_messages: List[Any] = [
         SystemMessage(content=sp_rendered),
         HumanMessage(content=up_rendered),
     ]
+    messages: List[Any] = list(base_messages)
 
     cache_key: str = _cache_key(model, sp_rendered, up_rendered, llm_config)
     cached_payload: Optional[Dict[str, Any]] = _read_cached_payload(cache_key)
@@ -415,6 +453,8 @@ def call_review_llm(
         return cached_payload
 
     last_error = ""
+    timeout_retried = False
+    json_retry = False
     attempts = max(1, int(max_attempts))
     deadline = time.monotonic() + LLM_TOTAL_BUDGET_SECONDS
     for attempt in range(1, attempts + 1):
@@ -422,7 +462,15 @@ def call_review_llm(
         if remaining <= 1:
             last_error = last_error or "节点调用总耗时预算耗尽"
             break
-        call_timeout = max(10.0, min(LLM_CALL_TIMEOUT_SECONDS, remaining))
+        # 超时重试轮缩减单次时限，避免与上一次尚未取消的底层请求长时间并行占用配额
+        timeout_cap: float = LLM_CALL_TIMEOUT_SECONDS * 0.6 if timeout_retried else LLM_CALL_TIMEOUT_SECONDS
+        call_timeout = max(10.0, min(timeout_cap, remaining))
+        # JSON 解析失败后的重试轮追加纠正提示，提高单次重试的命中率
+        if json_retry:
+            messages = list(base_messages) + [HumanMessage(content=_JSON_RETRY_HINT)]
+            json_retry = False
+        else:
+            messages = list(base_messages)
         try:
             client = LLMClient(ctx=ctx)
             response = _invoke_with_timeout(client, messages, model, llm_config, call_timeout)
@@ -438,14 +486,24 @@ def call_review_llm(
             text = get_text_content(response.content)
             payload = extract_json(text)
             if isinstance(payload, dict) and set(payload.keys()) == {"raw"}:
+                json_retry = True
                 raise ValueError("模型输出无法解析为合法 JSON")
             _write_cached_payload(cache_key, payload)
             return payload
         except FuturesTimeoutError:
             last_error = f"TimeoutError: 单次调用超过 {call_timeout:.0f} 秒"
+            if not timeout_retried and attempt < attempts:
+                timeout_retried = True
+                logger.warning(
+                    "大模型调用超时（第 %d/%d 次，限时 %.0f 秒），缩减时限后重试 1 次",
+                    attempt,
+                    attempts,
+                    call_timeout,
+                )
+                continue
             logger.warning("大模型调用超时（第 %d/%d 次，限时 %.0f 秒），不再重试", attempt, attempts, call_timeout)
             # SDK 不支持取消，超时后底层请求仍在跑；继续重试会叠加并发与配额消耗，
-            # 因此超时直接结束，交由节点降级为「待确认」，保证整体耗时有界。
+            # 因此本轮超时额度用尽后直接结束，交由节点降级为「待确认」，保证整体耗时有界。
             break
         except Exception as exc:  # noqa: BLE001
             last_error = f"{type(exc).__name__}: {exc}"

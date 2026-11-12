@@ -20,6 +20,8 @@
 - **workflow_id 覆盖优先级**：调用方显式传入 > 环境变量（`LIMS_TEST_WORKFLOW_ID`、`LIMS_PROD_WORKFLOW_ID`、`QUALIF_LYNAME_MAPPING_WORKFLOW_ID`、`QUALIF_SCOPE_WORKFLOW_ID`、`CODING_RULE_WORKFLOW_ID`） > `config/runtime/env.json` 同名键 > 注册表内置默认值
 - **缓存与环境隔离**：`_workflow_runner._cache_key` 含 workflow_id，切环境不会命中另一环境缓存；环境在模块 import 时解析，切换需重启进程（或调用 `clear_lims_cache()` 清结果缓存）
 - **启动自检**：首次取数时 `log_registry_once()` 打印 `LIMS_ENV=<env> | lims=<name>(<id>) | ...`，线上排查"走错环境/取到空数据"先看该行日志
+- **当前仓库配置**：`config/runtime/env.json` 已设为 `{"LIMS_ENV": "test"}`（本地/开发默认打测试 LIMS）；生产部署必须用环境变量 `LIMS_ENV=prod` 覆盖（环境变量优先级高于该文件）
+- **LLM 调用健壮性**（`_llm_helper.py`）：JSON 非法时按「裸引号修复 → 中文引号/尾逗号/单引号键名清洗 → 截断恢复」三层容错，重试轮会追加「只输出合法 JSON」纠正提示；单次调用超时后缩减 60% 时限重试 1 次，仍超时才降级为「待确认」
 
 ## 项目概述
 - **名称**: 检测报告智能审核工作流
@@ -110,7 +112,7 @@
   - 原始记录侧：origin_input_extract(**原始记录数据提取**，按文件分组产出 originTexts（fileName/fileText）+ originLibrary)
     → **并行两兄弟（同层，结构化抽取在最左）**：aux_structured_extract(原始记录基础数据抽取，同时产出仪器清单) ∥ record_origin_no_extract(原始记录编号)
     → record_extract_group(透传汇聚，单条 list 边收拢)
-→ report_extract_group 与 record_extract_group **同层并列**，分别直接连边到 entrust_fetch(委托单获取, LIMS type=10 结构化；分册分页连续性只记录到 reportPartsStatus，不阻断流程) →
+→ report_extract_group 与 record_extract_group **同层并列**，分别直接连边到 entrust_fetch(委托单获取, LIMS type=5 结构化；分册分页连续性只记录到 reportPartsStatus，不阻断流程) →
 
 LIMS 取数：entrust_fetch → validity_filter（按 InvalidRpt/InvalidOrigin 清空不参与审核的输入）→ 四类分组（封面取数已后置，不再作为全局前置阻塞）
 
@@ -260,12 +262,12 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → validi
 
 ### 工作流输出变量（结束节点，已按命名规则分组）
 
-输出结构收敛为 **8 个顶层变量**（`GraphOutput`，由终节点 `output_group` 收拢，组内保留原字段名）：
+输出结构收敛为 **7 个顶层变量**（`GraphOutput`，由终节点 `output_group` 收拢，组内保留原字段名）：
 
 | 顶层变量 | 类型 | 组内字段 |
 |---------|------|---------|
 | `rptReview`（报告审核） | `RptReviewGroup` | `rptCoverAudit` / `rptNoAudit` / `rptStdAudit` / `rptDateAudit` / `rptDataAudit` / `rptContextAudit` / `rptDevAudit` / `rptQualificationAudit`（8 个「rpt 开头 + Audit 结尾」，对外统一为 JSON 字符串） |
-| `originReview`（原始记录审核） | `OriginReviewGroup` | `originNoAudit` / `originStdAudit` / `originContextAudit` / `originDevAudit` / `originJudgAudit` / `originTepAudit`（6 个「origin 开头 + Audit 结尾」） |
+| `originReview`（原始记录审核） | `OriginReviewGroup` | `originNoAudit` / `originStdAudit` / `originContextAudit` / `originDateAudit` / `originDevAudit` / `originJudgAudit` / `originTepAudit`（7 个「origin 开头 + Audit 结尾」） |
 | `entrustReview`（委托单审核） | `EntrustReviewGroup` | `entrustContextAudit` / `entrustParamAudit` / `entrustSampleAudit`（「entrust 开头 + Audit 结尾」） |
 | `totalResult` / `InvalidRpt` / `InvalidOrigin` / `InvalidEntrust` | `str` | 无分组归属，保留顶层不动（顶层共 7 个变量；`InvalidEntrust` 为委托单有效性标记，由 `entrust_fetch` 产出，无效时三个委托单一致性维度输出 skipped；`DateAudit`/`InvalidQual`/`inputError` 均已删除，日期逻辑问题统一看 `rptReview.rptDateAudit`，资质结论看 `rptReview.rptQualificationAudit`） |
 
@@ -356,7 +358,7 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → validi
 - **[已修复] 委托单一致性审核按新 24 字段结构校正字段映射**：`entrust_consistency` 存在两处会产生误判不一致的问题并已修复——①人员信息维度曾把委托单的委托人/收样人（`entrustSign`/`receiverSign`）当检测人员与报告 `testUsers` 双向比对（角色不同→必误判），现委托单侧只读检测人员类字段、无则如实降级待确认；②参建单位维度报告侧含 `testUnit`（检测机构）、委托单侧含建设/施工/监理单位，双向比对互缺→误判，现收敛为「委托单位」（`entrustUnit`）单值一致性比对。工程信息（`engNameNew`）、检测项目（`parName`）、日期（`entrustDate`/`sampleReceiveTime`）等字段映射经核对确认为正确。
 - **[已修复] summary / report_webview 重复执行**：原 `summary` 由 4 组独立 list 汇聚边触发，单次运行 summary/report_webview 会各执行 2 次（2 次 S3 上传）。现已在各分组审核后新增 4 个透传汇聚节点（join_basic/join_multi/join_compliance/stage_qualification_sync），每组审核先汇聚到本组收集器，再由 4 个收集器以单条 list 边汇聚到 summary；经日志验证 summary/report_webview 已各执行 1 次。收集器输出写入独立标记字段（stage_basic_split_done 等，已在 GlobalState 声明），避免空模型返回触发 LangGraph "Expected dict" 报错。
 - 已清理死代码：`stage_basic_split_graph.py`/`stage_compliance_split_graph.py`/`stage_multi_split_graph.py`/`stage_qualification_link_graph.py` 及对应 `*_group_call_node.py`（旧子图方案遗留，已不被引用）。
-- **[已删除] lims_system_fetch 节点**：原全局前置 LIMS 系统数据获取节点（人员/仪器/标准/编码规则/资质范围，type=5~9）已删除。消费方降级处理：`context_audit` 已改为大模型实现，不再依赖 LIMS 参考数据；`qualification_audit` 缺资质范围参考数据时标记"跳过"。仪器/标准数据仍由合规分组前置的 `lims_fetch_instrument`/`lims_fetch_standard`（type=1/7）提供，委托单由 `entrust_fetch`（LIMS 系统接口 `lims_http_request_test_v1`，type=5）提供。`_lims_system_helper.py` 中 `fetch_all_lims_data`/`fetch_personnel`/`fetch_coding_rules`/`fetch_qualifications` 及 type=5/8/9 常量等死代码已清理。
+- **[已删除] lims_system_fetch 节点**：原全局前置 LIMS 系统数据获取节点（人员/仪器/标准/编码规则/资质范围，type=5~9）已删除。消费方降级处理：`context_audit` 已改为大模型实现，不再依赖 LIMS 参考数据；`qualification_audit` 缺资质范围参考数据时标记"跳过"。仪器/标准数据仍由合规分组前置的 `lims_fetch_instrument`/`lims_fetch_standard`（type=1 仪器 / type=2 标准）提供，委托单由 `entrust_fetch`（LIMS 系统接口 `lims_http_request_test_v1`，type=5）提供。`_lims_system_helper.py` 中 `fetch_all_lims_data`/`fetch_personnel`/`fetch_coding_rules`/`fetch_qualifications` 及 type=5/8/9 常量等死代码已清理。
 - **[已修复] 照片页触发「正文完全一致・疑似重复页」误报**：`assets/房屋排查普查报告.pdf` 第 248/250/254 页正文由照片承载，文字层只剩页眉 + 表头「轴线/位置/现状照片」+ 页脚，分片扫描把它们判成「正文完全一致，疑似重复页」。已由 `format_audit_node._drop_page_rule_items()` 在表格页（`extractionQuality.table_pages`，占比 ≥0.6）上丢弃该类越界条目——重复页/空白页/页码跳重号统一由系统页码规则判定。
 - **[待优化] 大模型返回非法 JSON 时审核项整体丢失**：`_llm_helper.extract_json` 在 `json.loads` 失败时降级为 `{"raw": text}`，下游若按 schema 取字段则拿到空列表。实测 `format_audit` 偶发模型输出字符串内**裸引号**（如 `采用"一、二、三"格式`）导致 JSON 非法，该次运行 `originContextAudit` 为空、仅返回"不通过"，问题总数从 5 波动到 10（同一输入第二次运行恢复正常）。建议为 `extract_json` 增加修复步骤（转义字符串内裸引号 / 引入 json-repair）并在失败时重试一次。
 - **[已修复] 仪器设备抽取恒空（字段名不匹配）**：提示词输出 `equipment: [{equipmentName,equipmentNo}]` 列表，`structured_extract` 的 `_normalize_equipment` 原读顶层 `equipmentName`/`equipmentNo` 导致 `structuredData["equipment"]` 恒空；已改为优先解析 `equipment` 列表并兼容旧顶层标量。
@@ -399,7 +401,7 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → validi
   1. **仪器超期审核失效**（`instrument_audit_node.py`）：`expiring()` 类型检查 `isinstance(expire_dt, datetime)` 因 `parse_date` 返回 `date` 对象而恒为 `False`，导致超期仪器永远报告"通过"。修复：改为 `isinstance(expire_dt, (date, datetime))`。
   2. **仪器去重合并不生效**（`equipment_extract_node.py` + `record_extract_group_node.py`）：`equipment_extract` 与 `aux_structured_extract` 并行时读取 `originBaseData`（同一 superstep 尚未产出），合并上游逻辑恒为空。修复：删除 `equipment_extract` 内的合并逻辑，改由 `record_extract_group` 汇聚节点统一将 `equipmentList` 合并到 `originRecordData.equipment` 并去重。
   3. **原始记录检测标准比对字段重复**（`record_crosscheck_node.py`）：`record_basis = norm_items(osd.get("detectionStandards")) or norm_items(osd.get("detectionStandards"))` 第二个 fallback 与第一个完全相同。修复：第二个改为 `osd.get("testStandard")`。
-  4. **LIMS 委托单 type 注释误导**（`_lims_system_helper.py`）：注释写"官方仅支持 1~4"但实际 `type=10` 用于委托单获取。修复：更新注释为 `1=仪器审核 2=标准判定 3=标准封面内容审核 4=编号系统一致性审核 5=委托单获取`。
+  4. **LIMS 委托单 type 注释误导**（`_lims_system_helper.py`）：注释写"官方仅支持 1~4"，实际历史实现用 `type=10` 取委托单。**现已更正为 `type=5`**（`LIMS_TYPE_ENTRUST="5"`）：`1=仪器审核 2=标准判定 3=标准封面内容审核 5=委托单获取 6=报告印章`。
   5. **格式审核 LLM 偶发输出非法 JSON**（`_llm_helper.py`）：模型输出字符串值含裸引号导致 `json.loads` 失败降级为 `{"raw": text}`，审核项整体丢失。修复：`extract_json` 增加 `_fix_bare_quotes` 辅助函数，在第二次 `json.loads` 前将字符串值内部裸引号替换为单引号，再尝试解析。
   6. **委托单一致性审核过时注释**（`entrust_consistency_node.py`）：注释写"当前流程不再对委托单做结构化抽取，esd 恒为空"，但实际 `entrust_fetch` 已接入 LIMS 返回结构化数据。修复：删除该过时注释。
 - **[已完成] 原始记录一致性审核重构（三方交叉比对 + 输出变量改名）**：`record_crosscheck` 输出变量 `recordResult`（dict）→ **`originRecordAudit`**（JSON 字符串），`GlobalState`/`RecordCrosscheckOutput`/`StageMultiSplitInput`/`SummaryAuditInput` 四处同步改名；节点改为对 `originRecordData`/`reportData`/`entrustData` **三方**交叉比对，覆盖检测结果（精确比对）、检测标准、仪器设备、检测参与人员、日期（含检测日期≤报告日期逻辑）5 个维度，结构为 `{status, matched, summary, comparisons[{dimension,matched,orgValue,rptValue,entrustValue,status,summary}]}`；原始记录结构化数据缺失 → `status=不合规`、`matched=无原始记录文件`；单侧缺数据 → 该维度 `待确认`、`matched=无XX信息`（不误判不通过）；`summary_audit` 新增 `_parse_origin_record_audit()` 从 `comparisons` 中提取「不一致」项转为 issues 供汇总。验证：test_run 通过
@@ -480,7 +482,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 
 ### 端到端验证
 - 使用 `test_run` 传入真实报告/原始记录 URL（`assets/mock/` 下文件需先上传对象存储取 URL），确认 `totalResult`、`rptReview.rptQualificationAudit` 等维度输出均有值；
-- 入参缺失场景：`reportfiles` 为空 → `InvalidRpt={"status":"0","message":"未获取到报告文件，报告没有或无效"}`；`lyName` 为空 → `totalResult` 以「入参校验未通过：未获取到领域名称」开头；两者均缺失时两个字段都有值，且不进入审核流程。`hasCover` 不传不影响流程（由 `cover_extract` 自行判定）；
+- 入参缺失场景：`reportfiles` 为空 → `InvalidRpt={"status":"1","message":"未获取到报告文件"}`（**status=1 = 未获取到**，与 `state.py` 定义一致）；`lyName` 为空 → `totalResult` 以「入参校验未通过：未获取到领域名称」开头；两者均缺失时两个字段都有值，且不进入审核流程。`hasCover` 不传不影响流程（由 `cover_extract` 自行判定）；
 - 报告份数不设上限、单份文件 url 为空不再拦截（由下游抽取按空文本兜底）。
 - `orginfiles=[]` 时原始记录相关审核应整体跳过，不产生误判。
 
