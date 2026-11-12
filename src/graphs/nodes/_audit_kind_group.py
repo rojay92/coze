@@ -115,6 +115,9 @@ def group_audit_kinds(payload: Any, label: str) -> Dict[str, Any]:
     Returns:
         {"label": ..., "status": 通过/不通过/待确认, "details": [13 条]}
     """
+    # 「含 status 键的空串」是有效性短路的「未执行」空结论，原样透出不参与归并
+    if isinstance(payload, dict) and "status" in payload and not str(payload.get("status", "") or "").strip():
+        return {"label": label, "status": "", "details": []}
     items = read_items(payload)
     buckets: Dict[str, List[Dict[str, str]]] = {kind: [] for kind in KIND_ORDER}
     for item in items:

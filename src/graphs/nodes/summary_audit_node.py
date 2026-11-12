@@ -543,6 +543,14 @@ def _merge_content_audit(
     context_payload: Dict[str, Any] = _parse_content_audit(rpt_context_audit_raw)
     context_items: List[Dict[str, Any]] = _content_items(context_payload)
 
+    # 2.1 上下文一致性审核结论为「含 status 键的空串」时，是有效性短路（InvalidRpt=0）
+    #     置空的结构化空结论，属于权威跳过信号；此时 format 端的「通过」只是早退占位，
+    #     直接返回空结论，不参与合并与状态重算。
+    #     注意与 State 默认空串 "" 区分："" 解析后无 status 键，走原有合并逻辑。
+    if "status" in context_payload and not str(context_payload.get("status", "") or "").strip():
+        empty_result = {"label": CONTENT_MERGE_LABEL, "status": "", "details": []}
+        return json.dumps(empty_result, ensure_ascii=False), 0
+
     # 3. 合并列表与状态
     merged_items = format_items + context_items
     # 3.0 结论为通过的条目（如版式/抽取导致的疑似空缺，原「待确认」已归一为通过）
