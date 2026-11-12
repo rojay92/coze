@@ -12,18 +12,17 @@
                   "summary": "说明"}]}
 
 判定口径：
-1. details **列出全部 13 个封面项**（固定顺序连续编号），不论结论是一致/不一致/空字符串，均不过滤；
-   仅当报告侧一个封面字段都没抽到时，details 为空数组（无可列项）；
-2. 报告侧未抽到该字段 → 该项 subStatus 为空字符串，rptReviewValue 为空；
-3. LIMS 侧未取到该字段（limsCoverData 为空或缺该键 / LIMS 不提供该字段）→ 该项 subStatus 为空字符串；
-4. 两侧均有值 → 归一化后相等为「一致」，否则「不一致」；
-5. 整体结论：limsCoverData 为空（LIMS 未取到数据）或无明细行 → ""（未完成比对）；
+1. details **只列 coverData 实际抽取到的字段**（按标准字段顺序编号，结论是一致/不一致/空字符串均不过滤）；
+   coverData 未抽到的字段不作为审核项；
+2. LIMS 侧未取到该字段（limsCoverData 为空或缺该键 / LIMS 不提供该字段）→ 该项 subStatus 为空字符串；
+3. 两侧均有值 → 归一化后相等为「一致」，否则「不一致」；
+4. 整体结论：limsCoverData 为空（LIMS 未取到数据）或无明细行 → ""（未完成比对）；
    存在不一致 → 不通过；其余 → 通过。
 """
 import json
 import logging
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -53,6 +52,9 @@ _FIELD_SPECS: List[Tuple[str, str, str]] = [
 # 输出变量 rptCoverAudit 的固定标签
 _LABEL: str = "报告封面审核"
 
+# coverData 中非审核字段（不列明细）
+_SKIP_KEYS: Set[str] = {"isCover", "coverMessage"}
+
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
 _SUB_SAME: str = "一致"
@@ -62,6 +64,13 @@ _PUNCT_PATTERN = re.compile(r"[\s\u3000,，。.;；:：、/\\|\-_—－()（）\
 _DATE_PATTERN = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})")
 
 
+def _str_value(value: Any) -> str:
+    """安全字符串化：None -> 空串，其余去首尾空白"""
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
 def _value_of(data: Any, keys: Tuple[str, ...]) -> str:
     """按候选键取第一个非空值（字符串化并去首尾空白）"""
     if not isinstance(data, dict):
@@ -69,10 +78,7 @@ def _value_of(data: Any, keys: Tuple[str, ...]) -> str:
     for key in keys:
         if key not in data:
             continue
-        value: Any = data.get(key)
-        if value is None:
-            continue
-        text: str = str(value).strip()
+        text: str = _str_value(data.get(key))
         if text:
             return text
     return ""
@@ -117,24 +123,16 @@ def _detail_row(
 
 
 def _build_details(cover_data: Dict[str, Any], lims_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """列出全部封面项逐项比对 LIMS 数据（不论结论是否通过，均不省略）"""
-    if not any(_value_of(cover_data, (cover_key, label)) for cover_key, label, _ in _FIELD_SPECS):
-        # 报告侧未抽到任何封面字段：输出空 details，整体结论也是空字符串
-        return []
+    """以 coverData 实际抽取到的字段为行逐项比对 LIMS 数据（不论结论是否通过，均不省略）"""
     rows: List[Dict[str, Any]] = []
+    handled_keys: Set[str] = set()
     for cover_key, label, lims_key in _FIELD_SPECS:
+        handled_keys.add(cover_key)
         cover_value: str = _value_of(cover_data, (cover_key, label))
-        lims_value: str = _value_of(lims_data, (lims_key, label)) if lims_key else ""
         if not cover_value:
-            lims_hint: str = f"，LIMS 为「{lims_value}」" if lims_value else ""
-            rows.append(_detail_row(
-                label,
-                "",
-                lims_value,
-                "",
-                f"报告封面未提取到「{label}」{lims_hint}，无法比对",
-            ))
+            # 报告侧未抽到该字段：不作为审核项列出
             continue
+        lims_value: str = _value_of(lims_data, (lims_key, label)) if lims_key else ""
         if not lims_value:
             rows.append(_detail_row(
                 label,
@@ -160,6 +158,31 @@ def _build_details(cover_data: Dict[str, Any], lims_data: Dict[str, Any]) -> Lis
                 _SUB_DIFF,
                 f"报告封面「{cover_value}」与 LIMS「{lims_value}」不一致",
             ))
+    rows.extend(_extra_details(cover_data, lims_data, handled_keys))
+    return rows
+
+
+def _extra_details(
+    cover_data: Dict[str, Any],
+    lims_data: Dict[str, Any],
+    handled_keys: Set[str],
+) -> List[Dict[str, Any]]:
+    """补录 coverData 中抽取到、但不在标准字段清单里的字段（LIMS 无对应项，结论为空字符串）"""
+    rows: List[Dict[str, Any]] = []
+    for raw_key in cover_data.keys():
+        key_name: str = str(raw_key)
+        if key_name in handled_keys or key_name in _SKIP_KEYS:
+            continue
+        cover_value: str = _str_value(cover_data.get(raw_key))
+        if not cover_value:
+            continue
+        rows.append(_detail_row(
+            key_name,
+            cover_value,
+            "",
+            "",
+            f"报告封面「{key_name}」为「{cover_value}」，LIMS 系统未提供该字段，无法比对",
+        ))
     return rows
 
 
@@ -194,7 +217,7 @@ def cover_audit_node(
 ) -> CoverAuditOutput:
     """
     title: 报告封面内容审核
-    desc: 纯代码节点（不调用大模型）：把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 固定列出全部 13 个封面项（不论一致/不一致/空结论都不省略，reviewContent 为字段中文名；仅当报告侧未抽到任何封面字段时 details 为空数组），reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可映射比对，其余字段 LIMS 未提供；两侧均有值且相等判「一致」、不等判「不一致」，任一侧无值（报告未抽到 / LIMS 未取到）时该项结论为空字符串；limsCoverData 为空（含声明无封面、接口失败）或无明细行时整体结论为空字符串，存在不一致判「不通过」，否则「通过」。
+    desc: 纯代码节点（不调用大模型）：把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 只列出 coverData 实际抽取到的字段（不论一致/不一致/空结论都列出，reviewContent 为字段中文名），未抽到的字段不作为审核项；reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可映射比对，其余字段 LIMS 未提供；两侧均有值且相等判「一致」、不等判「不一致」，LIMS 侧无值时该项结论为空字符串；limsCoverData 为空（含声明无封面、接口失败）或无明细行时整体结论为空字符串，存在不一致判「不通过」，否则「通过」。
     integrations: 无
     """
     ctx = runtime.context

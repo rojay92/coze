@@ -1132,3 +1132,11 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **`summary_audit._cover_issues()`**：改用 `item_is_diff()`，只有「不一致」计入问题，空结论不再被算成问题（此前 13 项里 12 项空结论会被误报为 12 类问题）。
 - **测试**：`test_cover_audit_compare.py` 改为断言 13 项全量、含「只抽到报告编号时其余 12 项仍列出」「LIMS 为空时 13 项 subStatus 全为空」等用例。
 - **验证**：`pytest src/tests` 559 项全通过；`test_run`（hasCover=true）`details` 输出 13 项、`status=通过`、整体 `rptResult` 为「四类审核全部通过（共 0 类问题）」。
+
+### 2026-02 修正：rptCoverAudit 的 details 只列 coverData 实际抽取到的字段
+
+- **背景**：赵丽追加修正——details **不再固定遍历全部 13 个封面项**，改为「coverData 抽到什么就列什么」，抽到的字段不论一致/不一致/空结论都必须列出。
+- **`cover_audit_node._build_details()`**：遍历 `_FIELD_SPECS` 时对 `cover_value` 为空的字段 `continue`（未抽到即不作为审核项）；另新增 `_extra_details()` 补录 coverData 中不在标准清单里的自定义字段（LIMS 无对应项 → `subStatus=""`，`_SKIP_KEYS={isCover, coverMessage}` 不参与）；`_overall_status()` 逻辑不变（无明细行或 limsCoverData 为空 → `""`；存在不一致 → 不通过；否则通过）。
+- **文档/描述**：`cover_audit_node` 的 docstring、`desc`、`state.py` 中 `rptCoverAudit` 字段说明同步改为「只列抽取到的字段」。
+- **测试**：`test_cover_audit_compare.py` 重写断言——全一致时 details 恰为 6 项（reportNo/engName/entrustUnit/sampleName/archivesName/issueDate）；只抽到报告编号时 details 仅 1 项；报告侧未抽到工程名称时该行不出现；新增自定义字段（buildingUnit）补录用例。
+- **验证**：`pytest src/tests` **560 项全通过**；`test_run`（hasCover=true）`details` 为 2 项（报告编号=一致、样品名称=空结论）、`status=通过`、整体「四类审核全部通过（共 0 类问题）」。
