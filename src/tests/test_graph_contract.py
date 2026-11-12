@@ -15,7 +15,7 @@ import os
 import re
 import sys
 from types import SimpleNamespace
-from typing import Dict, List, Set
+from typing import Any, Dict, List, Set
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -407,3 +407,112 @@ def test_report_extract_group_keeps_numbers_when_node_outputs_empty() -> None:
     )
     assert out.reportData["reportNo"] == "RP001"
     assert "numberDetail" not in out.reportData
+
+
+def _add_edge_declarations() -> Dict[str, List[int]]:
+    """解析 graph.py 的 add_edge 调用，返回「目标节点 → 该目标被声明入边的调用行号列表」
+
+    add_edge(source, target)：source 可为节点名或节点名列表，target 恒为单个节点名。
+    """
+    graph_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "graph.py")
+    with open(graph_path, encoding="utf-8") as fd:
+        tree = ast.parse(fd.read())
+    targets: Dict[str, List[int]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr != "add_edge":
+            continue
+        if len(node.args) < 2:
+            continue
+        target_node = node.args[1]
+        if not isinstance(target_node, ast.Constant) or not isinstance(target_node.value, str):
+            continue
+        targets.setdefault(str(target_node.value), []).append(node.lineno)
+    return targets
+
+
+def _node_depths() -> Dict[str, int]:
+    """按无权重最短路径估算节点所在超级步（与 LangGraph 的触发时机一致）"""
+    from collections import deque
+
+    graph_module = _import_graph()
+    graph_obj = graph_module.main_graph.get_graph()
+    adjacency: Dict[str, Set[str]] = {}
+    for edge in graph_obj.edges:
+        adjacency.setdefault(edge.source, set()).add(edge.target)
+    depths: Dict[str, int] = {"__start__": 0}
+    queue = deque(["__start__"])
+    while queue:
+        current = queue.popleft()
+        for nxt in adjacency.get(current, set()):
+            if nxt not in depths:
+                depths[nxt] = depths[current] + 1
+                queue.append(nxt)
+    return depths
+
+
+def _add_edge_sources(target_name: str) -> List[str]:
+    """返回指向 target_name 的所有上游节点名（多入边声明时按声明顺序拼接）"""
+    graph_path = os.path.join(os.path.dirname(__file__), "..", "graphs", "graph.py")
+    with open(graph_path, encoding="utf-8") as fd:
+        tree = ast.parse(fd.read())
+    sources: List[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute) or func.attr != "add_edge" or len(node.args) < 2:
+            continue
+        target_node = node.args[1]
+        if not isinstance(target_node, ast.Constant) or target_node.value != target_name:
+            continue
+        source_node = node.args[0]
+        if isinstance(source_node, ast.Constant) and isinstance(source_node.value, str):
+            sources.append(str(source_node.value))
+        elif isinstance(source_node, (ast.List, ast.Tuple)):
+            for element in source_node.elts:
+                if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                    sources.append(str(element.value))
+    return sources
+
+
+def test_multi_edge_targets_are_superstep_aligned() -> None:
+    """同一汇聚节点若存在多处入边声明，各上游必须落在同一超级步
+
+    LangGraph 的 list 边会等齐同一批成员，但「另一条独立入边」是逐触发的：
+    若独立入边的上游比 list 边浅一个超级步，汇聚节点会先被短分支触发一次（半成品合并），
+    随后再被 list 边触发一次（节点重复执行，join_rpt_basic 曾因此在 wave 11/12 各跑一次）。
+    因此「多声明汇聚点」的全部上游必须同深度。
+    """
+    depths = _node_depths()
+    offenders: Dict[str, Dict[str, Any]] = {}
+    for target, lines in _add_edge_declarations().items():
+        if len(lines) < 2:
+            continue
+        sources = _add_edge_sources(target)
+        source_depths: Dict[str, Any] = {name: depths.get(name) for name in sources}
+        if len(set(source_depths.values())) > 1:
+            offenders[target] = source_depths
+    assert not offenders, f"汇聚节点上游跨超级步，会被提前触发/重复执行：{offenders}"
+
+
+def test_join_rpt_basic_sibling_barrier_and_cover_alignment() -> None:
+    """join_rpt_basic 的收拢形态：同 fork 兄弟用一条 list 边，封面分支经对齐节点同批触发
+
+    平台校验器要求「同一 fork 的兄弟分支只能由一条 list 边收拢」，封面分支不能并入
+    format/context 的 list；因此封面分支单独连边，但必须先经 stage_rpt_cover_sync
+    补齐一个超级步，使两条边在同一超级步触发，汇聚节点只执行一次。
+    """
+    assert set(_add_edge_sources("join_rpt_basic")) == {
+        "rpt_format_audit",
+        "rpt_context_audit",
+        "stage_rpt_cover_sync",
+    }
+    assert _add_edge_sources("stage_rpt_cover_sync") == ["rpt_cover_audit"]
+    depths = _node_depths()
+    sources = _add_edge_sources("join_rpt_basic")
+    assert len({depths.get(name) for name in sources}) == 1, (
+        f"汇聚入边深度不一致，会被短分支提前触发：{ {name: depths.get(name) for name in sources} }"
+    )

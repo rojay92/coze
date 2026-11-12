@@ -197,9 +197,6 @@ def origin_format_audit_node(
                 "fileIndex": record.fileIndex,
                 "fileName": record.fileName,
                 "itemStatus": status,
-                # 保留文件级 status：仓库内契约测试（test_audit_schema_contract）按
-                # fileItem 含 status 断言，属既有对外契约，本次不收紧
-                "status": status,
                 "details": details_obj.get("details", []),
             }
         )

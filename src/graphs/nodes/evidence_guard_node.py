@@ -62,8 +62,11 @@ def _apply_file_contract(
 ) -> Dict[str, Any]:
     """按输出变量契约补齐/清理单份文件条目的结论字段
 
-    originNoAudit 契约只保留 fileIndex/fileName/itemStatus/details，不含文件级 status/reason，
-    itemStatus 由复核后的 details 重算；其余分组变量沿用「取复核后的 status」。
+    全部按文件分组的变量对外契约都是 fileIndex/fileName/itemStatus/details（可选 reason），
+    一律不含文件级 status：
+    - originNoAudit：itemStatus 由复核后的 details 重算（任一 subStatus 不通过 → 不通过）；
+    - 其余分组变量：用复核后的 status 推导 itemStatus，随后剔除 status，
+      避免文件级 status 与 itemStatus 并存、且与「仅保留不通过明细」后的结论矛盾。
     """
     patched_data["fileIndex"] = int(item.get("fileIndex", 0) or 0)
     patched_data["fileName"] = str(item.get("fileName", "") or "")
@@ -72,7 +75,10 @@ def _apply_file_contract(
         patched_data.pop("reason", None)
         patched_data["itemStatus"] = _coding_file_status(patched_data.get("details"))
     else:
-        patched_data["itemStatus"] = str(patched_data.get("status", item.get("itemStatus", "")) or "")
+        reviewed_status: str = str(patched_data.pop("status", "") or "").strip()
+        if not reviewed_status:
+            reviewed_status = str(item.get("itemStatus", "") or "").strip()
+        patched_data["itemStatus"] = reviewed_status
     return patched_data
 
 

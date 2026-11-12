@@ -6,7 +6,7 @@
 originContextAudit 额外带 fileName；合并后的 rptContextAudit label 为「报告基础信息审核」且不含 total_count。
 """
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Set
 
 import pytest
 
@@ -41,6 +41,20 @@ def _detail_keys(payload: Dict[str, Any]) -> None:
         assert detail["index"] == offset
         assert detail["subStatus"] in ("通过", "不通过")
     assert payload["status"] in ("通过", "不通过")
+
+
+FILE_ITEM_KEYS: Set[str] = {"fileIndex", "fileName", "itemStatus", "details"}
+
+
+def _file_item_keys(file_item: Dict[str, Any]) -> None:
+    """断言按文件分组条目的键名与取值域符合契约（结论字段是 itemStatus，无文件级 status）"""
+    assert set(file_item) == FILE_ITEM_KEYS
+    assert file_item["itemStatus"] in ("通过", "不通过")
+    assert isinstance(file_item["details"], list)
+    for offset, detail in enumerate(file_item["details"], start=1):
+        assert set(detail) == DETAIL_KEYS
+        assert detail["index"] == offset
+        assert detail["subStatus"] in ("通过", "不通过")
 
 
 # ---------------- 适配层 ----------------
@@ -336,7 +350,8 @@ def test_origin_audit_payload_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(file_items) == 1
     assert file_items[0]["fileName"] == "原始记录.pdf"
     assert file_items[0]["fileIndex"] == 1
-    _detail_keys(file_items[0])
+    # fileItem 契约只含 fileIndex/fileName/itemStatus/details，不得残留文件级 status
+    _file_item_keys(file_items[0])
     assert payload["status"] == "不通过"
     assert file_items[0]["details"][0]["reviewContent"] == "检测日期"
     # 有效文件仍标记为 1
@@ -385,6 +400,6 @@ def test_origin_audit_pending_status_becomes_pass(monkeypatch: pytest.MonkeyPatc
     payload = json.loads(out.originContextAudit)
     file_items = payload["fileItem"]
     assert len(file_items) == 1
-    _detail_keys(file_items[0])
+    _file_item_keys(file_items[0])
     assert payload["status"] == "通过"
     assert file_items[0]["details"][0]["subStatus"] == "通过"

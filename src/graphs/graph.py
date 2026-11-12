@@ -34,6 +34,7 @@ from graphs.nodes.chunk_scan_node import chunk_scan_node
 from graphs.nodes.issue_reduce_node import issue_reduce_node
 from graphs.nodes.stage_basic_split_node import stage_basic_split_node
 from graphs.nodes.stage_origin_basic_sync_node import stage_origin_basic_sync_node
+from graphs.nodes.stage_rpt_cover_sync_node import stage_rpt_cover_sync_node
 from graphs.nodes.stage_multi_entrust_sync_node import stage_multi_entrust_sync_node
 from graphs.nodes.rpt_data_audit_node import rpt_data_audit_node
 from graphs.nodes.join_rpt_basic_node import join_rpt_basic_node
@@ -141,6 +142,7 @@ builder.add_node("stage_qualification_link", stage_qualification_link_node)
 
 # ---- 阶段六：分组汇聚 + 汇总 ----
 builder.add_node("stage_origin_basic_sync", stage_origin_basic_sync_node)
+builder.add_node("stage_rpt_cover_sync", stage_rpt_cover_sync_node)
 builder.add_node("stage_multi_entrust_sync", stage_multi_entrust_sync_node)
 builder.add_node(
     "rpt_data_audit",
@@ -182,10 +184,11 @@ builder.add_edge(["aux_structured_extract", "record_origin_no_extract"], "record
 # 报告侧两条并行分支（基础数据抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
 # 汇聚必须等待编号抽取完成：编号权威值在汇聚节点回填，缺此入边会取到空编号
 builder.add_edge(["number_extract", "structured_extract", "cover_extract"], "report_extract_group")
-# 两侧抽取汇聚后直接进入委托单获取（不同父节点可各自独立连边到同一目标）
+# 两侧抽取汇聚后进入委托单获取。必须写成**一条**汇聚边：多入边是「逐触发」，
+# 拆成两条时只要两侧落在不同超级步，entrust_fetch 就会被执行两次（多打一次 LIMS 接口，
+# 且首次可能读到尚未写入的报告侧数据）
 # 分册分页连续性只记录到 reportPartsStatus，不阻断流程（缺页/漏传由页码类审核给出结论）
-builder.add_edge("report_extract_group", "entrust_fetch")
-builder.add_edge("record_extract_group", "entrust_fetch")
+builder.add_edge(["report_extract_group", "record_extract_group"], "entrust_fetch")
 
 # 串行取数（业务约束）：封面获取必须在委托单获取之后执行，禁止改为并行
 # 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），
@@ -214,8 +217,15 @@ builder.add_edge("chunk_scan", "issue_reduce")
 # 并行执行可省掉一次串行的整篇大模型调用（两者输入均为全文，耗时最长），分组汇聚节点统一等待三路
 builder.add_edge("issue_reduce", "rpt_format_audit")
 builder.add_edge("issue_reduce", "rpt_context_audit")
+# 三路并入 join_rpt_basic 必须写成**一条**同深度 list 边：
+# 1) LangGraph 的多入边是「逐触发」而非「等全部」，拆成两条边时先完成的短分支会先触发一次汇聚，
+#    形成「格式/上下文尚未写入」的半成品合并，随后再触发一次（节点被执行 2 次）；
+# 2) 平台校验器要求「同一 fork 的兄弟分支只能由一条 list 边收拢」，封面分支不能并入 format/context 的 list，
+#    只能单独连边；因此封面分支先经 stage_rpt_cover_sync 补齐一个超级步，使两条边在同一超级步触发
+#    （触发同批 → 汇聚节点只执行一次）
+builder.add_edge("rpt_cover_audit", "stage_rpt_cover_sync")
 builder.add_edge(["rpt_format_audit", "rpt_context_audit"], "join_rpt_basic")
-builder.add_edge("rpt_cover_audit", "join_rpt_basic")
+builder.add_edge("stage_rpt_cover_sync", "join_rpt_basic")
 builder.add_edge(["stage_origin_basic_sync", "join_rpt_basic"], "join_basic")
 
 # 多源数据审核分组：stage_multi_split →（原始记录日期链 / 委托单基础信息一致性审核链 / 仪器+标准一致性链 / 报告结果+报告日期链 四支并列）

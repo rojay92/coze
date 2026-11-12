@@ -229,15 +229,27 @@ def test_apply_file_contract_strips_status_and_reason() -> None:
     assert "reason" not in result
 
 
-def test_apply_file_contract_keeps_status_for_other_fields() -> None:
-    """其他分组变量保持原行为：保留复核后的 status，并据此写 itemStatus"""
+def test_apply_file_contract_strips_status_for_other_fields() -> None:
+    """其他分组变量同样遵守 fileItem 契约：用复核后的 status 推导 itemStatus 后剔除 status"""
     item = {"fileIndex": 1, "fileName": "原始记录-1.pdf", "itemStatus": "通过"}
     patched = {"status": "不通过", "details": []}
 
     result = _apply_file_contract("originStdAudit", item, patched)
 
     assert result["itemStatus"] == "不通过"
-    assert result["status"] == "不通过"
+    assert "status" not in result
+    assert set(result.keys()) == {"fileIndex", "fileName", "itemStatus", "details"}
+
+
+def test_apply_file_contract_falls_back_to_existing_item_status() -> None:
+    """复核结果未给出 status 时，沿用文件条目原有的 itemStatus（不因缺失而清空结论）"""
+    item = {"fileIndex": 3, "fileName": "原始记录-3.pdf", "itemStatus": "不通过"}
+    patched = {"status": "", "details": []}
+
+    result = _apply_file_contract("originContextAudit", item, patched)
+
+    assert result["itemStatus"] == "不通过"
+    assert "status" not in result
 
 
 def test_coding_node_assembles_origin_file_item_contract() -> None:

@@ -847,6 +847,9 @@ class StageOriginBasicSyncInput(BaseModel):
     """原始记录基础信息审核分组汇聚节点输入（透传，不消费字段）"""
 
 
+class StageRptCoverSyncInput(BaseModel):
+    """报告封面审核分支对齐节点输入（透传，不消费字段）"""
+
 
 class StageMultiEntrustSyncInput(BaseModel):
     """多源数据审核-委托单样品信息一致性审核节点输入（三方比对所需结构化数据）"""

@@ -47,7 +47,8 @@
 | stage_compliance_split | `nodes/stage_compliance_split_node.py` | task | 「合规性审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到 3 条分支（coding_rule_fetch→coding_audit / rpt_instrument_assemble→lims_fetch_instrument / standard_audit→lims_fetch_standard） | - | - |
 | stage_qualification_link | `nodes/stage_qualification_link_node.py` | task | 「资质审核」分组透传节点：不做聚合，仅作为 entrust_fetch 的子节点，向下分发到资质分支（report_seal_fetch → qualif_scope_fetch → qualification_audit） | - | - |
 | stage_origin_basic_sync | `nodes/stage_origin_basic_sync_node.py` | task | 「原始记录基础信息审核」子分组汇聚：等待 `origin_format_audit` 完成后汇聚 | - | - |
-| join_rpt_basic | `nodes/join_rpt_basic_node.py` | task | 「报告基础信息审核」子分组汇聚：等待 `rpt_cover_audit`/`rpt_format_audit`/`rpt_context_audit` 完成后汇聚 | - | - |
+| stage_rpt_cover_sync | `nodes/stage_rpt_cover_sync_node.py` | task | 报告封面审核分支的**超级步对齐占位**：封面审核依赖 `cover_lims_fetch`，比格式/上下文审核浅一个超级步，直接并入同一汇聚边会让 `join_rpt_basic` 先被短分支触发一次（半成品合并 + 重复执行）。本节点仅透传对齐，不产生/修改任何数据 | - | - |
+| join_rpt_basic | `nodes/join_rpt_basic_node.py` | task | 「报告基础信息审核」子分组汇聚：等待 `rpt_format_audit`/`rpt_context_audit`（同一 fork 兄弟，单条 list 边）与 `stage_rpt_cover_sync`（封面分支独立边，已对齐到同一超级步）完成后汇聚；三条入边同批触发，保证只执行一次 | - | - |
 | join_basic | `nodes/join_basic_node.py` | task | 「基础信息审核」总汇聚：等待 `stage_origin_basic_sync` 与 `join_rpt_basic` 完成后汇聚（origin_format_audit 在 stage_basic_split 之前，故 format_audit 天然在其之后执行），不写任何状态字段、不加工数据 | - | - |
 | stage_multi_entrust_sync | `nodes/stage_multi_entrust_sync_node.py` | task | 「多源数据审核」-委托单样品信息一致性审核（画布标题「委托单样品信息一致性审核」，原名「委托单审核结果透传」）：入参 `{reportData, entrustData, originBaseData}`，按 **10 个样品信息字段**（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）对**报告/原始记录（逐份）/委托单三方**逐项比对；输出 `entrustSampleAudit`（JSON 字符串：`label`(=委托单样品信息一致性审核) + `status`(通过/不通过) + `details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]`），`details` 按「原始记录份数 × 字段」平铺、`index` 全局连续；**整侧数据缺失**时该侧取值写「报告/原始记录/委托单文件不存在」（原始记录侧带 `（文件名）`）并按一致处理，字段级缺失写「未提取到」判不一致，三方皆无该字段则不产出该项；比对内核与 `entrust_consistency` 共用 `nodes/_entrust_compare.py`（字段清单由各自传入）；本节点同时是委托单分支末尾节点（令其不是 `stage_multi_split` 的直接子节点，满足平台并行汇聚校验） | - | - |
 | join_multi | `nodes/join_multi_node.py` | task | 「多源数据审核」分组汇聚透传节点：等待四条分支末尾 `record_crosscheck`（温湿度逻辑审核）、`stage_multi_entrust_sync`（委托单样品信息一致性审核）、`rpt_standard_audit`（仪器→标准一致性链末端）、`rpt_data_audit`（报告结果一致性审核，串在报告日期逻辑审核之后）全部完成后汇聚，不写任何状态字段 | - | - |
@@ -85,7 +86,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 
 四类审核分组透传节点（每个分组作为 entrust_fetch 的直接子节点并行执行）：[stage_basic_split]、[stage_multi_split]、[stage_compliance_split]、[stage_qualification_link] →
 各分组向下分发到子维度审核分支：
-- entrust_fetch → 四类分组并行：① [stage_basic_split → [origin_format_audit → stage_origin_basic_sync, doc_slice → {cover_lims_fetch → rpt_cover_audit ∥ (chunk_scan → issue_reduce → {rpt_format_audit ∥ rpt_context_audit})} → join_rpt_basic] → join_basic]；② stage_multi_split / ③ stage_compliance_split / ④ stage_qualification_link 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者互不消费对方结果、**同层并行**，省掉一次串行整篇大模型调用；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
+- entrust_fetch → 四类分组并行：① [stage_basic_split → [origin_format_audit → stage_origin_basic_sync, doc_slice → {cover_lims_fetch → rpt_cover_audit → stage_rpt_cover_sync ∥ (chunk_scan → issue_reduce → {rpt_format_audit ∥ rpt_context_audit})} → join_rpt_basic（封面分支经 stage_rpt_cover_sync 补齐超级步，与格式/上下文同批触发）] → join_basic]；② stage_multi_split / ③ stage_compliance_split / ④ stage_qualification_link 各自独立汇聚（基础信息审核拆为原始记录侧与报告侧两个子分组，再总汇聚；报告侧的长文档分片审核链路先切分片、再分片扫描、再融合裁决，最后由格式审核与一致性审核消费分片结论，二者互不消费对方结果、**同层并行**，省掉一次串行整篇大模型调用；封面取数与分片扫描同批并行，LIMS 慢/超时不再拖慢正文链路）
 - stage_multi_split → [origin_date_logic_audit → record_crosscheck, entrust_consistency → stage_multi_entrust_sync, rpt_instrument_audit → rpt_standard_audit, rpt_date_logic_audit → rpt_data_audit]（四条并列分支，各支单出边；末尾由单条 list 边汇聚到 join_multi，结论由 summary 汇总进 `rptResult`）
 - stage_compliance_split → [coding_rule_fetch→coding_audit, rpt_instrument_assemble→lims_fetch_instrument, standard_audit→lims_fetch_standard]
 - stage_qualification_link → report_seal_fetch → qualif_scope_fetch → [qualification_audit]
@@ -146,7 +147,7 @@ LIMS 取数：entrust_fetch → 四类分组（封面取数已后置，不再作
 |---|---|---|---|---|
 | `stage_*_split` | 一对多**分发**（扇出） | 否 | 4 | stage_source_split / stage_basic_split / stage_multi_split / stage_compliance_split |
 | `stage_*_link` | 单进单出**阶段占位**，链路上的画布锚点 | 否 | 1 | stage_qualification_link（原 stage_origin_basic_link / stage_rpt_basic_link 已删除） |
-| `stage_*_sync` | **超级步对齐占位**，让不同深度的分支同层汇合 | 否 | 2 | stage_origin_basic_sync / stage_multi_entrust_sync（资质分组单链，原 stage_qualification_sync 已删除） |
+| `stage_*_sync` | **超级步对齐占位**，让不同深度的分支同层汇合 | 否 | 3 | stage_origin_basic_sync / stage_multi_entrust_sync（资质分组单链，原 stage_qualification_sync 已删除）/ stage_rpt_cover_sync（对齐报告封面分支） |
 | `join_*` | **真汇聚**，等待全部分支完成，防止并行分支重复执行 | 否 | 4 | join_basic / join_multi / join_compliance / join_rpt_basic |
 
 > `join_*` 与 `stage_*` 的本质区别：`join_*` 承担**执行语义**（LangGraph 只在"同一超级步"合并分支，跨深度分支若各自连边会让下游重复执行），不能当空节点删除；`stage_*` 只承担**画布可读性**。
@@ -167,7 +168,7 @@ entrust_fetch
 │  └─ doc_slice                                                                     │
 │       ├─ chunk_scan → issue_reduce → rpt_format_audit ─┐                          │
 │       │                            └→ rpt_context_audit┼─ join_rpt_basic ─────────┴─ join_basic
-│       └─ cover_lims_fetch → rpt_cover_audit ───────────┘
+│       └─ cover_lims_fetch → rpt_cover_audit → stage_rpt_cover_sync ─┘
 ├─ stage_multi_split → (origin_date_logic_audit → record_crosscheck) ∥ (entrust_consistency → stage_multi_entrust_sync) ∥ (rpt_instrument_audit → rpt_standard_audit) ∥ (rpt_date_logic_audit → rpt_data_audit) → join_multi
 ├─ stage_compliance_split → (coding_rule_fetch→coding_audit) ∥ (rpt_instrument_assemble→lims_fetch_instrument) ∥ (standard_audit→lims_fetch_standard) → join_compliance
 └─ stage_qualification_link → report_seal_fetch → qualif_scope_fetch → qualification_audit（单链，链尾直接参与汇聚）
@@ -177,7 +178,7 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → eviden
 **为什么保留这些透传节点**（成本已量化）：
 - 纯函数执行耗时：13 个节点合计约 **0.01 ms**；LangGraph 每节点调度/状态合并为毫秒级 → 对单次审核（数十秒~数分钟）影响 <0.1%，**不是性能问题**；
 - 保留收益：画布分组语义清晰、日志有阶段锚点、后续新增子维度有现成挂载点；
-- 代价：节点数 49、边 66，画布连线较密 —— 通过上表的前缀约定消解理解成本。
+- 代价：节点数 50、边 67，画布连线较密 —— 通过上表的前缀约定消解理解成本。
 
 **本轮清理的死字段与占位模型（重要，别回退）**：
 - 删除：`sourceDataExtractDone`（GlobalState 唯一真正进入状态的标记字段）、`basicGroupResult`/`multiGroupResult`/`complianceGroupResult`/`qualificationGroupResult`、`basicGroupDone`/`multiGroupDone`/`complianceGroupDone`/`qualificationGroupDone`，以及原始记录侧/报告侧 4 个 `*Result`/`*Done` 变体，共 14 个只写不读字段；13 个透传节点的 `*Output` 类同步删除，收敛为**一个共享模型 `StagePassOutput`**（字段 `stage`）。
@@ -1098,3 +1099,17 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **修复④【编码规则「8 位日期」判断是死代码】**（`_audit_utils.validate_code`）：`re.search(r"\d{8}", " ".join(rule))` 中 `" ".join(rule)` 会把字符串按**字符**拆开加空格（`"8位日期"` → `"8 位 日 期"`），连续 8 位数字永不命中，该分支从未生效。已改为直接匹配 `rule`（顺带放宽到「8位日期 / 8位数字」两种表述）
 - **回归防护**：新增 `src/tests/test_prompt_param_injection.py`（9 项）——①遍历图中所有 `llm_cfg`/`prescreen_llm_cfg` 绑定，AST 解析节点及其 LLM 辅助模块的调用点 payload（支持位置参数与 `up_params=` 关键字），断言模板变量（含 `{% include %}` 片段、sp 也渲染）**全部被注入**；②断言 `doc_slice`/`format_audit`/`cover_extract` 的封面判定的都是 `_cover_flag.cover_enabled`，并对 `true/是/1/yes/y` 与 `false/否/0/no/空` 双向断言；③`doc_slice` 对 6 种 true 系取值断言 `skip_cover=True`；④`validate_code` 8 位日期规则正反用例
 - **验证**：`pytest src/tests` **556 项全通过**（547 → +9）；pyright 0 error；`test_run` 双跑通过（`hasCover="是"` 与 `hasCover="true"` 均正常产出，后者封面审核/封面抽取正确执行，`rptResult` 一致）
+
+### 2026-02 修复 #5 fileItem 残留文件级 status + #9 join_rpt_basic 重复执行
+- **#5【契约透传缺陷】**：`origin_format_audit_node` 组装 `fileItem` 时多塞了文件级 `"status"`（与 `itemStatus` 重复），而 `evidence_guard` 只对 `originNoAudit` 做契约清理，其余分组走「保留复核后 status」分支 → 残留字段一路透传到最终产物（实跑可见 `"itemStatus":"不通过","status":"不通过"` 并存）
+  - 修复①：`origin_format_audit_node` 组装 `fileItem` 处（`origin_format_audit_node` 第 191/199 行的两处 dict 字面量）删除 `"status"`，只写 `itemStatus`；同时删掉「仓库契约测试按 fileItem 含 status 断言」这句与事实不符的注释
+  - 修复②：`evidence_guard_node._apply_file_contract` 的 else 分支改为「用复核后的 `status` 推导 `itemStatus`，随后 pop 掉 `status`」，与 `originNoAudit` 分支口径合流，闸门不再透传残留字段
+  - 回归：`test_audit_schema_contract.py` 新增 `_file_item_keys()`（断言 fileItem 键集 == `{fileIndex,fileName,itemStatus,details}`），并把误用 `_detail_keys`（内含 status 断言）校验 fileItem 的两处改为专用断言；`test_coding_audit_details.py` 的「其他分组保留 status」断言翻转为「剔除 status 且 itemStatus 保留」
+  - 实跑验证：带原始记录跑通，`originContextAudit.fileItem` = `{fileIndex,fileName,itemStatus,details}`，`originTepAudit`/`originDateAudit`/`originDevAudit` 同形
+- **#9【汇聚点重复执行】**：`join_rpt_basic` 原为 `add_edge(['rpt_format_audit','rpt_context_audit'], join) + add_edge('rpt_cover_audit', join)`。LangGraph 的 list 边会等齐同批成员，**独立入边则是逐触发**；封面审核比格式/上下文浅一个超级步 → wave 11（仅封面完成，半成品合并）跑一次、wave 12 再跑一次
+  - 修复③：新增 `stage_rpt_cover_sync` 透传节点，把封面分支补齐一个超级步；`join_rpt_basic` 保留平台要求的兄弟分支 list 边 `['rpt_format_audit','rpt_context_audit']`，封面分支以独立边接入 —— 两条入边落在同一超级步，汇聚节点只执行一次
+  - **平台校验约束（踩坑记录）**：不能把封面分支直接并进 `['rpt_cover_audit','rpt_format_audit','rpt_context_audit']` 的 list 边，`build_agent` 会报「并行节点汇聚错误：接收来自 issue_reduce 的多个并行分支 […]」——校验器要求「同一 fork 的兄弟分支只能由一条 list 边收拢，且 list 内不能混入不同深度的节点」
+  - 修复④：`entrust_fetch` 的两条独立入边（`report_extract_group` / `record_extract_group`，两者恰好同深度）合并为一条 list 边，消除同类隐患
+  - 回归：`test_graph_contract.py` 新增 `_add_edge_declarations()`/`_add_edge_sources()`/`_node_depths()` 三个 AST+BFS 工具与两个用例——①**多声明汇聚点的全部上游必须同深度**（否则会被短分支提前触发）；②`join_rpt_basic` 的兄弟 list 边 + 封面独立边形态固定，且 `stage_rpt_cover_sync` 只由 `rpt_cover_audit` 驱动
+- **规模变化**：节点 49 → 50，边 66 → 67
+- **验证**：`pytest src/tests` 559 项全通过；pyright 0 error；`test_run` 两轮（无原始记录 / 带原始记录）均通过，重复执行的半成品合并消失
