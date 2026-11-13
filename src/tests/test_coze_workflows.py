@@ -174,6 +174,53 @@ def test_lims_fetches_all_use_test_workflow_when_env_test(monkeypatch: pytest.Mo
     assert set(calls) == {LIMS_TEST_ID}
 
 
+def test_env_override_beats_env_var(monkeypatch: pytest.MonkeyPatch):
+    """入参 limsEnv 优先级高于环境变量 LIMS_ENV（任意大小写）"""
+    monkeypatch.setenv("LIMS_ENV", "prod")
+    cw.reset_cache_for_tests()
+    assert cw.resolve_lims_env(env_override="test") == cw.ENV_TEST
+    ref = cw.resolve("lims", env_override="TEST")
+    assert ref.env == cw.ENV_TEST
+    assert ref.name == "lims_http_request_test_v1"
+    assert ref.workflow_id == LIMS_TEST_ID
+
+
+@pytest.mark.parametrize("raw", [None, "", "   "])
+def test_env_override_blank_falls_back_to_env_var(monkeypatch: pytest.MonkeyPatch, raw: Optional[str]):
+    """入参 limsEnv 为空（None / 空串 / 纯空格）时完全回退环境变量链路，行为与改造前一致"""
+    monkeypatch.setenv("LIMS_ENV", "test")
+    cw.reset_cache_for_tests()
+    assert cw.resolve_lims_env(env_override=raw) == cw.ENV_TEST
+    assert cw.resolve("lims", env_override=raw).workflow_id == LIMS_TEST_ID
+
+
+def test_env_override_unknown_falls_back_to_prod(monkeypatch: pytest.MonkeyPatch):
+    """入参 limsEnv 为非法取值时按 prod 处理（与环境变量链路语义一致）"""
+    monkeypatch.setenv("LIMS_ENV", "test")
+    cw.reset_cache_for_tests()
+    assert cw.resolve_lims_env(env_override="uat") == cw.ENV_PROD
+    assert cw.resolve("lims", env_override="uat").workflow_id == LIMS_PROD_ID
+
+
+def test_env_override_ignored_by_shared_workflows():
+    """共用工作流（qualification / lynamemapping / number_rules）不受 limsEnv 影响"""
+    baseline = cw.resolve("qualification").workflow_id
+    assert cw.resolve("qualification", env_override="test").workflow_id == baseline
+
+
+def test_lims_fetch_passes_env_override(monkeypatch: pytest.MonkeyPatch):
+    """lims_env 入参透传到实际调用的 workflow_id（可逐次切换环境）"""
+    from graphs.nodes import _lims_system_helper as h
+
+    calls = _install_fake_runner(monkeypatch, h)
+    h.clear_lims_cache()
+    h.fetch_cover("R-001", lims_env="test")
+    h.fetch_report_seal("R-001", lims_env="prod")
+    h.fetch_instruments_detail("2024-01-01", ["E1"], lims_env="test")
+
+    assert calls == [LIMS_TEST_ID, LIMS_PROD_ID, LIMS_TEST_ID]
+
+
 def test_no_hardcoded_workflow_id_in_nodes():
     """守卫：除注册表外，节点目录不得出现裸 workflow_id 字面量或旧工作流名"""
     nodes_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "graphs", "nodes")

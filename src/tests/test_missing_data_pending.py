@@ -145,7 +145,7 @@ def test_lims_fetch_standard_error_lims_is_pass(monkeypatch) -> None:
     """LIMS 取数失败：details 为空、status 按通过处理（不阻断），产物仅含 label/status/details"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
-        lambda check_date, standard_codes: {"status": "error", "message": "接口失败", "data": []},
+        lambda check_date, standard_codes, **kwargs: {"status": "error", "message": "接口失败", "data": []},
     )
     out = lims_fetch_standard_node(
         LimsFetchStandardInput(checkDate="2023-07-15", standardCodes=["JGJ/T 23-2011"]),
@@ -165,7 +165,7 @@ def test_lims_fetch_standard_skips_when_both_empty(monkeypatch) -> None:
     called: list = []
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
-        lambda check_date, standard_codes: called.append(1) or {"status": "ok", "message": "", "data": []},
+        lambda check_date, standard_codes, **kwargs: called.append(1) or {"status": "ok", "message": "", "data": []},
     )
     out = lims_fetch_standard_node(LimsFetchStandardInput(checkDate="", standardCodes=[]), None, _DummyRuntime())
     payload = _payload(out.rptStdAudit)
@@ -178,7 +178,7 @@ def test_lims_fetch_standard_maps_status_to_details(monkeypatch) -> None:
     """标准状态映射：0现行/2待废止→有效，1待实施/3已废止→无效，未识别→有效；任一无效→不通过"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_standard_node.fetch_standards_detail",
-        lambda check_date, standard_codes: {
+        lambda check_date, standard_codes, **kwargs: {
             "status": "ok",
             "message": "",
             "data": [
@@ -229,7 +229,7 @@ def test_lims_fetch_instrument_empty_lims_is_pass(monkeypatch) -> None:
     """LIMS 取数失败：仍按报告侧设备清单出一行，subStatus 为空结论、status 按通过处理（不阻断）"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
-        lambda check_date, equipment_codes: {"status": "error", "message": "接口失败", "data": []},
+        lambda check_date, equipment_codes, **kwargs: {"status": "error", "message": "接口失败", "data": []},
     )
     from graphs.state import LimsFetchInstrumentInput
 
@@ -254,7 +254,7 @@ def test_lims_fetch_instrument_unrecognized_status_is_empty_conclusion(monkeypat
     """LIMS 返回了状态但无法识别：subStatus 为空字符串，summary 提示未返回有效检定数据"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
-        lambda check_date, equipment_codes: {
+        lambda check_date, equipment_codes, **kwargs: {
             "status": "ok",
             "message": "",
             "data": [{"equipmentCode": "ZDJC-IV-FJ0368", "equipmentName": "混凝土回弹仪", "measureStatus": "已检"}],
@@ -277,7 +277,7 @@ def test_lims_fetch_instrument_partial_missing_equipment_keeps_row(monkeypatch) 
     """LIMS 只返回部分设备：缺失的那台仍出行且为空结论，不得静默丢弃"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
-        lambda check_date, equipment_codes: {
+        lambda check_date, equipment_codes, **kwargs: {
             "status": "ok",
             "message": "",
             "data": [{"equipmentCode": "YQ-0012", "equipmentName": "混凝土回弹仪", "measureStatus": "有效"}],
@@ -304,7 +304,7 @@ def test_lims_fetch_instrument_maps_details(monkeypatch) -> None:
     """LIMS 取到台账：每台设备一条 details，字段按 measureStatus/measureValidityDate 映射"""
     monkeypatch.setattr(
         "graphs.nodes.lims_fetch_instrument_node.fetch_instruments_detail",
-        lambda check_date, equipment_codes: {
+        lambda check_date, equipment_codes, **kwargs: {
             "status": "ok",
             "message": "",
             "data": [

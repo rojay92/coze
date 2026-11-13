@@ -68,7 +68,7 @@ def report_seal_fetch_node(
     report_no: str = _pick_report_no(state)
     logger.info(f"LIMS 报告印章获取开始, reportNo={report_no}")
 
-    result: Dict[str, Any] = fetch_report_seal(report_no)
+    result: Dict[str, Any] = fetch_report_seal(report_no, lims_env=state.limsEnv)
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")

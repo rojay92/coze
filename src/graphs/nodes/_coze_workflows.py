@@ -4,9 +4,10 @@ platform 上的工作流已统一改名为 `*_v1`（workflow_id 未变），本�
 禁止在业务代码中出现裸 workflow_id 字面量。
 
 LIMS_ENV 配置优先级（高 -> 低）：
-1. 环境变量 `LIMS_ENV`（部署环境变量，推荐）
-2. `assets/runtime_env.json` 中的 `LIMS_ENV`（仓库内小文件，本地/临时切换用）
-3. 默认值 `prod`
+1. 工作流入参 `limsEnv`（请求级，经 `resolve_lims_env(env_override=...)` 传入，单次调用生效）
+2. 环境变量 `LIMS_ENV`（部署环境变量）
+3. `assets/runtime_env.json` 中的 `LIMS_ENV`（仓库内小文件，本地/临时切换用）
+4. 默认值 `prod`
 
 LIMS_ENV 取值语义：
 - `test` / `TEST`（任意大小写）           -> test 环境（lims_http_request_test_v1）
@@ -42,6 +43,8 @@ RUNTIME_ENV_FILE: str = os.path.join(
 
 _RUNTIME_CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _REGISTRY_LOGGED: bool = False
+# 最近一次解析到的环境（用于识别「环境切换」并重置注册表摘要日志与结果缓存）
+_LAST_RESOLVED_ENV: Optional[str] = None
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -154,15 +157,13 @@ def _config_value(key: str) -> str:
 
 
 # ---------------------------------------------------------------- 环境解析
-def resolve_lims_env() -> str:
-    """解析当前 LIMS 环境：返回 ENV_TEST 或 ENV_PROD。
+def normalize_lims_env(raw: Any) -> str:
+    """把原始 LIMS_ENV 文本归一化为 ENV_TEST / ENV_PROD。
 
-    未配置 -> prod；test 类取值 -> test；prod/production/空串 -> prod；
-    其它未知值 -> prod 并打 ERROR。
+    空值 -> prod（DEFAULT_LIMS_ENV）；test 类取值 -> test；prod/production -> prod；
+    其它未知值 -> prod 并打 ERROR（提示可能拼写错误）。
     """
-    raw: str = _config_value(LIMS_ENV_VAR)
-    normalized: str = raw.strip().lower()
-
+    normalized: str = str(raw or "").strip().lower()
     if not normalized:
         return DEFAULT_LIMS_ENV
     if normalized == ENV_TEST:
@@ -178,18 +179,59 @@ def resolve_lims_env() -> str:
     return ENV_PROD
 
 
+def _mark_resolved_env(env: str) -> None:
+    """记录最近解析到的环境；环境发生变化时重置「注册表摘要只打一次」标记。
+
+    场景：同一进程先跑 prod 请求再跑 test 请求时，保证新环境会重新打印一次注册表摘要，
+    避免日志一直停留在首次解析的环境上而误导排障。
+    """
+    global _LAST_RESOLVED_ENV, _REGISTRY_LOGGED
+    if _LAST_RESOLVED_ENV == env:
+        return
+    _LAST_RESOLVED_ENV = env
+    _REGISTRY_LOGGED = False
+
+
+def get_last_resolved_env() -> Optional[str]:
+    """返回最近一次解析到的环境（尚未解析过时返回 None），用于切换检测。"""
+    return _LAST_RESOLVED_ENV
+
+
+def resolve_lims_env(env_override: Optional[str] = None) -> str:
+    """解析当前 LIMS 环境：返回 ENV_TEST 或 ENV_PROD。
+
+    优先级（高 -> 低）：
+    1. `env_override`：工作流入参 `limsEnv`（请求级，仅本次调用生效）
+    2. 环境变量 `LIMS_ENV`
+    3. `assets/runtime_env.json` 中的 `LIMS_ENV`
+    4. 默认值 `prod`
+
+    入参为空（None / 空串 / 纯空格）时完全回退到原有链路，行为与改造前一致。
+    """
+    override_text: str = str(env_override or "").strip()
+    raw: str = override_text if override_text else _config_value(LIMS_ENV_VAR)
+    env: str = normalize_lims_env(raw)
+    _mark_resolved_env(env)
+    return env
+
+
 # ---------------------------------------------------------------- 解析入口
-def resolve(key: str, workflow_id: Optional[str] = None) -> WorkflowRef:
+def resolve(
+    key: str,
+    workflow_id: Optional[str] = None,
+    env_override: Optional[str] = None,
+) -> WorkflowRef:
     """解析指定逻辑工作流在当前环境下的名称与 workflow_id。
 
     :param key: 注册表逻辑键（lims / lynamemapping / qualification / number_rules）
     :param workflow_id: 显式覆盖（优先级最高，用于灰度或测试注入）
+    :param env_override: 环境覆盖（工作流入参 limsEnv，优先级高于环境变量 LIMS_ENV）
     """
     spec: Optional[WorkflowSpec] = _SPECS.get(key)
     if spec is None:
         raise KeyError(f"未注册的工作流逻辑键: {key}，可选: {sorted(_SPECS)}")
 
-    env: str = resolve_lims_env()
+    env: str = resolve_lims_env(env_override=env_override)
     use_env: str = env if spec.multi_env else ENV_PROD
     name: str = spec.test_name if use_env == ENV_TEST else spec.prod_name
     default_id: str = spec.test_id if use_env == ENV_TEST else spec.prod_id
@@ -204,9 +246,9 @@ def resolve(key: str, workflow_id: Optional[str] = None) -> WorkflowRef:
     return WorkflowRef(key=spec.key, name=name, workflow_id=final_id, env=use_env)
 
 
-def resolve_id(key: str, workflow_id: Optional[str] = None) -> str:
+def resolve_id(key: str, workflow_id: Optional[str] = None, env_override: Optional[str] = None) -> str:
     """仅取 workflow_id 的便捷方法。"""
-    return resolve(key, workflow_id=workflow_id).workflow_id
+    return resolve(key, workflow_id=workflow_id, env_override=env_override).workflow_id
 
 
 def describe_registry() -> str:
@@ -233,6 +275,7 @@ def log_registry_once() -> None:
 
 def reset_cache_for_tests() -> None:
     """清空运行时配置缓存与日志标记（仅供单测使用）。"""
-    global _RUNTIME_CONFIG_CACHE, _REGISTRY_LOGGED
+    global _RUNTIME_CONFIG_CACHE, _REGISTRY_LOGGED, _LAST_RESOLVED_ENV
     _RUNTIME_CONFIG_CACHE = None
     _REGISTRY_LOGGED = False
+    _LAST_RESOLVED_ENV = None

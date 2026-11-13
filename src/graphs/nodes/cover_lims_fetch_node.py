@@ -83,7 +83,7 @@ def cover_lims_fetch_node(
 
     logger.info(f"LIMS 封面获取开始, reportNo={report_no}, reportCode={mapped_code}")
     # 重试/超时/缓存统一在 LIMS 出口（_workflow_runner）完成，节点内不再重复重试
-    result: Dict[str, Any] = fetch_cover(mapped_code)
+    result: Dict[str, Any] = fetch_cover(mapped_code, lims_env=state.limsEnv)
 
     elapsed_ms: int = int((time.time() - started_at) * 1000)
     status: str = str(result.get("status") or "error")

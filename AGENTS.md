@@ -13,21 +13,25 @@
   - 未设置、`prod` / `PROD` / `production`（任意大小写）、空串 → **prod**（`lims_http_request_prod_v1`，默认）
   - `test` / `TEST`（任意大小写） → test（`lims_http_request_test_v1`）
   - 其它未知值 → 回退 prod 并打印 ERROR 日志
-- **配置位置（按优先级，三选一）**：
-  1. 环境变量 `LIMS_ENV`（推荐；部署配置里改，重启生效）
-  2. `assets/runtime_env.json`：`{"LIMS_ENV": "test"}`（仓库内小文件，本地/临时切换最方便；必须放在 config/ 之外，否则会被大模型配置校验当作 llm_cfg 扫描）
-  3. 缺省值 prod（无需任何配置）
+- **环境来源优先级（高 -> 低，方案 C）**：
+  1. **工作流入参 `limsEnv`**（请求级，随本次调用生效；由 `input_validate` 节点解析后写入 `limsEnvResolved` 并随输出返回）
+  2. 环境变量 `LIMS_ENV`（部署配置里改，重启生效）
+  3. `assets/runtime_env.json`：`{"LIMS_ENV": "test"}`（仓库内小文件，本地/临时切换最方便；必须放在 config/ 之外，否则会被大模型配置校验当作 llm_cfg 扫描）
+  4. 缺省值 prod（无需任何配置）
+  - **入参为空（`None`/空串/纯空格）时完全回退第 2~4 项**，行为与改造前一致；非法取值按 prod 处理并记 ERROR（与 `LIMS_ENV` 语义一致）
+- **入参如何流转到取数（方案 C 显式透传）**：`GraphInput.limsEnv` → `input_validate`（解析出 `limsEnvResolved` 留痕）→ 4 个 LIMS 取数节点 Input 各自带 `limsEnv` → `_lims_system_helper.fetch_cover / fetch_instruments_detail / fetch_standards_detail / fetch_report_seal(..., lims_env=...)` → `_call_lims_workflow(..., lims_env=...)` → `_coze_workflows.resolve("lims", env_override=lims_env)`。**不使用全局变量/环境变量写入方式**（避免并发串环境）
 - **workflow_id 覆盖优先级**：调用方显式传入 > 环境变量（`LIMS_TEST_WORKFLOW_ID`、`LIMS_PROD_WORKFLOW_ID`、`QUALIF_LYNAME_MAPPING_WORKFLOW_ID`、`QUALIF_SCOPE_WORKFLOW_ID`、`CODING_RULE_WORKFLOW_ID`） > `assets/runtime_env.json` 同名键 > 注册表内置默认值
-- **缓存与环境隔离**：`_workflow_runner._cache_key` 含 workflow_id，切环境不会命中另一环境缓存；环境在模块 import 时解析，切换需重启进程（或调用 `clear_lims_cache()` 清结果缓存）
-- **启动自检**：首次取数时 `log_registry_once()` 打印 `LIMS_ENV=<env> | lims=<name>(<id>) | ...`，线上排查"走错环境/取到空数据"先看该行日志
-- **当前仓库配置**：`assets/runtime_env.json` 已设为 `{"LIMS_ENV": "test"}`（本地/开发默认打测试 LIMS）；生产部署必须用环境变量 `LIMS_ENV=prod` 覆盖（环境变量优先级高于该文件）
+- **共用工作流不受影响**：`lyname_mapping` / `qualification` / `number_rules` 为 `multi_env=False`，`limsEnv` 对它们无效（始终走 prod 侧定义）
+- **缓存与环境隔离**：`_workflow_runner._cache_key` 含 workflow_id，切环境不会命中另一环境缓存；`_lims_system_helper._sync_cache_on_env_change` 在检测到生效环境变化时额外清一次结果缓存（防御：两环境被覆盖成同一 workflow_id 的场景）
+- **启动自检**：首次取数时 `log_registry_once()` 打印 `LIMS_ENV=<env> | lims=<name>(<id>) | ...`；环境发生切换时 `_mark_resolved_env()` 会重置该「只打一次」标记，保证切环境后重新打印，线上排查"走错环境/取到空数据"先看该行日志
+- **当前仓库配置**：`assets/runtime_env.json` 已设为 `{"LIMS_ENV": "test"}`（本地/开发默认打测试 LIMS）；生产部署建议用环境变量 `LIMS_ENV=prod` 兜底，或由调用方直接传 `limsEnv=prod`
 - **LLM 调用健壮性**（`_llm_helper.py`）：JSON 非法时按「裸引号修复 → 中文引号/尾逗号/单引号键名清洗 → 截断恢复」三层容错，重试轮会追加「只输出合法 JSON」纠正提示；单次调用超时后缩减 60% 时限重试 1 次，仍超时才降级为「待确认」
 
 ## 项目概述
 - **名称**: 检测报告智能审核工作流
 - **功能**: 输入领域名称（lyName，必填）、检测报告文件（reportfiles，必填·份数不限）、检测/试验名称（testName，可空）、原始记录文件数组（orginfiles，可空/多份）、**委托单文件（entrustfiles，`Optional[File]` 单文件，必传）**、**LIMS 系统环境配置（limsEnv，`Optional[str]`，非必填）**（**已删除 hasCover 入参**）；`input_validate` 节点校验：lyName 去空格为空→写 `totalResult`〔未获取到领域名称〕并终止；reportfiles 为空→写 `InvalidRpt`〔`{"status":"1","message":"未获取到报告文件"}`〕、entrustfiles 为空→写 `InvalidEntrust`〔`{"status":"0","message":"未获取到委托单"}`〕，两者不终止，通过后先经 `stage_source_split`（源数据提取）并行分出「报告侧：报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取」与「原始记录侧：原始记录数据提取」两类分支（报告编号多值不再中断流程，按首个编号继续审核并在汇总提示人工确认）；**报告是否有封面由 `cover_extract` 自行判定并覆写 `hasCover`（是/否），开始节点入参值不参与该判断**；两类资料统一存入知识库并抽取结构化数据到数据库（委托单数据改由「委托单数据提取 → 委托单基础数据抽取」从委托单文件全文抽取，不再调用 LIMS 委托单接口）；资料处理完后再统一进入四类审核（基础信息、多源数据、合规性、资质），生成最终审核结论。
 
-- **字段变更（最新）**：开始节点（`GraphInput` + `GlobalState` 入参通道）两项调整 + 一项删除：① **`entrustfiles`** 由「文件数组」改为 **单文件 `Optional[File]`**（只会有一个文件，默认 `None`），并由 `input_validate` 校验——缺失（未传或 url 去空格为空）时写 `InvalidEntrust={"status":"0","message":"未获取到委托单"}`，**不终止流程**；`entrust_basic_extract` 未传文件时透传该标记、不做覆盖；② **`limsEnv`** 改为 **`Optional[str]`（默认 `None`）**，非必填，仅入参留档与画布展示，LIMS 取数环境仍由环境变量 `LIMS_ENV` / `assets/runtime_env.json` 经 `_coze_workflows.resolve_lims_env()` 解析（默认 prod）；③ **删除开始节点入参 `hasCover`**（`GlobalState.hasCover` 保留为内部通道，初值 `None`，由 `cover_extract` 判定后覆写；`ExtractInputsInput`/`OriginInputExtractInput` 中未被消费的 `hasCover` 展示字段、`CoverExtractInput.hasCover` 与 `coverStatus.hasCoverInput` 留痕一并删除）。**注意**：`entrustfiles` 不在 schema 层强制（避免调用方抛错），必传语义由校验节点落地。
+- **字段变更（最新）**：开始节点（`GraphInput` + `GlobalState` 入参通道）两项调整 + 一项删除：① **`entrustfiles`** 由「文件数组」改为 **单文件 `Optional[File]`**（只会有一个文件，默认 `None`），并由 `input_validate` 校验——缺失（未传或 url 去空格为空）时写 `InvalidEntrust={"status":"0","message":"未获取到委托单"}`，**不终止流程**；`entrust_basic_extract` 未传文件时透传该标记、不做覆盖；② **`limsEnv`** 改为 **`Optional[str]`（默认 `None`）**，非必填；**已接入 LIMS 取数环境控制（方案 C）**，优先级为「入参 `limsEnv` > 环境变量 `LIMS_ENV` > `assets/runtime_env.json` > prod」，入参为空时完全回退旧行为，实际生效值写入 `limsEnvResolved` 出参留痕；取数环境由环境变量 `LIMS_ENV` / `assets/runtime_env.json` 经 `_coze_workflows.resolve_lims_env(env_override=limsEnv)` 解析；③ **删除开始节点入参 `hasCover`**（`GlobalState.hasCover` 保留为内部通道，初值 `None`，由 `cover_extract` 判定后覆写；`ExtractInputsInput`/`OriginInputExtractInput` 中未被消费的 `hasCover` 展示字段、`CoverExtractInput.hasCover` 与 `coverStatus.hasCoverInput` 留痕一并删除）。**注意**：`entrustfiles` 不在 schema 层强制（避免调用方抛错），必传语义由校验节点落地。
 - **字段新增**：输出变量新增 **`InvalidEntrust`**（委托单有效性标记，顶层，与 `InvalidRpt`/`InvalidOrigin` 并列）：`{"status":"0","message":"正常"}` 正常；`{"status":"1","message":"未获取到委托单文件"}` 未获取到委托单（LIMS 接口调用失败 status=error、或接口未返回任何委托单数据）；`{"status":"2","message":"委托单无效"}` 有返回数据但不可用（数据全空、字段全为占位符，或缺少 4 个必填字段（工程名称 `engNameNew` / 委托单位 `entrustUnit` / 委托日期 `entrustDate` / 检测项目 `parName`）任一；委托单编号不参与判定，`-`/`无`/`null` 等占位符视为空）。无效时 `entrust_consistency`（基础信息 5 项 + 检测项目参数 2 项）与 `stage_multi_entrust_sync`（样品信息 10 项）**跳过审核**，输出 `{"status":"","skipped":true,"skippedReason":"委托单无效，跳过审核","details":[]}`（汇总显示「跳过」，不计问题、不计待确认），其余节点照常执行。
 - **有效性短路规则（最新）**：`InvalidRpt.status∈{1,2}`（1=未获取到报告文件、2=报告文件无效，由 `input_validate`/`report_extract_group` 在 **三侧抽取汇聚（validity_filter）之前**定稿，`format_audit` 仅沿用上游 `1` 态兜底 `0`/`2`）时，仅保留 `originContextAudit`/`originDateAudit`/`originTepAudit` 三个原始记录侧维度，其余维度全部跳过；`InvalidOrigin` 不可用（`status=1` 未获取到原始记录；或 `status=0` 但 `fileItem` 全部 `itemStatus=1`）时，多源数据审核分组全部节点 + `origin_format_audit` 跳过（原始记录有效性判定由 `aux_structured_extract` 逐份落盘 `valid`/`validReason`、`record_extract_group` 汇聚产出）；fileItem 粒度的部分无效只跳过对应文件。**对外 `*Audit` 变量格式完全不变**（不增加 `skipped` 等属性）：被跳过维度由 `validity_shortcut` 统一改写为 `{"label":...,"status":"","details":[]}` 空结论，`summary_audit` 展示为「未执行」（不计通过/不通过/待确认）。实现路径：`report_extract_group`/`record_extract_group` 产出标记 → `validity_filter`（三侧抽取汇聚之后，清空不参与审核的输入、剔除无效 fileItem）→ 四类分组照常执行（空输入自然产出空/通过结论）→ `validity_shortcut`（四组汇聚之后收口空结论、剔除无效 fileItem）→ `evidence_guard`。
 - **字段改名**：输出变量 `InvalidOrg` 已更名为 **`InvalidOrigin`**（`GlobalState` / `GraphOutput` / `OriginFormatAuditOutput` / `summary_audit` / `output_group` 及全部测试同步，语义不变：原始记录有效性标记，取值结构完全一致）；对外调用方请按 `InvalidOrigin` 取值。
@@ -1266,11 +1270,20 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **处数口径**：合并层 `_claim_places` 优先取上游条目 summary 的「发现/共 N 处」作为该类处数，避免明细文本内嵌「；」时按分隔符重复计数（如单条「批准人员为空；全文另一处为王工」曾被算成 2 处）。
 - **验证**：`pytest src/tests` **652 项全通过**；`test_run` 端到端 `rptContextAudit` 固定 13 行（命中行明细 + 其余「未发现/通过」）、`status=不通过`，`totalResult` 处数与命中明细一致。
 
+### limsEnv 接管 LIMS 取数环境（方案 C：显式透传 + 兜底 + 留痕）
+- **目标**：把开始节点入参 `limsEnv` 变为 LIMS 取数环境的**最高优先级**来源，实现「同一次运行可指定测试/生产」，且不改变未传参时的既有行为。
+- **优先级**：`入参 limsEnv` > 环境变量 `LIMS_ENV` > `assets/runtime_env.json` > `prod`。入参为 `None`/空串/纯空格时完全回退后三项；非法值按 `prod` 处理并打 ERROR（沿用 `_normalize_env` 语义）。
+- **`_coze_workflows.py`**：`resolve_lims_env(env_override=None)` 与 `resolve(key, workflow_id=None, env_override=None)` 新增 `env_override`；新增 `_normalize_env()`（归一化 test/prod/production/未知值）与 `_mark_resolved_env()`（记录最近环境，环境变化时重置 `_REGISTRY_LOGGED`，使 `log_registry_once()` 切环境后重新打印注册表摘要）。
+- **`_lims_system_helper.py`**：`_call_lims_workflow(..., lims_env=None)` 及 `fetch_instruments` / `fetch_instruments_detail` / `fetch_standards` / `fetch_standards_detail` / `fetch_entrust` / `fetch_entrust_detail` / `fetch_cover` / `fetch_report_seal` 末尾统一新增 `lims_env: Optional[str] = None` 并透传；`_sync_cache_on_env_change(env)` 在生效环境变化时清一次工作流结果缓存（防御两环境被覆盖成同一 workflow_id）。
+- **`state.py`**：`GraphInput.limsEnv` / `GlobalState.limsEnv` 描述更新；`GlobalState` 与 `GraphOutput` 新增 `limsEnvResolved`（实际生效环境留痕）；`InputValidateInput.limsEnv`、`InputValidateOutput.limsEnvResolved`、`LimsFetchInstrumentInput.limsEnv`、`LimsFetchStandardInput.limsEnv`、`CoverLimsFetchInput.limsEnv`、`ReportSealFetchInput.limsEnv` 新增。
+- **节点**：`input_validate` 用 `resolve_lims_env(env_override=state.limsEnv)` 产出 `limsEnvResolved`（同时覆盖「校验不通过直接终止」的分支，保证任何出口都有该字段）；`cover_lims_fetch` / `lims_fetch_instrument` / `lims_fetch_standard` / `report_seal_fetch` 从 `state.limsEnv` 取值传入 helper。
+- **不影响**：`lyname_mapping` / `qualification` / `number_rules`（`multi_env=False`）与导入期常量（`coding_rule_fetch:24`、`qualif_scope_fetch:20`）保持原样。
+- **验证**：`pytest src/tests` **712 项全通过**（新增 6 项：入参优先 / 入参空回退 / 非法值回退 prod / helper 透传 workflow_id / GraphOutput 含 limsEnvResolved / input_validate 留痕）；`test_run` 三跑——`limsEnv=prod` → `limsEnvResolved=prod`，`limsEnv=null` → `test`（取自 runtime_env.json），`limsEnv=test` 全链路 → `test`。
 ### 开始节点入参调整（entrustfiles 单文件必传 / limsEnv 可空 / 删除 hasCover）
 - **`entrustfiles`**：由 `EntrustFileList`（`Annotated[List[File], BeforeValidator(...)]`）改为 **`Optional[File]`**（只会有 1 个文件，默认 `None`），`GlobalState` 同步改类型；数组归一别名 `EntrustFileList` 删除（`_coerce_report_file_list` 保留给 `reportfiles`）。
 - **`input_validate`**：新增委托单文件校验——`entrustfiles is None` 或 `url` 去空格为空 → 写 `InvalidEntrust={"status":"0","message":"未获取到委托单"}`（按需求指定 status=0），**不终止流程**（与 reportfiles 缺失同模式）；输出模型新增 `InvalidEntrust` 字段。
 - **`entrust_fetch`**：`EntrustFetchInput` 新增 `InvalidEntrust` 入参；LIMS 判定为 status=1 且上游已标记「未获取到委托单」时沿用上游文案（`_upstream_missing_entrust_flag` / `_flag_status`），否则原行为不变。
-- **`limsEnv`**：改为 `Optional[str]`（默认 `None`），非必填、不参与校验；LIMS 取数环境仍由 `LIMS_ENV` / `assets/runtime_env.json` 解析（默认 prod）。
+- **`limsEnv`**：`Optional[str]`（默认 `None`），非必填、不参与校验；**现已生效**（方案 C）——作为 LIMS 取数环境的最高优先级来源，见上文「环境来源优先级」。`input_validate` 解析出实际生效值写入 `limsEnvResolved`（`GlobalState` + `GraphOutput` 双通道留痕），4 个 LIMS 取数节点通过各自 Input 的 `limsEnv` 显式透传到 `_lims_system_helper`。
 - **删除 `hasCover`**：仅删开始节点入参（`GraphInput`）与失效留痕字段（`ExtractInputsInput.hasCover`、`OriginInputExtractInput.hasCover`、`CoverExtractInput.hasCover`、`coverStatus.hasCoverInput`）；`GlobalState.hasCover` 保留为内部通道（初值 `None`，由 `cover_extract` 覆写），`cover_lims_fetch` / `doc_slice` / `format_audit` 逻辑零改动。
 - **验证**：`pyright` 0 error；`pytest src/tests` **654 项全通过**（+2：委托单缺失标记、entrust_fetch 沿用上游标记）；`test_run` 双跑——传 `entrustfiles` 时 `InvalidEntrust=""`，未传时 `InvalidEntrust={"status":"0","message":"未获取到委托单"}`。
 

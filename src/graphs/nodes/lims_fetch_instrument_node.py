@@ -301,7 +301,9 @@ def lims_fetch_instrument_node(
 
     logger.info(f"仪器获取(LIMS)，检测日期: {check_date}, 仪器编号: {equipment_codes}")
 
-    detail: Dict[str, Any] = fetch_instruments_detail(check_date=check_date, equipment_codes=equipment_codes)
+    detail: Dict[str, Any] = fetch_instruments_detail(
+        check_date=check_date, equipment_codes=equipment_codes, lims_env=state.limsEnv
+    )
     raw_instruments: Any = detail.get("data")
     instruments: List[Dict[str, Any]] = []
     if isinstance(raw_instruments, list):

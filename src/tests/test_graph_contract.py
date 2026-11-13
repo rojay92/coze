@@ -227,6 +227,8 @@ def test_graph_output_fields_have_producer() -> None:
     assert "output_group" in nodes
     # 汇总节点负责产出顶层字段（InvalidEntrust 由委托单获取(LIMS) 节点产出）
     produced = {"totalResult", "InvalidRpt", "InvalidOrigin", "InvalidEntrust"}
+    # 入参校验节点负责产出本次请求实际生效的 LIMS 环境
+    produced |= {"limsEnvResolved"}
     # 输出分组节点负责产出三个分组字段
     produced |= {"rptReview", "originReview", "entrustReview"}
     missing = output_fields - produced

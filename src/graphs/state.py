@@ -118,7 +118,8 @@ class GlobalState(BaseModel):
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
     entrustfiles: Optional[File] = Field(default=None, description="委托单文件（工作流输入参数，单文件；必传语义由入参校验节点强制，缺失时不终止流程但写入 InvalidEntrust=「未获取到委托单」）")
-    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（工作流输入参数，非必填，默认 None）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（工作流输入参数，非必填，默认 None）：如 test=测试环境 / prod=生产环境；**生效优先级：本入参 > 环境变量 LIMS_ENV > assets/runtime_env.json > prod**，为空时完全回退环境变量链路")
+    limsEnvResolved: str = Field(default="", description="本次请求实际生效的 LIMS 环境（test / prod），由入参校验节点解析 limsEnv 后写入并透传到工作流输出，便于排查实际走了测试还是生产接口")
     inputValid: bool = Field(default=True, description="入参校验是否通过（仅 lyName 去空格非空 为通过；reportfiles 缺失写入 InvalidRpt、entrustfiles 缺失写入 InvalidEntrust，两者均不终止流程）；仅用于图内条件边路由，不对外输出")
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行按「detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期」取值链从 reportData 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
@@ -223,7 +224,7 @@ class GraphInput(BaseModel):
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（必填；一份报告可拆成多份文件上传，按上传顺序拼接；缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
     entrustfiles: Optional[File] = Field(default=None, description="委托单文件（**必传**，单文件；缺失由入参校验节点写入 InvalidEntrust=「未获取到委托单」并继续流程）")
-    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（**非必填**，字符串，默认 None）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（**非必填**，字符串，默认 None）：如 test=测试环境 / prod=生产环境；**生效优先级：本入参 > 环境变量 LIMS_ENV > assets/runtime_env.json > prod**（入参为空时完全回退环境变量链路），生效值由入参校验节点解析后写入 limsEnvResolved 并随输出返回；非法取值按 prod 处理并记 ERROR 日志")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
 
@@ -244,6 +245,7 @@ class GraphOutput(BaseModel):
     rptReview: RptReviewGroup = Field(default_factory=RptReviewGroup, description="报告审核分组（报告侧全部审核结果）")
     originReview: OriginReviewGroup = Field(default_factory=OriginReviewGroup, description="原始记录审核分组（原始记录侧全部审核结果）")
     entrustReview: EntrustReviewGroup = Field(default_factory=EntrustReviewGroup, description="委托单审核分组（委托单侧全部审核结果）")
+    limsEnvResolved: str = Field(default="", description="本次请求实际生效的 LIMS 环境（test / prod）：由入参校验节点按「入参 limsEnv > 环境变量 LIMS_ENV > assets/runtime_env.json > prod」解析后写入，用于确认本次取数走的是测试还是生产接口")
 
 
 # ---------------- 节点独立出入参定义 ----------------
@@ -253,6 +255,7 @@ class InputValidateInput(BaseModel):
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：仅校验数组是否为空；不再限制份数上限与单份文件 url）")
     entrustfiles: Optional[File] = Field(default=None, description="委托单文件（用于入参校验：是否传入且 url 去空格非空；单文件）")
     lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验：去空格后是否为空）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（本节点据此解析本次请求实际生效的取数环境，并写入 limsEnvResolved 留痕）")
 
 
 class InputValidateOutput(BaseModel):
@@ -261,6 +264,7 @@ class InputValidateOutput(BaseModel):
     InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"1\",\"message\":\"未获取到报告文件\"}，status 取值：0=正常 / 1=未获取到报告文件 / 2=报告文件无效），空串表示该项通过")
     InvalidEntrust: str = Field(default="", description="委托单文件为空时写入的委托单有效性标记（JSON 字符串：{\"status\":\"0\",\"message\":\"未获取到委托单\"}），空串表示该项通过")
     totalResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
+    limsEnvResolved: str = Field(default="", description="本次请求实际生效的 LIMS 环境（test / prod）：按「入参 limsEnv > 环境变量 LIMS_ENV > assets/runtime_env.json > prod」解析，供全部 LIMS 取数节点与工作流输出共用")
 
 
 class StagePassOutput(BaseModel):
@@ -317,6 +321,7 @@ class LimsFetchInstrumentInput(BaseModel):
     """仪器获取(LIMS)节点输入"""
     checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自报告仪器数据组装节点的 checkDate（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期）")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表，来自报告仪器数据组装节点的 equipmentCodes（报告 equipment[].no 去重）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 环境（工作流入参，为空则回退环境变量链路），决定调用 lims_http_request_test_v1 还是 lims_http_request_prod_v1")
 
 
 class LimsFetchInstrumentOutput(BaseModel):
@@ -328,6 +333,7 @@ class LimsFetchStandardInput(BaseModel):
     """标准数据获取(LIMS)节点输入"""
     checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD，由报告标准数据组装节点按 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期 取值链从 reportData 归一产出）")
     standardCodes: List[str] = Field(default=[], description="标准编号列表（由报告标准数据组装节点从报告标准数组提取，去重保序）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 环境（工作流入参，为空则回退环境变量链路），决定调用 lims_http_request_test_v1 还是 lims_http_request_prod_v1")
 
 
 class LimsFetchStandardOutput(BaseModel):
@@ -393,6 +399,7 @@ class CoverLimsFetchInput(BaseModel):
     """LIMS 封面获取节点输入"""
     reportNo: str = Field(default="", description="报告编号（来自上游编号抽取节点 number_extract，节点内映射为 LIMS 请求体 reportCode）")
     hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：取值为报告封面抽取节点的判定结果；为否时直接跳过，不调用 LIMS 封面接口")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 环境（工作流入参，为空则回退环境变量链路），决定调用 lims_http_request_test_v1 还是 lims_http_request_prod_v1")
 
 
 class CoverLimsFetchOutput(BaseModel):
@@ -404,6 +411,7 @@ class CoverLimsFetchOutput(BaseModel):
 class ReportSealFetchInput(BaseModel):
     """报告印章获取(LIMS)节点输入"""
     reportNoData: dict = Field(default={}, description="报告侧编号抽取结果对象（reportNo/entrustNo/taskNo/sampleNo，由 number_extract 产出）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 环境（工作流入参，为空则回退环境变量链路），决定调用 lims_http_request_test_v1 还是 lims_http_request_prod_v1")
 
 
 class ReportSealFetchOutput(BaseModel):

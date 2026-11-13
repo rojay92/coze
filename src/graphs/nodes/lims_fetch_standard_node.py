@@ -154,7 +154,7 @@ def lims_fetch_standard_node(
         return LimsFetchStandardOutput(rptStdAudit=json.dumps(payload, ensure_ascii=False))
 
     logger.info(f"标准数据获取(LIMS)，检测日期: {check_date}, 标准数: {len(std_codes)}")
-    detail: Dict[str, Any] = fetch_standards_detail(check_date, std_codes)
+    detail: Dict[str, Any] = fetch_standards_detail(check_date, std_codes, lims_env=state.limsEnv)
     raw_standards: Any = detail.get("data")
     standards: List[Dict[str, Any]] = []
     if isinstance(raw_standards, list):
