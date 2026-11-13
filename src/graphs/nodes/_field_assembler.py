@@ -113,7 +113,7 @@ USER_TITLE_LABELS = ("职称", "技术职称")
 USER_POST_LABELS = ("岗位", "职务")
 
 STANDARD_CODE_RE = re.compile(
-    r"(?:GB|GBJ|JGJ|CJJ|CECS|DBJ|DB|JC|JG|TB|SL|HG|YB|SH|CJ|HJ|AQ|DL|JTG|T/CECS|T/CBDA)"
+    r"(?:T/CECS|T/CBDA|GBZ|GBJ|GB|JGJ|JGT|JTG|JTS|JT|JG|CECS|CJJ|CJ|DBJ|DB|JC|TBT|TB|SL|HG|YB|SH|HJ|AQ|DL|SY|YS|QB|FZ|NY|LY|WS|YY|GA|ISO)"
     r"\s*/?\s*T?\s*\d+(?:\.\d+)?\s*[-—~]\s*\d{2,4}",
     re.IGNORECASE,
 )

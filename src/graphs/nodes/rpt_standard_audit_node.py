@@ -339,16 +339,10 @@ def _judg_payload(rpt_judg: str, org_judg: str) -> Dict[str, Any]:
     same: bool
     note: str
     same, note = basis_equal(org_judg, rpt_judg)
-    if same and any(str(row.get("subStatus", "")) == _SUB_DIFF for row in rows):
-        rows = [
-            {
-                "rptReviewValue": "、".join(rpt_vals),
-                "originReviewValue": "、".join(org_vals),
-                "subStatus": _SUB_SAME,
-                "summary": str(note or "报告与该份原始记录的判定依据标准一致"),
-            }
-        ]
-    elif same and note and len(rows) == 1:
+    # 两侧都有判定依据时，逐条明细按标准号对齐后的差异（仅一侧引用）就是真实缺失，
+    # 绝不能用「整体一致」收敛成一条一致明细，否则「原始记录 2 条 / 报告 1 条」会被漏审。
+    # 仅当逐条明细本身只有 1 条且一致时，用整体比对说明补充 summary。
+    if same and note and len(rows) == 1 and str(rows[0].get("subStatus", "")) == _SUB_SAME:
         rows[0]["summary"] = str(note)
     return _item(rows)
 

@@ -8,11 +8,13 @@
 import re
 from typing import Any, Dict, List, Tuple
 
-# 标准编号（含年代号），如 GB 50204-2015 / JGJ/T 23-2011
+# 标准编号（含年代号），如 GB 50204-2015 / JGJ/T 23-2011 / JT/T 523-2022
+# 说明：标准前缀繁多（GB、GBZ、GBJ、JGJ、JTG、JTS、JT、CJJ、CECS、TB、SL、DL、HG、SN、DB、ISO…），
+# 用白名单枚举迟早会漏（例如漏掉 JT 类交通行业标准），一旦漏识别，两侧编号集合会"假相等"，
+# 把「一侧多一条标准」误判成一致。故改为通用「2-6 位字母前缀 + 可选 /T」，并要求带 4 位年代号压误匹配。
+# 编号内部允许空白，兼容 PDF 折行/断字（如「523-2 022」）。
 STD_CODE_RE = re.compile(
-    r"((?:GB|GBZ|JGJ|JTG|JTS|CECS|JC|CJ|SL|TB|YB|HG|SN|DB|DBJ|HJ|AQ|ISO)"
-    r"(?:/[A-Z]+)?\s*\d+(?:\.\d+)*\s*[-—–－]\s*\d{4})",
-    re.IGNORECASE,
+    r"([A-Za-z]{2,6}(?:\s*/\s*[A-Za-z]{1,3})?\s*\d+(?:\.\d+)*\s*[-—–－]\s*\d(?:\s*\d){3})"
 )
 
 # 「检测依据」章节：标题行最大长度，避免把整段正文当标题
@@ -48,6 +50,10 @@ CODE_KEYS: Tuple[str, ...] = ("code", "codeNo", "stdCode", "编号", "标准编�
 NAME_KEYS: Tuple[str, ...] = ("name", "stdName", "标准名称", "name_cn", "title")
 
 MAX_BASIS_ITEMS = 20
+
+# 判定依据折行续接：上一行以这些分隔符结尾时，认为依据未写完，继续取下一行（最多 3 行）
+WRAP_TAIL_CHARS: Tuple[str, ...] = ("、", "，", ",", "；", ";", "/", "及", "和")
+MAX_WRAP_LINES = 3
 
 
 def normalize_code(code: str) -> str:
@@ -176,15 +182,42 @@ def _structured_basis(raw: Any) -> List[str]:
     return items
 
 
+def _judg_segments(text: str, label: str) -> List[str]:
+    """取「标签：值」段，支持被 PDF 折行的多标准续接
+
+    仅当上一行以分隔符（、，；/ 及 和）结尾时才续接下一行，避免把无关内容并进判定依据。
+    """
+    segments: List[str] = []
+    lines: List[str] = str(text or "").splitlines()
+    pattern = re.compile(label + r"\s*[:：]?\s*(.*)$")
+    for index, raw in enumerate(lines):
+        matched = pattern.search(raw)
+        if not matched:
+            continue
+        segment: str = (matched.group(1) or "")[:200]
+        pointer: int = index
+        while (
+            segment.rstrip().endswith(WRAP_TAIL_CHARS)
+            and pointer + 1 < len(lines)
+            and pointer - index + 1 < MAX_WRAP_LINES
+            and len(segment) < 160
+        ):
+            nxt: str = lines[pointer + 1].strip()
+            if not nxt or JUDG_CUT_RE.match(nxt):
+                break
+            pointer += 1
+            segment = f"{segment}{nxt}"
+        segments.append(segment)
+    return segments
+
+
 def judg_basis_from_text(text: str) -> List[str]:
     """从正文「判定依据/评定依据/验收依据…」标签处抽取，编号优先，其次标签行的原始描述"""
     if not text:
         return []
     items: List[str] = []
     for label in JUDG_LABELS:
-        pattern = re.compile(label + r"\s*[:：]?\s*([^\n]{0,160})")
-        for match in pattern.finditer(text):
-            segment: str = match.group(1)
+        for segment in _judg_segments(text, label):
             cut = JUDG_CUT_RE.search(segment)
             if cut:
                 segment = segment[: cut.start()]
@@ -236,6 +269,14 @@ def basis_equal(org_basis: str, rpt_basis: str) -> Tuple[bool, str]:
         rpt_base = {code.split("-")[0] for code in rpt_set}
         if org_base == rpt_base:
             return False, "原始记录与报告判定依据标准版本不同（年代号不一致）"
+        # 一侧编号集合是另一侧的真子集：属于「多/少一条标准」，必须判不一致并写明缺哪条，
+        # 不能被文本相似度或集合覆盖关系「收敛成一致」（否则缺失标准会被漏审）。
+        if rpt_set < org_set:
+            missing: List[str] = [display_code(code) for code in sorted(org_set - rpt_set)]
+            return False, f"原始记录比报告多出判定依据标准（{'、'.join(missing)}），报告未引用"
+        if org_set < rpt_set:
+            extra: List[str] = [display_code(code) for code in sorted(rpt_set - org_set)]
+            return False, f"报告比原始记录多出判定依据标准（{'、'.join(extra)}），原始记录未引用"
         return False, "原始记录与报告判定依据不一致"
 
     if org_text and rpt_text:
