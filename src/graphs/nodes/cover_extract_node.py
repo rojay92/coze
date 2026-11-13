@@ -1,6 +1,14 @@
-"""报告封面抽取节点：基于报告首页片段自行判定是否含封面并抽取封面字段，独立于基础信息抽取与编号抽取并行执行。"""
+"""报告封面抽取节点：按页证据择优送模，自行判定是否含封面并抽取封面字段
+
+与报告编号抽取 / 报告基础数据抽取并列执行。判定链路（相比「首 3000 字一次盲判」更稳）：
+1. `_cover_detect_helper` 按「【第N页】」切页，仅扫描文首若干页，逐页给出正/负向证据与分值；
+2. 取分值最高的页作为首选片段送模（目录页/声明页/正文数据表会被负向证据压低）；
+3. 模型结论与规则结论互校：模型说有、规则明确说无（或字段全空）→ 换次优候选页二次复核；
+   模型说无、规则明确说有（标题独立成行等）→ 同样二次复核；
+4. 复核后仍冲突或无法判定 → 按「有封面」保守处理，宁可多审不漏审，并留痕 `hasCoverSource`。
+"""
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -9,11 +17,20 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import CoverExtractInput, CoverExtractOutput
 from graphs.nodes._llm_helper import call_review_llm
 from graphs.nodes._knowledge_helper import resolve_document_text
+from graphs.nodes._cover_detect_helper import (
+    MAX_CANDIDATES,
+    PAGE_TEXT_LIMIT,
+    VERDICT_COVER,
+    decide_verdict,
+    extract_head_fields,
+    pick_candidates,
+    rule_verdict,
+)
 
 logger = logging.getLogger(__name__)
 
-# 封面输入片段长度（封面位于首页，截取开头即可，降低 token 与噪声）
-_COVER_TEXT_LIMIT: int = 3000
+# 无页标记时的兜底片段长度
+_COVER_TEXT_LIMIT: int = PAGE_TEXT_LIMIT
 
 # 抽取字段（与提示词输出字段一致）
 _COVER_FIELDS: tuple = (
@@ -73,7 +90,7 @@ def _build_cover_data(result: Dict[str, Any]) -> Dict[str, Any]:
 
     if not is_cover:
         if not cover.get("coverMessage"):
-            cover["coverMessage"] = "首页未识别到检测报告封面特征"
+            cover["coverMessage"] = "该片段未识别到检测报告封面特征"
         return cover
 
     for key in _COVER_FIELDS:
@@ -92,6 +109,19 @@ def _count_fields(cover: Dict[str, Any]) -> int:
     return len([k for k in cover.keys() if k not in ("isCover", "coverMessage")])
 
 
+def _merge_cover(primary: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    """合并两次抽取结果：已有非空字段优先，缺失字段由复核结果补齐"""
+    merged: Dict[str, Any] = dict(primary)
+    for key in _COVER_FIELDS:
+        if _safe_str(merged.get(key)).strip():
+            continue
+        value = _safe_str(extra.get(key)).strip()
+        if value:
+            merged[key] = value
+    merged["isCover"] = True
+    return merged
+
+
 def _fallback_output(reason: str, status: str) -> CoverExtractOutput:
     """无法判定（文本缺失/模型异常/非法JSON）时的兜底：按「有封面」保守处理，宁可多审不漏审"""
     return CoverExtractOutput(
@@ -107,12 +137,122 @@ def _fallback_output(reason: str, status: str) -> CoverExtractOutput:
     )
 
 
+def _fill_head_fields(cover: Dict[str, Any], text: str) -> Dict[str, str]:
+    """用文首标题块规则回填模型漏抽的封面字段
+
+    只在「确认有封面」时调用，且只补模型没给出的键——避免出现「判有封面但字段全空」，
+    使下游封面审核拿到可比对的值，而不是整表无法比对。
+    """
+    head_fields: Dict[str, str] = extract_head_fields(text)
+    filled: Dict[str, str] = {}
+    for key, value in head_fields.items():
+        if key not in _COVER_FIELDS:
+            continue
+        if _safe_str(cover.get(key)).strip():
+            continue
+        cover[key] = value
+        filled[key] = value
+    return filled
+
+
+def _evidence_of(scored: Dict[str, Any], verdict: str, reason: str) -> Dict[str, Any]:
+    """把规则打分整理成可留痕的判定证据（便于回溯每一次封面判定的依据）"""
+    return {
+        "candidatePage": scored.get("page"),
+        "ruleScore": scored.get("score"),
+        "ruleVerdict": verdict,
+        "positives": list(scored.get("positives") or []),
+        "negatives": list(scored.get("negatives") or []),
+        "reason": reason,
+    }
+
+
+def _recheck_once(
+    ctx: Context, config: RunnableConfig, candidate: Dict[str, Any]
+) -> Dict[str, Any]:
+    """用次优候选页做二次复核：失败不抛异常（复核只是增强，不阻断主流程）"""
+    page_text = _safe_str(candidate.get("text")).strip()
+    if not page_text:
+        return {}
+    try:
+        raw: Any = call_review_llm(ctx, config, {"reportText": page_text})
+    except Exception as e:  # 复核失败沿用首次结论
+        logger.warning(f"封面判定复核调用失败，沿用首次结论: {e}")
+        return {}
+    if not isinstance(raw, dict) or raw.get("raw"):
+        logger.warning(f"封面判定复核未返回有效JSON: {_safe_str(raw)[:200]}")
+        return {}
+    return raw
+
+
+def _apply_recheck(
+    ctx: Context,
+    config: RunnableConfig,
+    candidates: List[Dict[str, Any]],
+    first_cover: Dict[str, Any],
+    first_is_cover: bool,
+    verdict: str,
+) -> Dict[str, Any]:
+    """执行二次复核并给出最终结论
+
+    冲突处置原则：**漏审风险优先**——只要出现过「有封面」结论，或规则证据强烈指向封面，
+    最终就按有封面处理（封面审核最多是多看一眼，漏审则是直接跳过一整类审核项）。
+    """
+    second: Dict[str, Any] = candidates[1] if len(candidates) > 1 else {}
+    second_raw: Dict[str, Any] = _recheck_once(ctx, config, second) if second else {}
+    second_cover: Dict[str, Any] = _build_cover_data(second_raw) if second_raw else {}
+    second_is_cover: bool = bool(second_cover.get("isCover"))
+    second_fields: int = _count_fields(second_cover)
+    info: Dict[str, Any] = {
+        "page": second.get("page"),
+        "isCover": second_is_cover,
+        "fieldCount": second_fields,
+    }
+
+    if second_is_cover:
+        merged: Dict[str, Any] = _merge_cover(first_cover, second_cover)
+        return {
+            "isCover": True,
+            "cover": merged,
+            "fieldCount": _count_fields(merged),
+            "source": "model_recheck",
+            "message": "首次判定与复核结论不一致，复核候选页判定为封面，按有封面处理",
+            "recheck": info,
+        }
+    if first_is_cover:
+        return {
+            "isCover": True,
+            "cover": dict(first_cover),
+            "fieldCount": _count_fields(first_cover),
+            "source": "model_recheck",
+            "message": "复核未复现封面特征，按有封面保守处理（漏审风险优先）",
+            "recheck": info,
+        }
+    if verdict == VERDICT_COVER:
+        return {
+            "isCover": True,
+            "cover": {"isCover": True, "coverMessage": "规则证据指向封面（大模型两次未确认）"},
+            "fieldCount": 0,
+            "source": "rule_confirmed",
+            "message": "模型两次均判无封面，但规则证据强烈指向封面（如报告标题独立成行、编号+机构资质齐备），按有封面保守处理",
+            "recheck": info,
+        }
+    return {
+        "isCover": False,
+        "cover": dict(first_cover),
+        "fieldCount": 0,
+        "source": "model_recheck",
+        "message": "模型两次均判无封面，规则未反对",
+        "recheck": info,
+    }
+
+
 def cover_extract_node(
     state: CoverExtractInput, config: RunnableConfig, runtime: Runtime[Context]
 ) -> CoverExtractOutput:
     """
     title: 报告封面抽取
-    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面**（开始节点已无 hasCover 入参）：取报告首页开头片段（约3000字）调用大模型判断是否为检测报告封面，判定有封面则输出 hasCover=是 并抽取封面上的报告编号/工程名称/委托单位/样品信息/检测类别/签发日期/检测单位等字段；判定无封面则输出 hasCover=否。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。文本缺失/模型异常/非法JSON 时按「有封面」保守处理，不阻断主流程。
+    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面**（开始节点已无 hasCover 入参）：先按「【第N页】」把报告切成页，仅在文首若干页逐页做规则打分（正向：报告标题独立成行/报告编号/机构资质/工程与委托单位/样品信息/签署信息/检测类别；反向：目录页引导线/声明注意事项/正文数据表/正文页码标注），取分值最高的页送大模型判定并抽取封面字段；模型结论与规则结论冲突（模型说有但规则指向正文页、模型说无但规则指向封面）时换次优候选页二次复核，仍冲突或无法判定则按「有封面」保守处理，宁可多审不漏审。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。文本缺失/模型异常/非法JSON 时同样按「有封面」保守处理，不阻断主流程。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -126,56 +266,109 @@ def cover_extract_node(
     )
     if not isinstance(report_text, str):
         report_text = ""
-    head_text: str = report_text[:_COVER_TEXT_LIMIT] if report_text else ""
 
-    if not head_text.strip():
+    if not report_text.strip():
         logger.warning("报告文本为空，无法判定封面，按有封面保守处理")
         return _fallback_output("未获取到报告文本，无法判定是否有封面，按有封面保守处理", "skipped")
 
+    # 逐页打分择优：目录页/声明页/正文数据表会被负向证据压低，封面页被正向证据顶上来
+    picked: Dict[str, Any] = pick_candidates(report_text, MAX_CANDIDATES)
+    candidates: List[Dict[str, Any]] = list(picked.get("candidates") or [])
+    if not candidates:
+        logger.warning("报告未能切出可判定页片段，按有封面保守处理")
+        return _fallback_output("未获取到可判定页片段，无法判定是否有封面，按有封面保守处理", "skipped")
+
+    primary: Dict[str, Any] = candidates[0]
+    head_text: str = _safe_str(primary.get("text")).strip() or report_text[:_COVER_TEXT_LIMIT]
+
     try:
-        raw: Any = call_review_llm(
-            ctx,
-            config,
-            # 提示词不再接收 hasCover：封面判定完全由模型依据首页文本自行完成
-            {"reportText": head_text},
-        )
+        # 提示词不再接收 hasCover：封面判定完全由模型依据片段文本自行完成
+        raw: Any = call_review_llm(ctx, config, {"reportText": head_text})
         if not isinstance(raw, dict) or raw.get("raw"):
-            logger.warning(f"封面抽取未返回有效JSON: {str(raw)[:200]}")
+            logger.warning(f"封面抽取未返回有效JSON: {_safe_str(raw)[:200]}")
             return _fallback_output("封面抽取未返回有效JSON，按有封面保守处理", "error")
 
-        cover = _build_cover_data(raw)
-        field_count = _count_fields(cover)
+        cover: Dict[str, Any] = _build_cover_data(raw)
+        field_count: int = _count_fields(cover)
         is_cover: bool = bool(cover.get("isCover"))
         cover_message: str = _safe_str(cover.get("coverMessage")).strip()
+        verdict: str = rule_verdict(primary)
+        rule_score: int = int(primary.get("score") or 0)
+        evidence: Dict[str, Any] = _evidence_of(primary, verdict, "")
+        message: str = ""
+        source: str = "model"
+
         # 模型自述「不确定」：按有封面保守处理，避免把真实封面漏掉
         uncertain: bool = (not is_cover) and cover_message.startswith(_UNCERTAIN_PREFIX)
         if uncertain:
             is_cover = True
+            message = f"模型判定不确定（{cover_message}），按有封面保守处理"
+            source = "model_uncertain"
+            evidence["reason"] = "模型自述不确定，直接按有封面保守处理"
+        else:
+            decision: Dict[str, Any] = decide_verdict(
+                is_cover, field_count, verdict, rule_score, len(candidates) > 1
+            )
+            evidence["reason"] = _safe_str(decision.get("reason"))
+            action: str = _safe_str(decision.get("action"))
+            if action == "recheck":
+                outcome: Dict[str, Any] = _apply_recheck(
+                    ctx, config, candidates, cover, is_cover, verdict
+                )
+                is_cover = bool(outcome.get("isCover"))
+                cover = dict(outcome.get("cover") or {})
+                field_count = int(outcome.get("fieldCount") or 0)
+                source = _safe_str(outcome.get("source")) or "model_recheck"
+                message = _safe_str(outcome.get("message"))
+                evidence["recheck"] = outcome.get("recheck")
+                evidence["recheckUsed"] = True
+            elif action == "rule_confirm":
+                # 模型判无封面，但文首字段块命中多项封面证据：按有封面保守处理，字段由规则回填
+                is_cover = True
+                source = "rule_confirmed"
+                message = (
+                    "模型判无封面，但文首命中报告标题/编号/机构等多项封面证据，"
+                    "按有封面保守处理（字段由文首标题块规则回填）"
+                )
+                cover = {"isCover": True, "coverMessage": message}
+                field_count = 0
+
+        if is_cover:
             cover["isCover"] = True
+            status_text: str = "ok"
+            if not message:
+                message = "封面抽取完成（节点自行判定为有封面）"
+            # 仅当结论基于首选页时回填（复核页结论不与首选页字段混拼）
+            if source in ("model", "model_uncertain", "rule_confirmed"):
+                filled: Dict[str, str] = _fill_head_fields(cover, head_text)
+                if filled:
+                    field_count = _count_fields(cover)
+                    evidence["ruleFillFields"] = sorted(filled.keys())
+        else:
+            cover = {
+                "isCover": False,
+                "coverMessage": cover_message or "该候选页未识别到检测报告封面特征",
+            }
+            field_count = 0
+            status_text = "no_cover"
+            if not message:
+                message = f"节点判定为无封面：{cover_message}"
 
         has_cover: str = HAS_COVER_YES if is_cover else HAS_COVER_NO
-        if uncertain:
-            status_text: str = "ok"
-            message: str = f"模型判定不确定（{cover_message}），按有封面保守处理"
-            source: str = "model_uncertain"
-        elif is_cover:
-            status_text = "ok"
-            message = "封面抽取完成（节点自行判定为有封面）"
-            source = "model"
-        else:
-            status_text = "no_cover"
-            message = f"首页未识别到检测报告封面特征（节点自行判定为无封面）：{cover_message}"
-            source = "model"
-
         status: Dict[str, Any] = {
             "status": status_text,
             "message": message,
             "fieldCount": field_count,
             "hasCover": has_cover,
             "hasCoverSource": source,
+            "judge": evidence,
+            "pageCount": picked.get("pageCount"),
+            "candidatePages": [item.get("page") for item in candidates],
+            "recheckUsed": bool(evidence.get("recheckUsed")),
         }
         logger.info(
-            f"封面判定完成: hasCover={has_cover}, isCover={is_cover}, 字段数={field_count}"
+            f"封面判定完成: hasCover={has_cover}, isCover={is_cover}, 字段数={field_count}, "
+            f"首选页={primary.get('page')}, 规则分={rule_score}, 规则结论={verdict}, 来源={source}"
         )
         return CoverExtractOutput(coverData=cover, coverStatus=status, hasCover=has_cover)
     except Exception as e:

@@ -385,8 +385,8 @@ class CoverExtractInput(BaseModel):
 class CoverExtractOutput(BaseModel):
     """报告封面抽取节点输出"""
     coverData: dict = Field(..., description="封面抽取结果：isCover（本节点自行判定的封面结论）/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
-    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|fallback)}")
-    hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点依据报告首页自行判定，覆写全局状态 hasCover，供下游 LIMS 封面取数/文档分片/格式审核使用")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|model_recheck|rule_confirmed|fallback), recheckUsed(是否二次复核), candidatePages(候选页号), pageCount(总页数), judge{candidatePage/ruleScore/ruleVerdict/positives/negatives/reason/recheck/ruleFillFields(文首标题块规则回填的字段)}}")
+    hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点按页择优送模自行判定（目录/声明/正文页被规则反向证据压低，冲突时二次复核），覆写全局状态 hasCover，供下游 LIMS 封面取数/文档分片/格式审核使用")
 
 
 class CoverLimsFetchInput(BaseModel):
