@@ -16,7 +16,7 @@
 - **环境来源优先级（高 -> 低，方案 C）**：
   1. **工作流入参 `limsEnv`**（请求级，随本次调用生效；由 `input_validate` 节点解析后写入 `limsEnvResolved` 并随输出返回）
   2. 环境变量 `LIMS_ENV`（部署配置里改，重启生效）
-  3. `assets/runtime_env.json`：`{"LIMS_ENV": "test"}`（仓库内小文件，本地/临时切换最方便；必须放在 config/ 之外，否则会被大模型配置校验当作 llm_cfg 扫描）
+  3. `assets/runtime_env.json`：`{"LIMS_ENV": "prod"}`（仓库内小文件，本地/临时切换最方便；必须放在 config/ 之外，否则会被大模型配置校验当作 llm_cfg 扫描）
   4. 缺省值 prod（无需任何配置）
   - **入参为空（`None`/空串/纯空格）时完全回退第 2~4 项**，行为与改造前一致；非法取值按 prod 处理并记 ERROR（与 `LIMS_ENV` 语义一致）
 - **入参如何流转到取数（方案 C 显式透传）**：`GraphInput.limsEnv` → `input_validate`（解析出 `limsEnvResolved` 留痕）→ 4 个 LIMS 取数节点 Input 各自带 `limsEnv` → `_lims_system_helper.fetch_cover / fetch_instruments_detail / fetch_standards_detail / fetch_report_seal(..., lims_env=...)` → `_call_lims_workflow(..., lims_env=...)` → `_coze_workflows.resolve("lims", env_override=lims_env)`。**不使用全局变量/环境变量写入方式**（避免并发串环境）
@@ -24,7 +24,7 @@
 - **共用工作流不受影响**：`lyname_mapping` / `qualification` / `number_rules` 为 `multi_env=False`，`limsEnv` 对它们无效（始终走 prod 侧定义）
 - **缓存与环境隔离**：`_workflow_runner._cache_key` 含 workflow_id，切环境不会命中另一环境缓存；`_lims_system_helper._sync_cache_on_env_change` 在检测到生效环境变化时额外清一次结果缓存（防御：两环境被覆盖成同一 workflow_id 的场景）
 - **启动自检**：首次取数时 `log_registry_once()` 打印 `LIMS_ENV=<env> | lims=<name>(<id>) | ...`；环境发生切换时 `_mark_resolved_env()` 会重置该「只打一次」标记，保证切环境后重新打印，线上排查"走错环境/取到空数据"先看该行日志
-- **当前仓库配置**：`assets/runtime_env.json` 已设为 `{"LIMS_ENV": "test"}`（本地/开发默认打测试 LIMS）；生产部署建议用环境变量 `LIMS_ENV=prod` 兜底，或由调用方直接传 `limsEnv=prod`
+- **当前仓库配置**：`assets/runtime_env.json` 已设为 `{"LIMS_ENV": "prod"}`（本地/开发默认打**生产** LIMS）；如需临时打测试环境，传 `limsEnv=test` 或设置环境变量 `LIMS_ENV=test`
 - **LLM 调用健壮性**（`_llm_helper.py`）：JSON 非法时按「裸引号修复 → 中文引号/尾逗号/单引号键名清洗 → 截断恢复」三层容错，重试轮会追加「只输出合法 JSON」纠正提示；单次调用超时后缩减 60% 时限重试 1 次，仍超时才降级为「待确认」
 
 ## 项目概述
@@ -1278,7 +1278,9 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **`state.py`**：`GraphInput.limsEnv` / `GlobalState.limsEnv` 描述更新；`GlobalState` 与 `GraphOutput` 新增 `limsEnvResolved`（实际生效环境留痕）；`InputValidateInput.limsEnv`、`InputValidateOutput.limsEnvResolved`、`LimsFetchInstrumentInput.limsEnv`、`LimsFetchStandardInput.limsEnv`、`CoverLimsFetchInput.limsEnv`、`ReportSealFetchInput.limsEnv` 新增。
 - **节点**：`input_validate` 用 `resolve_lims_env(env_override=state.limsEnv)` 产出 `limsEnvResolved`（同时覆盖「校验不通过直接终止」的分支，保证任何出口都有该字段）；`cover_lims_fetch` / `lims_fetch_instrument` / `lims_fetch_standard` / `report_seal_fetch` 从 `state.limsEnv` 取值传入 helper。
 - **不影响**：`lyname_mapping` / `qualification` / `number_rules`（`multi_env=False`）与导入期常量（`coding_rule_fetch:24`、`qualif_scope_fetch:20`）保持原样。
-- **验证**：`pytest src/tests` **712 项全通过**（新增 6 项：入参优先 / 入参空回退 / 非法值回退 prod / helper 透传 workflow_id / GraphOutput 含 limsEnvResolved / input_validate 留痕）；`test_run` 三跑——`limsEnv=prod` → `limsEnvResolved=prod`，`limsEnv=null` → `test`（取自 runtime_env.json），`limsEnv=test` 全链路 → `test`。
+- **验证**：`pytest src/tests` **712 项全通过**（新增 6 项：入参优先 / 入参空回退 / 非法值回退 prod / helper 透传 workflow_id / GraphOutput 含 limsEnvResolved / input_validate 留痕）；`test_run` 三跑——`limsEnv=prod` → `limsEnvResolved=prod`，`limsEnv=null` → `test`（取自 runtime_env.json），`limsEnv=test` 全链路 → `test`。**后续已将 `assets/runtime_env.json` 由 `{"LIMS_ENV": "test"}` 改为 `{"LIMS_ENV": "prod"}`**，故未传入参时的默认回退环境由 test 变为 prod（`resolve_lims_env()` 实测返回 `prod`，`resolve("lims").workflow_id` 为生产工作流 `7696062975732793398`）。
+- **配置缓存（配套修复）**：`_coze_workflows` 原先把 `assets/runtime_env.json` 在进程内**永久缓存**（`_RUNTIME_CONFIG_CACHE`），导致常驻服务改了文件不生效。现改为**以文件 mtime 为缓存键**（`_RUNTIME_CONFIG_MTIME`），文件被修改后自动重新加载；另新增 `reset_runtime_config_cache()` 手动清缓存，`reset_cache_for_tests()` 同步重置 mtime。
+- **改后复验**：`limsEnv=null` → `limsEnvResolved=prod`（取自 runtime_env.json）；`limsEnv=test` → `limsEnvResolved=test`（入参仍可覆盖）。同进程内「改 test → 改回 prod」均即时生效，无需重启。
 ### 开始节点入参调整（entrustfiles 单文件必传 / limsEnv 可空 / 删除 hasCover）
 - **`entrustfiles`**：由 `EntrustFileList`（`Annotated[List[File], BeforeValidator(...)]`）改为 **`Optional[File]`**（只会有 1 个文件，默认 `None`），`GlobalState` 同步改类型；数组归一别名 `EntrustFileList` 删除（`_coerce_report_file_list` 保留给 `reportfiles`）。
 - **`input_validate`**：新增委托单文件校验——`entrustfiles is None` 或 `url` 去空格为空 → 写 `InvalidEntrust={"status":"0","message":"未获取到委托单"}`（按需求指定 status=0），**不终止流程**（与 reportfiles 缺失同模式）；输出模型新增 `InvalidEntrust` 字段。

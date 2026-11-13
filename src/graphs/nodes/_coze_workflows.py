@@ -42,6 +42,8 @@ RUNTIME_ENV_FILE: str = os.path.join(
 )
 
 _RUNTIME_CONFIG_CACHE: Optional[Dict[str, Any]] = None
+# 缓存对应的文件 mtime；文件被修改后自动失效，避免常驻服务读不到新配置
+_RUNTIME_CONFIG_MTIME: Optional[float] = None
 _REGISTRY_LOGGED: bool = False
 # 最近一次解析到的环境（用于识别「环境切换」并重置注册表摘要日志与结果缓存）
 _LAST_RESOLVED_ENV: Optional[str] = None
@@ -124,10 +126,31 @@ _SPECS: Dict[str, WorkflowSpec] = {
 
 
 # ---------------------------------------------------------------- 配置读取
+def _runtime_config_mtime() -> Optional[float]:
+    """返回 assets/runtime_env.json 的修改时间（文件不存在或不可访问时返回 None）。"""
+    try:
+        if RUNTIME_ENV_FILE and os.path.exists(RUNTIME_ENV_FILE):
+            return os.path.getmtime(RUNTIME_ENV_FILE)
+    except OSError as e:
+        logger.warning(f"读取 runtime_env 文件时间戳失败({RUNTIME_ENV_FILE}): {e}")
+    return None
+
+
+def reset_runtime_config_cache() -> None:
+    """清空 assets/runtime_env.json 的内存缓存，使下一次读取强制重新加载。"""
+    global _RUNTIME_CONFIG_CACHE, _RUNTIME_CONFIG_MTIME
+    _RUNTIME_CONFIG_CACHE = None
+    _RUNTIME_CONFIG_MTIME = None
+
+
 def _load_runtime_config() -> Dict[str, Any]:
-    """读取 assets/runtime_env.json（不存在或非法时返回空字典，不影响主流程）。"""
-    global _RUNTIME_CONFIG_CACHE
-    if _RUNTIME_CONFIG_CACHE is not None:
+    """读取 assets/runtime_env.json（不存在或非法时返回空字典，不影响主流程）。
+
+    以文件 mtime 作为缓存键：文件被修改后自动重新加载，无需重启常驻服务。
+    """
+    global _RUNTIME_CONFIG_CACHE, _RUNTIME_CONFIG_MTIME
+    current_mtime: Optional[float] = _runtime_config_mtime()
+    if _RUNTIME_CONFIG_CACHE is not None and current_mtime == _RUNTIME_CONFIG_MTIME:
         return _RUNTIME_CONFIG_CACHE
 
     result: Dict[str, Any] = {}
@@ -142,11 +165,12 @@ def _load_runtime_config() -> Dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         logger.warning(f"读取 runtime_env 配置失败({RUNTIME_ENV_FILE}): {e}")
     _RUNTIME_CONFIG_CACHE = result
+    _RUNTIME_CONFIG_MTIME = current_mtime
     return result
 
 
 def _config_value(key: str) -> str:
-    """按「环境变量 > config/runtime/env.json」顺序读取字符串配置，缺失返回空串。"""
+    """按「环境变量 > assets/runtime_env.json」顺序读取字符串配置，缺失返回空串。"""
     value: str = str(os.environ.get(key, "") or "").strip()
     if value:
         return value
@@ -275,7 +299,8 @@ def log_registry_once() -> None:
 
 def reset_cache_for_tests() -> None:
     """清空运行时配置缓存与日志标记（仅供单测使用）。"""
-    global _RUNTIME_CONFIG_CACHE, _REGISTRY_LOGGED, _LAST_RESOLVED_ENV
+    global _RUNTIME_CONFIG_CACHE, _RUNTIME_CONFIG_MTIME, _REGISTRY_LOGGED, _LAST_RESOLVED_ENV
     _RUNTIME_CONFIG_CACHE = None
+    _RUNTIME_CONFIG_MTIME = None
     _REGISTRY_LOGGED = False
     _LAST_RESOLVED_ENV = None
