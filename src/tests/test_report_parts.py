@@ -199,11 +199,13 @@ def test_merge_single_part_without_footer(monkeypatch) -> None:
 
 
 def test_input_validate_report_file_list() -> None:
-    """入参校验：只校验报告文件数组非空与领域名称非空；份数上限、单份 url、hasCover 均不再校验"""
+    """入参校验：只校验领域名称非空；reportfiles 缺失写 InvalidRpt、entrustfiles 缺失写 InvalidEntrust，均不终止"""
     runtime = SimpleNamespace(context=None)
+    entrust_ok = File(url="https://x/entrust.pdf")
     ok = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url="https://x/a.pdf"), File(url="https://x/b.pdf")],
+            entrustfiles=entrust_ok,
             lyName="公路工程",
         ),
         None,
@@ -211,12 +213,14 @@ def test_input_validate_report_file_list() -> None:
     )
     assert ok.inputValid is True
     assert ok.InvalidRpt == ""
+    assert ok.InvalidEntrust == ""
     assert ok.totalResult == ""
 
     # 份数上限已取消：任意数量报告文件都放行
     many = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url=f"https://x/{index}.pdf") for index in range(60)],
+            entrustfiles=entrust_ok,
             lyName="公路工程",
         ),
         None,
@@ -228,6 +232,7 @@ def test_input_validate_report_file_list() -> None:
     empty_url = input_validate_node(
         InputValidateInput(
             reportfiles=[File(url="https://x/a.pdf"), File(url="")],
+            entrustfiles=entrust_ok,
             lyName="公路工程",
         ),
         None,
@@ -235,9 +240,9 @@ def test_input_validate_report_file_list() -> None:
     )
     assert empty_url.inputValid is True
 
-    # 报告文件为空 → 写到 InvalidRpt（status=0 + message），不再终止流程，totalResult 保持空
+    # 报告文件为空 → 写到 InvalidRpt（status=1 + message），不再终止流程，totalResult 保持空
     no_report = input_validate_node(
-        InputValidateInput(reportfiles=[], lyName="公路工程"),
+        InputValidateInput(reportfiles=[], entrustfiles=entrust_ok, lyName="公路工程"),
         None,
         runtime,
     )
@@ -247,17 +252,37 @@ def test_input_validate_report_file_list() -> None:
     assert report_flag["status"] == "1"
     assert report_flag == {"status": "1", "message": "未获取到报告文件"}
 
-    # 领域名称为空（含纯空格）→ 写到 totalResult，InvalidRpt 保持空
+    # 委托单文件未传（None / url 为空）→ 写到 InvalidEntrust（status=0 + message=未获取到委托单），不终止流程
+    for missing_entrust in (None, File(url="   ")):
+        no_entrust = input_validate_node(
+            InputValidateInput(
+                reportfiles=[File(url="https://x/a.pdf")],
+                entrustfiles=missing_entrust,
+                lyName="公路工程",
+            ),
+            None,
+            runtime,
+        )
+        assert no_entrust.inputValid is True
+        assert no_entrust.totalResult == ""
+        assert json.loads(no_entrust.InvalidEntrust) == {"status": "0", "message": "未获取到委托单"}
+
+    # 领域名称为空（含纯空格）→ 写到 totalResult，InvalidRpt/InvalidEntrust 保持空
     no_ly_name = input_validate_node(
-        InputValidateInput(reportfiles=[File(url="https://x/a.pdf")], lyName="   "),
+        InputValidateInput(
+            reportfiles=[File(url="https://x/a.pdf")],
+            entrustfiles=entrust_ok,
+            lyName="   ",
+        ),
         None,
         runtime,
     )
     assert no_ly_name.inputValid is False
     assert no_ly_name.InvalidRpt == ""
+    assert no_ly_name.InvalidEntrust == ""
     assert "未获取到领域名称" in no_ly_name.totalResult
 
-    # 两项都缺失 → 两个字段同时写入
+    # 都缺失 → 多个字段同时写入
     both_missing = input_validate_node(
         InputValidateInput(reportfiles=[], lyName=None),
         None,
@@ -265,12 +290,20 @@ def test_input_validate_report_file_list() -> None:
     )
     assert both_missing.inputValid is False
     assert json.loads(both_missing.InvalidRpt)["status"] == "1"
+    assert json.loads(both_missing.InvalidEntrust) == {"status": "0", "message": "未获取到委托单"}
     assert "未获取到领域名称" in both_missing.totalResult
 
     # 兼容历史调用方：GraphInput 传单个文件对象会被归一为数组
     assert len(GraphInput(reportfiles={"url": "https://x/a.pdf"}).reportfiles) == 1
-    # hasCover 已非必填：不传也能通过入参校验
-    assert GraphInput(reportfiles=[File(url="https://x/a.pdf")], lyName="公路工程").hasCover is None
+    # 委托单为单文件类型：传单文件字典解析为一个 File，缺省为 None
+    graph_input = GraphInput(reportfiles=[File(url="https://x/a.pdf")], lyName="公路工程")
+    assert graph_input.entrustfiles is None
+    assert graph_input.limsEnv is None
+    assert isinstance(
+        GraphInput(entrustfiles={"url": "https://x/entrust.pdf"}).entrustfiles, File
+    )
+    # hasCover 入参已删除（是否有封面由封面抽取节点自行判定）
+    assert "hasCover" not in GraphInput.model_fields
 
 
 def test_graph_has_no_page_gate() -> None:

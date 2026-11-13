@@ -4,10 +4,12 @@ from typing import Any, Dict, List
 
 import pytest
 
+from graphs.nodes import entrust_fetch_node as entrust_module
 from graphs.nodes import format_audit_node as format_audit_module
 from graphs.nodes import input_validate_node as input_validate_module
 from graphs.nodes import origin_format_audit_node as origin_audit_module
 from graphs.state import (
+    EntrustFetchInput,
     FormatAuditInput,
     InputValidateInput,
     OriginFormatAuditInput,
@@ -38,13 +40,57 @@ def _fake_runtime() -> _DummyRuntime:
 def test_invalid_rpt_without_report_files() -> None:
     """入参未传报告文件：InvalidRpt 为 status=1 + 「未获取到报告文件」"""
     out = input_validate_module.input_validate_node(
-        InputValidateInput(reportfiles=[], lyName="公路工程"),
+        InputValidateInput(
+            reportfiles=[], entrustfiles=File(url="https://x/entrust.pdf"), lyName="公路工程"
+        ),
         None,
         _fake_runtime(),
     )
     assert out.inputValid is True  # 报告文件缺失不再终止流程，继续走后续审核（仅保留原始记录日期/温湿度/内容格式三项）
     assert _flag(out.InvalidRpt) == {"status": "1", "message": "未获取到报告文件"}
+    assert out.InvalidEntrust == ""
     assert out.totalResult == ""
+
+
+def test_invalid_entrust_without_entrust_file() -> None:
+    """入参未传委托单文件：InvalidEntrust 为 status=0 + 「未获取到委托单」，且不终止流程"""
+    out = input_validate_module.input_validate_node(
+        InputValidateInput(
+            reportfiles=[File(url="https://x/a.pdf")], lyName="公路工程"
+        ),
+        None,
+        _fake_runtime(),
+    )
+    assert out.inputValid is True
+    assert _flag(out.InvalidEntrust) == {"status": "0", "message": "未获取到委托单"}
+    assert out.InvalidRpt == ""
+    assert out.totalResult == ""
+
+
+def test_entrust_fetch_keeps_upstream_missing_entrust_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LIMS 未取到委托单时，沿用入参校验的「未获取到委托单」标记，不覆盖为通用文案"""
+    monkeypatch.setattr(
+        entrust_module,
+        "fetch_entrust_detail",
+        lambda report_code=None: {"status": "error", "message": "接口异常", "data": {}},
+    )
+    upstream = json.dumps({"status": "0", "message": "未获取到委托单"}, ensure_ascii=False)
+    out = entrust_module.entrust_fetch_node(
+        EntrustFetchInput(reportNo="BG-001", InvalidEntrust=upstream),
+        None,
+        _fake_runtime(),
+    )
+    assert _flag(out.InvalidEntrust) == {"status": "0", "message": "未获取到委托单"}
+
+    # 上游无标记时保持原行为：status=1 + 「未获取到委托单文件」
+    out_plain = entrust_module.entrust_fetch_node(
+        EntrustFetchInput(reportNo="BG-001", InvalidEntrust=""),
+        None,
+        _fake_runtime(),
+    )
+    assert _flag(out_plain.InvalidEntrust) == {"status": "1", "message": "未获取到委托单文件"}
 
 
 def test_invalid_rpt_when_report_invalid(monkeypatch: pytest.MonkeyPatch) -> None:

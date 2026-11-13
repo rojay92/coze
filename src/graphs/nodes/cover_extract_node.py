@@ -92,7 +92,7 @@ def _count_fields(cover: Dict[str, Any]) -> int:
     return len([k for k in cover.keys() if k not in ("isCover", "coverMessage")])
 
 
-def _fallback_output(reason: str, status: str, has_cover_input: str) -> CoverExtractOutput:
+def _fallback_output(reason: str, status: str) -> CoverExtractOutput:
     """无法判定（文本缺失/模型异常/非法JSON）时的兜底：按「有封面」保守处理，宁可多审不漏审"""
     return CoverExtractOutput(
         coverData={"isCover": True, "coverMessage": reason},
@@ -102,7 +102,6 @@ def _fallback_output(reason: str, status: str, has_cover_input: str) -> CoverExt
             "fieldCount": 0,
             "hasCover": HAS_COVER_YES,
             "hasCoverSource": "fallback",
-            "hasCoverInput": has_cover_input,
         },
         hasCover=HAS_COVER_YES,
     )
@@ -113,13 +112,10 @@ def cover_extract_node(
 ) -> CoverExtractOutput:
     """
     title: 报告封面抽取
-    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面**（工作流入参 hasCover 不再参与判断，仅作留痕）：取报告首页开头片段（约3000字）调用大模型判断是否为检测报告封面，判定有封面则输出 hasCover=是 并抽取封面上的报告编号/工程名称/委托单位/样品信息/检测类别/签发日期/检测单位等字段；判定无封面则输出 hasCover=否。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。文本缺失/模型异常/非法JSON 时按「有封面」保守处理，不阻断主流程。
+    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面**（开始节点已无 hasCover 入参）：取报告首页开头片段（约3000字）调用大模型判断是否为检测报告封面，判定有封面则输出 hasCover=是 并抽取封面上的报告编号/工程名称/委托单位/样品信息/检测类别/签发日期/检测单位等字段；判定无封面则输出 hasCover=否。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。文本缺失/模型异常/非法JSON 时按「有封面」保守处理，不阻断主流程。
     integrations: 大语言模型
     """
     ctx = runtime.context
-
-    # 工作流入参 hasCover 仅留痕，不参与判定（是否有封面由本节点依据首页文本自行判定）
-    has_cover_input: str = _safe_str(state.hasCover).strip()
 
     # 统一文档内容获取策略：优先复用已解析文本，其次知识库
     report_text = resolve_document_text(
@@ -134,7 +130,7 @@ def cover_extract_node(
 
     if not head_text.strip():
         logger.warning("报告文本为空，无法判定封面，按有封面保守处理")
-        return _fallback_output("未获取到报告文本，无法判定是否有封面，按有封面保守处理", "skipped", has_cover_input)
+        return _fallback_output("未获取到报告文本，无法判定是否有封面，按有封面保守处理", "skipped")
 
     try:
         raw: Any = call_review_llm(
@@ -145,7 +141,7 @@ def cover_extract_node(
         )
         if not isinstance(raw, dict) or raw.get("raw"):
             logger.warning(f"封面抽取未返回有效JSON: {str(raw)[:200]}")
-            return _fallback_output("封面抽取未返回有效JSON，按有封面保守处理", "error", has_cover_input)
+            return _fallback_output("封面抽取未返回有效JSON，按有封面保守处理", "error")
 
         cover = _build_cover_data(raw)
         field_count = _count_fields(cover)
@@ -177,13 +173,11 @@ def cover_extract_node(
             "fieldCount": field_count,
             "hasCover": has_cover,
             "hasCoverSource": source,
-            "hasCoverInput": has_cover_input,
         }
         logger.info(
-            f"封面判定完成: hasCover={has_cover}, isCover={is_cover}, 字段数={field_count}, "
-            f"入参留痕={has_cover_input or '空'}"
+            f"封面判定完成: hasCover={has_cover}, isCover={is_cover}, 字段数={field_count}"
         )
         return CoverExtractOutput(coverData=cover, coverStatus=status, hasCover=has_cover)
     except Exception as e:
         logger.warning(f"封面抽取异常（不阻断后续审核，按有封面保守处理）: {e}")
-        return _fallback_output(f"封面抽取异常，按有封面保守处理: {e}", "error", has_cover_input)
+        return _fallback_output(f"封面抽取异常，按有封面保守处理: {e}", "error")

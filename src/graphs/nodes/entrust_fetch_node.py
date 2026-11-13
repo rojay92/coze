@@ -69,6 +69,9 @@ _NO_ENTRUST_MESSAGE: str = "未获取到委托单文件"
 _INVALID_ENTRUST_MESSAGE: str = "委托单无效"
 _VALID_ENTRUST_MESSAGE: str = "正常"
 
+# 上游入参校验标记中「未获取到委托单」的识别关键字（委托单文件未传时的文案）
+_NO_ENTRUST_KEYWORD: str = "未获取到委托单"
+
 
 def _to_english_keys(structured: Dict[str, Any]) -> Dict[str, Any]:
     """将 LIMS 返回的中文 key 映射为内部英文驼峰 key；未知 key 原样保留"""
@@ -158,10 +161,46 @@ def _judge_invalid_entrust(entrust_data: Dict[str, Any], fetch_status: str) -> T
     return json.dumps(result, ensure_ascii=False), missing_fields
 
 
+def _flag_status(flag_text: Any) -> str:
+    """解析 InvalidEntrust 标记 JSON 字符串，取出 status（解析失败返回空串）"""
+    raw_text: str = _to_text(flag_text).strip()
+    if not raw_text:
+        return ""
+    try:
+        parsed: Any = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    return _to_text(parsed.get("status")).strip()
+
+
+def _upstream_missing_entrust_flag(flag_text: Any) -> str:
+    """取上游（入参校验）写入的「未获取到委托单」标记原文，无可沿用时返回空串
+
+    入参校验在未传委托单文件（entrustfiles 为空）时写入
+    {"status":"0","message":"未获取到委托单"}；LIMS 也没取到可用委托单时沿用该文案，
+    避免被本节点的通用文案「未获取到委托单文件」覆盖，保证开始节点缺失委托单文件可被下游识别。
+    """
+    raw_text: str = _to_text(flag_text).strip()
+    if not raw_text:
+        return ""
+    try:
+        parsed: Any = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    message: str = _to_text(parsed.get("message")).strip()
+    if not message or message == _VALID_ENTRUST_MESSAGE:
+        return ""
+    return raw_text if _NO_ENTRUST_KEYWORD in message else ""
+
+
 def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustFetchOutput:
     """
     title: 委托单获取(LIMS)
-    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用；同时输出委托单有效性标记 InvalidEntrust（status 三态：0=正常 / 1=未获取到委托单文件 / 2=委托单无效），两种不可用形态：①未获取到委托单文件 {"status":"1","message":"未获取到委托单文件"}——LIMS 接口调用失败（status=error）或接口未返回任何委托单数据；②委托单无效 {"status":"2","message":"委托单无效"}——有返回数据但数据全空（字段全为 -/无/null 等占位符）或缺少必填字段（工程名称 engNameNew、委托单位 entrustUnit、委托日期 entrustDate、检测项目 parName）任一；正常时输出 {"status":"0","message":"正常"}。下游委托单相关一致性审核维度据此跳过；entrustFetchStatus.missingFields 记录缺失的必填字段 key
+    desc: 调用 LIMS 系统接口(type=5，请求体 {"reportCode": 报告编号})按报告编号获取委托单数据（出参 entrustInfo），并按业务约定标准字段（engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）下发，供多源数据审核子维度使用；同时输出委托单有效性标记 InvalidEntrust（status 三态：0=正常 / 1=未获取到委托单文件 / 2=委托单无效），两种不可用形态：①未获取到委托单文件 {"status":"1","message":"未获取到委托单文件"}——LIMS 接口调用失败（status=error）或接口未返回任何委托单数据；②委托单无效 {"status":"2","message":"委托单无效"}——有返回数据但数据全空（字段全为 -/无/null 等占位符）或缺少必填字段（工程名称 engNameNew、委托单位 entrustUnit、委托日期 entrustDate、检测项目 parName）任一；正常时输出 {"status":"0","message":"正常"}。下游委托单相关一致性审核维度据此跳过；entrustFetchStatus.missingFields 记录缺失的必填字段 key。**入参未传委托单文件**（入参校验已写 {"status":"0","message":"未获取到委托单"}）且 LIMS 也未取到可用委托单时，沿用该入参标记文案，不做覆盖。
     integrations: LIMS系统数据获取
     """
     _ = config
@@ -188,6 +227,15 @@ def entrust_fetch_node(state: EntrustFetchInput, config: RunnableConfig, runtime
     invalid_entrust: str
     missing_fields: List[str]
     invalid_entrust, missing_fields = _judge_invalid_entrust(entrust_data, fetch_status)
+
+    # 入参未传委托单文件（上游已标记「未获取到委托单」）且 LIMS 也没取到可用委托单：沿用上游标记文案
+    upstream_flag: str = _upstream_missing_entrust_flag(state.InvalidEntrust)
+    if upstream_flag and _flag_status(invalid_entrust) == "1":
+        logger.info(
+            "委托单获取(LIMS): 入参未传委托单文件，沿用上游标记 InvalidEntrust=%s",
+            upstream_flag,
+        )
+        invalid_entrust = upstream_flag
 
     logger.info(
         "委托单获取(LIMS)完成: reportNo=%s, status=%s, 非空字段=%s, 缺失必填字段=%s, InvalidEntrust=%s",

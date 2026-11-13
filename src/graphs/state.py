@@ -10,7 +10,7 @@ def _coerce_report_file_list(value: Any) -> Any:
     画布开始节点已改为文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成完整报告），
     历史调用方（资源库/接口）仍可能只传一个文件对象，这里在校验前统一归一，
     避免 "Input should be a valid list" 之类的类型错误。
-    报告文件（reportfiles）与委托单文件（entrustfiles）共用本归一化函数。
+    报告文件（reportfiles）使用本归一化函数；委托单文件（entrustfiles）为单文件类型，不再归一。
     """
     if value is None:
         return []
@@ -21,9 +21,6 @@ def _coerce_report_file_list(value: Any) -> Any:
 
 # 报告文件数组类型：兼容单文件入参，统一归一为 List[File]
 ReportFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
-
-# 委托单文件数组类型：与报告文件同口径归一（单文件对象/单文件字典/数组均可）
-EntrustFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
 
 
 def _prefer_non_empty_text(current: str, new: str) -> str:
@@ -114,15 +111,15 @@ class GlobalState(BaseModel):
     # ---- 输入原始数据 ----
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（公路工程/水运工程/建设工程/水利工程/CNAS实验室/CMA资质认定等），由资质范围获取节点产出，供资质范围审核使用")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（是/否）：由报告封面抽取节点依据报告首页自行判定后覆写该字段；工作流入参值仅留档、不参与判定；下游 LIMS 封面取数/文档分片/格式审核据此决定是否处理封面")
+    hasCover: Optional[str] = Field(default=None, description="是否包含封面（是/否）：**图内内部通道**，初值 None，仅由报告封面抽取节点依据报告首页自行判定后覆写（开始节点已无该入参）；下游 LIMS 封面取数/文档分片/格式审核据此决定是否处理封面")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
-    entrustfiles: EntrustFileList = Field(default=[], description="委托单文件数组（工作流输入参数，可为空；开始节点新增入参，按上传顺序归一，委托单审核数据仍以 LIMS 取数为主，本字段作入参留档）")
-    limsEnv: str = Field(default="", description="LIMS 系统环境配置（工作流输入参数，字符串，可为空）：开始节点新增入参，如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过；hasCover 非必填，报告份数与单份文件 url 不做校验）；仅用于图内条件边路由，不对外输出")
+    entrustfiles: Optional[File] = Field(default=None, description="委托单文件（工作流输入参数，单文件；必传语义由入参校验节点强制，缺失时不终止流程但写入 InvalidEntrust=「未获取到委托单」）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（工作流输入参数，非必填，默认 None）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（仅 lyName 去空格非空 为通过；reportfiles 缺失写入 InvalidRpt、entrustfiles 缺失写入 InvalidEntrust，两者均不终止流程）；仅用于图内条件边路由，不对外输出")
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
@@ -224,10 +221,9 @@ class GraphInput(BaseModel):
     """工作流输入"""
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（必填；一份报告可拆成多份文件上传，按上传顺序拼接；缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
-    entrustfiles: EntrustFileList = Field(default=[], description="委托单文件数组（**新增入参**，可为空；支持单文件对象/单文件字典/数组，统一归一为 List[File]，顺序即上传顺序；不参与入参校验，缺失不终止流程）")
-    limsEnv: str = Field(default="", description="LIMS 系统环境配置（**新增入参**，字符串，非必填）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）；不参与入参校验，缺失不终止流程")
+    entrustfiles: Optional[File] = Field(default=None, description="委托单文件（**必传**，单文件；缺失由入参校验节点写入 InvalidEntrust=「未获取到委托单」并继续流程）")
+    limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（**非必填**，字符串，默认 None）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
-    hasCover: Optional[str] = Field(default=None, description="是否包含封面（**非必填**，已不参与入参校验与封面判断；仅供留档，是否有封面由报告封面抽取节点自行判定并覆写全局 hasCover）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
 
 
@@ -254,13 +250,15 @@ class GraphOutput(BaseModel):
 class InputValidateInput(BaseModel):
     """入参校验节点输入"""
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（用于入参校验：仅校验数组是否为空；不再限制份数上限与单份文件 url）")
+    entrustfiles: Optional[File] = Field(default=None, description="委托单文件（用于入参校验：是否传入且 url 去空格非空；单文件）")
     lyName: Optional[str] = Field(default=None, description="领域名称（用于入参校验：去空格后是否为空）")
 
 
 class InputValidateOutput(BaseModel):
     """入参校验节点输出"""
-    inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过）；仅用于图内条件边路由，不对外输出")
+    inputValid: bool = Field(default=True, description="入参校验是否通过（仅 lyName 去空格非空 为通过；reportfiles/entrustfiles 缺失只写标记不终止）；仅用于图内条件边路由，不对外输出")
     InvalidRpt: str = Field(default="", description="报告文件为空时写入的报告有效性标记（JSON 字符串：{\"status\":\"1\",\"message\":\"未获取到报告文件\"}，status 取值：0=正常 / 1=未获取到报告文件 / 2=报告文件无效），空串表示该项通过")
+    InvalidEntrust: str = Field(default="", description="委托单文件为空时写入的委托单有效性标记（JSON 字符串：{\"status\":\"0\",\"message\":\"未获取到委托单\"}），空串表示该项通过")
     totalResult: str = Field(default="", description="领域名称为空时写入的终止提示（「入参校验未通过：未获取到领域名称…，已终止工作流」），空串表示该项通过")
 
 
@@ -286,7 +284,6 @@ class StageSourceSplitInput(BaseModel):
 class ExtractInputsInput(BaseModel):
     """报告数据提取节点输入"""
     lyName: str = Field(default="", description="领域名称")
-    hasCover: str = Field(default="", description="是否有封面页（是/否）")
     testName: str = Field(default="", description="检测项目名称")
     reportfiles: ReportFileList = Field(default=[], description="检测报告文件数组（入参校验已保证非空；多份文件按上传顺序拼接成一份完整报告）")
 
@@ -305,7 +302,6 @@ class ExtractInputsOutput(BaseModel):
 class OriginInputExtractInput(BaseModel):
     """原始记录数据提取节点输入"""
     lyName: str = Field(default="", description="领域名称")
-    hasCover: str = Field(default="", description="是否有封面页（是/否）")
     testName: str = Field(default="", description="检测项目名称")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可空数组）")
 
@@ -383,13 +379,12 @@ class CoverExtractInput(BaseModel):
     """报告封面抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
-    hasCover: Optional[str] = Field(default=None, description="工作流入参 hasCover：仅作留痕写入 coverStatus.hasCoverInput，**不参与封面判定**（是否有封面由本节点自行判定）")
 
 
 class CoverExtractOutput(BaseModel):
     """报告封面抽取节点输出"""
     coverData: dict = Field(..., description="封面抽取结果：isCover（本节点自行判定的封面结论）/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
-    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|fallback), hasCoverInput(入参留痕)}")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|fallback)}")
     hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点依据报告首页自行判定，覆写全局状态 hasCover，供下游 LIMS 封面取数/文档分片/格式审核使用")
 
 
@@ -887,6 +882,7 @@ class JoinComplianceInput(BaseModel):
 class EntrustFetchInput(BaseModel):
     """委托单获取节点输入（LIMS type=5）"""
     reportNo: str = Field(default="", description="报告编号，用于 LIMS 查询委托单")
+    InvalidEntrust: str = Field(default="", description="上游入参校验写入的委托单有效性标记（委托单文件未传时为「未获取到委托单」）；LIMS 未取到可用数据时沿用该标记，避免覆盖为通用文案")
 
 
 class EntrustFetchOutput(BaseModel):
