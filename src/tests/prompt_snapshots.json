@@ -9,7 +9,7 @@
   "coding_audit_llm_cfg.json:up": "0841537b1641ee0c80c50bfab9d4bdce0f442fdee0cf1dc0eacbc239e1324d11",
   "context_audit_llm_cfg.json:sp": "3216d259280e2b832ebe08c06d5bfede2980c7a62af004f5dafecd35f273917d",
   "context_audit_llm_cfg.json:up": "4811a637194b33f29668650cd33be14e11bbb0159403002ede7d715fb53de049",
-  "cover_extract_llm_cfg.json:sp": "57405dae50e17c16d6328fe84e61345742c0770d0c92e8c8b886c40f11b72d16",
+  "cover_extract_llm_cfg.json:sp": "9ba6b315ea4e0b18e1b21d90d9cbb149854bc8c4d1fd8dc0326a39c5034f3bd7",
   "cover_extract_llm_cfg.json:up": "40d27d59aa9b0d48f9a9a88e86bbe1fb895ee11592002025410e9c76b0b27bc8",
   "entrust_basic_extract_llm_cfg.json:sp": "63baf7339c6698fb49cd6290b6e7bb98b3322bee1c1f47cef62ed1d99afddefb",
   "entrust_basic_extract_llm_cfg.json:up": "fab451181d184f5f387554af69fb52d4ca30e8871be0b4a156b27eb98249d1d9",
@@ -33,6 +33,6 @@
   "rpt_standard_audit_llm_cfg.json:up": "ff1aa90fcb839f7f7a834fd047d3f1a16b9ae2287b1b16c389300bba80d0e1e0",
   "slot_vision_cfg.json:sp": "594529e594c2daf57f2d2e916095bce83911fee68567524cb27cbe65a86e4507",
   "slot_vision_cfg.json:up": "1117ec5ddc50cd57f836596c7826fe9dc3a66ac3b23a686701cd2f55425c777b",
-  "structured_extract_llm_cfg.json:sp": "3eb239f16f1592d23c6d433379a41fbcf3adc0b0f0f08632b0484fd4644cde29",
+  "structured_extract_llm_cfg.json:sp": "82eee023f4aaba1a26a6c9b9b1d0438c20f8171f2c4f681a951885c11c02c734",
   "structured_extract_llm_cfg.json:up": "609201b855e751d52fa00828c8db0fd58e27e81872c8cafdfc93bd79bf9b59ba"
 }

@@ -36,7 +36,10 @@ FIELD_LABELS: Dict[str, List[str]] = {
     "entrustUnit": ["委托单位", "委托方", "建设单位", "委托单位名称"],
     "testUnit": ["检测单位", "检测机构", "检验单位", "试验单位", "检测公司", "受托单位", "检测鉴定单位", "鉴定单位"],
     "testCategory": ["检测类别", "检验类别", "检测类型", "检测性质", "报告类别", "鉴定类别"],
-    "testDate": ["检测日期", "试验日期", "检测时间", "试验时间"],
+    "testDate": ["试验日期", "试验时间"],
+    "detectionDate": ["检测日期", "检验日期", "检测时间"],
+    "detectionStartDate": ["检测开始日期", "检测起始日期", "检测开始时间"],
+    "detectionEndDate": ["检测结束日期", "检测终止日期", "检测结束时间"],
     "formDate": ["成型日期", "制样日期"],
     "receiveDate": ["收样日期", "送样日期", "收样时间"],
     "issueDate": ["签发日期", "报告日期", "出具日期", "批准日期"],
@@ -80,7 +83,18 @@ ARRAY_FIELDS: Tuple[str, ...] = (
 STRUCTURED_ARRAY_FIELDS: frozenset = frozenset({"testUsers", "equipment", "judgStandards", "detectionStandards"})
 
 # 日期类字段：模型输出的归一写法（YYYY-MM-DD）优于原文写法，冲突时不回填
-_DATE_FIELDS = frozenset({"testDate", "formDate", "receiveDate", "issueDate", "entrustDate"})
+_DATE_FIELDS = frozenset(
+    {
+        "testDate",
+        "detectionDate",
+        "detectionStartDate",
+        "detectionEndDate",
+        "formDate",
+        "receiveDate",
+        "issueDate",
+        "entrustDate",
+    }
+)
 _DATE_PATTERNS = (
     re.compile(r"^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$"),
     re.compile(r"^(\d{4})(\d{2})(\d{2})$"),

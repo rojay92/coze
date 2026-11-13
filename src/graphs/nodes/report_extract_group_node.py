@@ -42,6 +42,7 @@ _COVER_FILL_MAP: Dict[str, str] = {
     "sampleNo": "sampleNo",
     "entrustDate": "entrustDate",
     "testDate": "testDate",
+    "detectionDate": "detectionDate",
     "archivesName": "archivesName",
     "issueDate": "issueDate",
     "testUnit": "testUnit",

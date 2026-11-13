@@ -870,9 +870,9 @@ def compare_date_logic(
     canon_by_side: Dict[str, Dict[str, CanonicalField]],
     dimension: str = "日期",
 ) -> Dict[str, Any]:
-    """日期一致性与逻辑比对：委托日期 ≤ 检测日期 ≤ 报告签发日期。
+    """日期一致性与逻辑比对：委托日期 ≤ 试验日期 ≤ 报告签发日期。
 
-    取值口径统一：委托日期（委托单优先，报告兜底）、检测日期（原始记录优先，报告兜底）、
+    取值口径统一：委托日期（委托单优先，报告兜底）、试验日期（原始记录优先，报告兜底）、
     签发日期（报告）。缺任一侧可比日期时降级为待确认，不判不一致。
     """
     entrust_date = _first_date(canon_by_side, "entrust_date", [SIDE_ENTRUST, SIDE_REPORT])
@@ -889,11 +889,11 @@ def compare_date_logic(
 
     logic_errors: List[str] = []
     if _date_order_error(entrust_date, org_test_date):
-        logic_errors.append(f"委托日期 {entrust_date} 晚于检测日期 {org_test_date}")
+        logic_errors.append(f"委托日期 {entrust_date} 晚于试验日期 {org_test_date}")
     if _date_order_error(entrust_date, report_date):
         logic_errors.append(f"委托日期 {entrust_date} 晚于报告签发日期 {report_date}")
     if _date_order_error(org_test_date, report_date):
-        logic_errors.append(f"检测日期 {org_test_date} 晚于报告签发日期 {report_date}")
+        logic_errors.append(f"试验日期 {org_test_date} 晚于报告签发日期 {report_date}")
 
     if logic_errors:
         return {

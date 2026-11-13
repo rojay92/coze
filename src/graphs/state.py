@@ -121,7 +121,7 @@ class GlobalState(BaseModel):
     limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（工作流输入参数，非必填，默认 None）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
     inputValid: bool = Field(default=True, description="入参校验是否通过（仅 lyName 去空格非空 为通过；reportfiles 缺失写入 InvalidRpt、entrustfiles 缺失写入 InvalidEntrust，两者均不终止流程）；仅用于图内条件边路由，不对外输出")
 
-    checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
+    checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行按「detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期」取值链从 reportData 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
@@ -315,7 +315,7 @@ class OriginInputExtractOutput(BaseModel):
 
 class LimsFetchInstrumentInput(BaseModel):
     """仪器获取(LIMS)节点输入"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自报告仪器数据组装节点的 checkDate（报告 testDate 归一）")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），来自报告仪器数据组装节点的 checkDate（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期）")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表，来自报告仪器数据组装节点的 equipmentCodes（报告 equipment[].no 去重）")
 
 
@@ -326,7 +326,7 @@ class LimsFetchInstrumentOutput(BaseModel):
 
 class LimsFetchStandardInput(BaseModel):
     """标准数据获取(LIMS)节点输入"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD，由报告标准数据组装节点从 reportData.testDate 归一产出）")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD，由报告标准数据组装节点按 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期 取值链从 reportData 归一产出）")
     standardCodes: List[str] = Field(default=[], description="标准编号列表（由报告标准数据组装节点从报告标准数组提取，去重保序）")
 
 
@@ -551,7 +551,7 @@ class RptInstrumentAssembleInput(BaseModel):
 
 class RptInstrumentAssembleOutput(BaseModel):
     """报告仪器数据组装节点输出"""
-    checkDate: str = Field(default="", description="检测日期（取报告 testDate 归一为 YYYY-MM-DD，无法解析为空串），供仪器获取(LIMS)查询台账；GlobalState.checkDate 声明了 reducer（非空优先），与报告标准数据组装并行写入不冲突")
+    checkDate: str = Field(default="", description="检测日期（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期，归一为 YYYY-MM-DD，无法解析为空串），供仪器获取(LIMS)查询台账；GlobalState.checkDate 声明了 reducer（非空优先），与报告标准数据组装并行写入不冲突")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账")
 
 
@@ -573,7 +573,7 @@ class StandardAuditInput(BaseModel):
 
 class StandardAuditOutput(BaseModel):
     """报告标准数据组装节点输出"""
-    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），由报告 testDate 归一，无法解析时为空串")
+    checkDate: str = Field(default="", description="检测日期（YYYY-MM-DD），由报告 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期 归一，无法解析时为空串")
     standardCodes: List[str] = Field(default=[], description="标准编号列表（报告检测依据标准按归一化编号去重保序，检测依据为空时回退判定依据），供标准数据获取(LIMS)查询台账")
 
 

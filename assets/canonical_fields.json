@@ -292,7 +292,7 @@
       }
     },
     "test_date": {
-      "label": "检测日期",
+      "label": "试验日期",
       "normalizer": "date_span",
       "matcher": "exact",
       "comparability": "degraded",
@@ -301,9 +301,26 @@
           "testDate"
         ],
         "origin": [
-          "testDate",
-          "testStartDate",
-          "testEndDate"
+          "testDate"
+        ],
+        "entrust": []
+      }
+    },
+    "detection_date": {
+      "label": "检测日期",
+      "normalizer": "date_span",
+      "matcher": "exact",
+      "comparability": "degraded",
+      "sources": {
+        "report": [
+          "detectionDate",
+          "detectionStartDate",
+          "detectionEndDate"
+        ],
+        "origin": [
+          "detectionDate",
+          "detectionStartDate",
+          "detectionEndDate"
         ],
         "entrust": []
       }

@@ -222,3 +222,125 @@ def test_report_value_takes_priority_over_entrust() -> None:
     only = payload["details"][0]
     assert only["reviewContent"] == "收样日期不晚于报告日期"
     assert only["reviewValue"] == "收样日期2026-07-09（报告），报告日期2026-07-31（报告）"
+
+
+def _report_with_single_detection() -> Dict[str, Any]:
+    """报告侧：检测日期为单点，其余日期齐备（委托日期只从委托单取）"""
+    return {
+        "formDate": "2026-07-02",
+        "receiveDate": "2026-07-03",
+        "testDate": "2026-07-05",
+        "detectionDate": "2026-07-06",
+        "issueDate": "2026-07-31",
+        "reportDate": "2026-07-31",
+    }
+
+
+def _report_with_span_detection() -> Dict[str, Any]:
+    """报告侧：检测日期为时间段（委托日期只从委托单取）"""
+    return {
+        "formDate": "2026-07-02",
+        "receiveDate": "2026-07-03",
+        "testDate": "2026-07-05",
+        "detectionDate": "",
+        "detectionStartDate": "2026-07-04",
+        "detectionEndDate": "2026-07-08",
+        "issueDate": "2026-07-31",
+        "reportDate": "2026-07-31",
+    }
+
+
+def test_single_detection_date_enables_r9_to_r12() -> None:
+    """检测日期为单点 → 追加 R9-R12 四条检测日期规则"""
+    payload = _run(
+        _report_with_single_detection(),
+        entrust_data={"entrustDate": "2026-07-01"},
+    )
+
+    contents = set(_contents(payload))
+    assert {
+        "试验日期不晚于检测日期",
+        "检测日期不晚于报告日期",
+        "收样日期不晚于检测日期",
+        "委托日期不晚于检测日期",
+    } <= contents
+    assert "检测开始日期不晚于检测结束日期" not in contents
+    assert payload["status"] == "通过"
+
+
+def test_span_detection_date_enables_span_rules() -> None:
+    """检测日期为时间段 → 追加 R13-R18，且不再输出单点检测日期规则"""
+    payload = _run(
+        _report_with_span_detection(),
+        entrust_data={"entrustDate": "2026-07-01"},
+    )
+
+    contents = set(_contents(payload))
+    assert {
+        "检测开始日期不晚于检测结束日期",
+        "检测开始日期不晚于试验日期",
+        "试验日期不晚于检测结束日期",
+        "检测结束日期不晚于报告日期",
+        "收样日期不晚于检测开始日期",
+        "委托日期不晚于检测开始日期",
+    } <= contents
+    assert "检测日期不晚于报告日期" not in contents
+    assert "试验日期不晚于检测日期" not in contents
+    assert payload["status"] == "通过"
+
+
+def test_detection_rules_absent_without_detection_date() -> None:
+    """报告没抽到检测日期 → 只跑公共 R1-R8，不出现任何检测日期规则"""
+    payload = _run(
+        {
+            "entrustDate": "2026-07-01",
+            "formDate": "2026-07-02",
+            "receiveDate": "2026-07-03",
+            "testDate": "2026-07-05",
+            "reportDate": "2026-07-31",
+        }
+    )
+
+    contents = set(_contents(payload))
+    assert not any("检测" in item for item in contents)
+    assert "试验日期不晚于报告日期" in contents
+
+
+def test_detection_date_before_test_date_flagged() -> None:
+    """检测日期早于试验日期 → R9 判不通过"""
+    report: Dict[str, Any] = _report_with_single_detection()
+    report["detectionDate"] = "2026-07-04"
+    payload = _run(report)
+
+    failed = _failed(payload)
+    assert payload["status"] == "不通过"
+    assert [row["reviewContent"] for row in failed] == ["试验日期不晚于检测日期"]
+    assert "不符合「试验日期≤检测日期」" in failed[0]["summary"]
+
+
+def test_span_end_after_report_date_flagged() -> None:
+    """检测结束日期晚于报告日期 → R16 判不通过"""
+    report: Dict[str, Any] = _report_with_span_detection()
+    report["detectionEndDate"] = "2026-08-01"
+    report["reportDate"] = "2026-07-31"
+    payload = _run(report)
+
+    failed = [row for row in _failed(payload) if row["reviewContent"] == "检测结束日期不晚于报告日期"]
+    assert len(failed) == 1
+    assert payload["status"] == "不通过"
+
+
+def test_detection_details_index_continuous_across_files() -> None:
+    """多份原始记录：检测日期规则逐份输出，index 仍全局连续"""
+    payload = _run(
+        _report_with_single_detection(),
+        origin_files=[
+            {"fileName": "origin_1.pdf", "fileData": {"testDate": "2026-07-05"}},
+            {"fileName": "origin_2.pdf", "fileData": {"testDate": "2026-07-06"}},
+        ],
+    )
+
+    indexes = [row["index"] for row in payload["details"]]
+    assert indexes == list(range(1, len(indexes) + 1))
+    assert payload["status"] == "通过"
+

@@ -43,6 +43,7 @@ _COVER_FIELDS: tuple = (
     "manufacturer",
     "entrustDate",
     "testDate",
+    "detectionDate",
     "archivesName",
     "issueDate",
     "testUnit",

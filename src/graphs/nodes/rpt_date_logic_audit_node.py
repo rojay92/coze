@@ -5,6 +5,9 @@
 试验日期优先取**该份原始记录**的 `testDate`（该份缺失时才回落报告的 `testDate`），
 因此每份原始记录的比对结论彼此独立。
 
+检测日期只来自报告：单点 `detectionDate` 与时间段 `detectionStartDate`/`detectionEndDate` 互斥，
+时间段时追加 R13-R18，单点时追加 R9-R12，公共规则 R1-R8 始终参与。
+
 审核规则按实际能取到的日期动态适配：只有规则两端日期都能解析成功的规则才纳入审核，
 缺失/无法解析的规则直接跳过；一份可比规则都没有时顶层仍判「通过」。
 输出 `rptDateAudit` 为扁平 details 结构（label + status + details），多份原始记录的明细按序号连续拼接，
@@ -19,12 +22,19 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import OriginBaseDataItem, RptDateLogicAuditInput, RptDateLogicAuditOutput
 from graphs.nodes._audit_utils import first_str
-from graphs.nodes._date_audit_helper import audit_rules, pick, rules_to_details, safe_str, worst_detail_status
+from graphs.nodes._date_audit_helper import (
+    DateRule,
+    audit_rules,
+    pick,
+    rules_to_details,
+    safe_str,
+    worst_detail_status,
+)
 
 logger = logging.getLogger(__name__)
 
-# (规则编号, 规则名称, 左侧日期键, 右侧日期键, 期望关系描述)
-_RULES: Tuple[Tuple[str, str, str, str, str], ...] = (
+# 公共规则 R1-R8：不依赖检测日期形态，始终参与审核
+_RULES_COMMON: Tuple[DateRule, ...] = (
     ("R1", "成型日期不晚于报告日期", "formDate", "reportDate", "成型日期≤报告日期"),
     ("R2", "收样日期不晚于报告日期", "receiveDate", "reportDate", "收样日期≤报告日期"),
     ("R3", "试验日期不晚于报告日期", "testDate", "reportDate", "试验日期≤报告日期"),
@@ -35,6 +45,24 @@ _RULES: Tuple[Tuple[str, str, str, str, str], ...] = (
     ("R8", "委托日期不晚于报告日期", "entrustDate", "reportDate", "委托日期≤报告日期"),
 )
 
+# 检测日期为「单点」时追加的规则（报告 detectionDate 非空）
+_RULES_SINGLE: Tuple[DateRule, ...] = (
+    ("R9", "试验日期不晚于检测日期", "testDate", "detectionDate", "试验日期≤检测日期"),
+    ("R10", "检测日期不晚于报告日期", "detectionDate", "reportDate", "检测日期≤报告日期"),
+    ("R11", "收样日期不晚于检测日期", "receiveDate", "detectionDate", "收样日期≤检测日期"),
+    ("R12", "委托日期不晚于检测日期", "entrustDate", "detectionDate", "委托日期≤检测日期"),
+)
+
+# 检测日期为「时间段」时追加的规则（报告 detectionStartDate/EndDate 均非空）
+_RULES_SPAN: Tuple[DateRule, ...] = (
+    ("R13", "检测开始日期不晚于检测结束日期", "detectionStartDate", "detectionEndDate", "检测开始日期≤检测结束日期"),
+    ("R14", "检测开始日期不晚于试验日期", "detectionStartDate", "testDate", "检测开始日期≤试验日期"),
+    ("R15", "试验日期不晚于检测结束日期", "testDate", "detectionEndDate", "试验日期≤检测结束日期"),
+    ("R16", "检测结束日期不晚于报告日期", "detectionEndDate", "reportDate", "检测结束日期≤报告日期"),
+    ("R17", "收样日期不晚于检测开始日期", "receiveDate", "detectionStartDate", "收样日期≤检测开始日期"),
+    ("R18", "委托日期不晚于检测开始日期", "entrustDate", "detectionStartDate", "委托日期≤检测开始日期"),
+)
+
 # 输出变量 rptDateAudit 的固定标签（输出变量属性）
 _OUTPUT_LABEL: str = "报告日期逻辑性审核"
 
@@ -43,6 +71,24 @@ def _origin_source_label(file_name: str) -> str:
     """原始记录侧取值的来源标签：带文件名，便于在 reviewValue 中区分是哪一份记录"""
     name: str = safe_str(file_name)
     return f"原始记录《{name}》" if name else "原始记录"
+
+
+def _select_rules(
+    detect_start: str,
+    detect_end: str,
+    file_name: str = "",
+) -> Tuple[DateRule, ...]:
+    """按报告检测日期的形态选择规则子集：时间段 → R1-R8 + R13-R18；单点/缺失 → R1-R8 + R9-R12"""
+    if detect_start and detect_end:
+        return _RULES_COMMON + _RULES_SPAN
+    if detect_start or detect_end:
+        logger.warning(
+            "报告日期逻辑审核：检测日期时间段只有一端（start=%s, end=%s，文件=%s），按单点规则审核",
+            detect_start,
+            detect_end,
+            file_name or "-",
+        )
+    return _RULES_COMMON + _RULES_SINGLE
 
 
 def _audit_dates(
@@ -73,6 +119,12 @@ def _audit_dates(
     )
     # 报告日期只可能来自报告
     report_date, report_src = pick((("报告", first_str(sd.get("reportDate"), sd.get("issueDate"))),))
+    # 检测日期只来自报告：单点 detectionDate 与时间段 start/end 互斥（抽取侧已纠偏）
+    detection_date, detection_src = pick((("报告", first_str(sd.get("detectionDate"))),))
+    detect_start, detect_start_src = pick((("报告", first_str(sd.get("detectionStartDate"))),))
+    detect_end, detect_end_src = pick((("报告", first_str(sd.get("detectionEndDate"))),))
+
+    rules: Tuple[DateRule, ...] = _select_rules(detect_start, detect_end, file_name)
 
     date_value: Dict[str, str] = {
         "entrustDate": entrust_date,
@@ -80,6 +132,9 @@ def _audit_dates(
         "receiveDate": receive_date,
         "testDate": test_date,
         "reportDate": report_date,
+        "detectionDate": detection_date,
+        "detectionStartDate": detect_start,
+        "detectionEndDate": detect_end,
     }
     date_source: Dict[str, str] = {
         "entrustDate": entrust_src,
@@ -87,8 +142,11 @@ def _audit_dates(
         "receiveDate": receive_src,
         "testDate": test_src,
         "reportDate": report_src,
+        "detectionDate": detection_src,
+        "detectionStartDate": detect_start_src,
+        "detectionEndDate": detect_end_src,
     }
-    return audit_rules(date_value, date_source, _RULES, "该份原始记录", "报告、该份原始记录、委托单")
+    return audit_rules(date_value, date_source, rules, "该份原始记录", "报告、该份原始记录、委托单")
 
 
 def _build_payload(details: List[Dict[str, Any]]) -> str:
@@ -108,7 +166,7 @@ def rpt_date_logic_audit_node(
 ) -> RptDateLogicAuditOutput:
     """
     title: 报告日期逻辑审核
-    desc: 拿报告的日期逐份与每份原始记录的日期做先后逻辑比对。只用 reportData、entrustData 与 originBaseData 中各份原始记录的结构化数据取数（成型/收样/委托/报告日期取报告，缺失回落委托单；试验日期取该份原始记录，缺失回落报告），不读报告正文；只有规则两端日期都能解析才审核，缺失规则跳过；按文件逐份审核后把各份明细拼成一个扁平列表，输出 rptDateAudit（JSON 字符串：label=报告日期逻辑性审核 + status(通过/不通过，取最差) + details[{index 全局连续序号, reviewContent(日期逻辑规则名称), reviewValue(实际日期对，来源于原始记录时标注「原始记录《文件名》」), subStatus(通过/不通过), summary(不通过原因/通过说明)}]）；无原始记录时按报告+委托单审核一次并把明细放在顶层 details
+    desc: 拿报告的日期逐份与每份原始记录的日期做先后逻辑比对。只用 reportData、entrustData 与 originBaseData 中各份原始记录的结构化数据取数（成型/收样/委托/报告日期取报告，缺失回落委托单；试验日期取该份原始记录，缺失回落报告；检测日期只取报告，单点 detectionDate 与时间段 detectionStartDate/detectionEndDate 互斥），不读报告正文；规则按形态动态启用：公共 R1-R8（成型/收样/试验/委托/报告），检测日期为单点时追加 R9-R12（试验≤检测、检测≤报告、收样≤检测、委托≤检测），时间段时追加 R13-R18（检测开始≤检测结束、检测开始≤试验、试验≤检测结束、检测结束≤报告、收样≤检测开始、委托≤检测开始）；只有规则两端日期都能解析才审核，缺失规则跳过；按文件逐份审核后把各份明细拼成一个扁平列表，输出 rptDateAudit（JSON 字符串：label=报告日期逻辑性审核 + status(通过/不通过，取最差) + details[{index 全局连续序号, reviewContent(日期逻辑规则名称), reviewValue(实际日期对，来源于原始记录时标注「原始记录《文件名》」), subStatus(通过/不通过), summary(不通过原因/通过说明)}]）；无原始记录时按报告+委托单审核一次并把明细放在顶层 details
     """
     ctx = runtime.context
     _ = config

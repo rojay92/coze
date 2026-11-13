@@ -6,8 +6,9 @@
 import json
 import logging
 import re
+import unicodedata
 from datetime import datetime, date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from graphs.nodes._origin_texts import read_origin_texts
 from graphs.nodes._validity_flag import origin_file_indices, origin_invalid_indices
@@ -145,6 +146,127 @@ def safe_list(v: Any) -> List[Any]:
     if isinstance(v, list):
         return v
     return [v]
+
+
+# 仅年月写法：2026-02 / 2026年2月
+_DATE_YM_RE = re.compile(r"^(\d{4})\s*[-./年]\s*(\d{1,2})\s*月?$")
+
+# 完整日期：2026-01-05 / 2026.1.5 / 2026年1月5日 / 20260105
+_DATE_FULL_RE = re.compile(r"(\d{4})\s*[-./年]?\s*(\d{1,2})\s*[-./月]?\s*(\d{1,2})\s*日?")
+
+# 区间尾段（只有月日，年份沿用首段）：~1.8 / 至01-08 / 至8日
+_DATE_TAIL_RE = re.compile(
+    r"^\s*(?:~|～|至|到|—|–|-|－)\s*(\d{1,2})\s*(?:[-./月]\s*(\d{1,2}))?\s*日?\s*$"
+)
+
+
+def normalize_date_text(value: Any, allow_year_month: bool = True) -> str:
+    """日期文本归一：可解析 → YYYY-MM-DD（仅年月且 allow_year_month 时保留 YYYY-MM）；无法解析 → 空串"""
+    raw: Any = value
+    if isinstance(raw, str):
+        text: str = unicodedata.normalize("NFKC", raw).strip()
+    elif raw is None:
+        text = ""
+    else:
+        text = unicodedata.normalize("NFKC", str(raw)).strip()
+    if not text:
+        return ""
+    if allow_year_month:
+        matched = _DATE_YM_RE.match(text)
+        if matched is not None:
+            year_ym, month_ym = int(matched.group(1)), int(matched.group(2))
+            if 1 <= month_ym <= 12:
+                return f"{year_ym:04d}-{month_ym:02d}"
+            return ""
+    parsed: Optional[date] = parse_date(text)
+    if parsed is None:
+        return ""
+    return parsed.strftime("%Y-%m-%d")
+
+
+def split_date_span(value: Any) -> Tuple[str, str]:
+    """把检测日期时间段拆成 (开始, 结束)，各自归一为 YYYY-MM-DD；非区间写法返回 ("", "")。
+
+    支持：2026-01-05~2026-01-08 / 2026.1.5—1.8 / 2026年1月5日至8日 / 2026/01/05-2026/01/08
+    """
+    raw_text: str = normalize_span_text(value)
+    if not raw_text:
+        return "", ""
+    matches: List[Any] = list(_DATE_FULL_RE.finditer(raw_text))
+    if len(matches) >= 2:
+        start: str = _span_part(matches[0].group(1), matches[0].group(2), matches[0].group(3))
+        end: str = _span_part(matches[1].group(1), matches[1].group(2), matches[1].group(3))
+        if start and end:
+            return start, end
+        return "", ""
+    if len(matches) == 1:
+        first: Any = matches[0]
+        tail_text: str = raw_text[first.end():].strip()
+        if not tail_text:
+            return "", ""
+        tail = _DATE_TAIL_RE.match(tail_text)
+        if tail is None:
+            return "", ""
+        start = _span_part(first.group(1), first.group(2), first.group(3))
+        if tail.group(2) is not None:
+            # 至01-08 / ~1.8：尾段自带月日
+            end = _span_part(first.group(1), tail.group(1), tail.group(2))
+        else:
+            # 至8日：尾段只有日，月份沿用首段
+            end = _span_part(first.group(1), first.group(2), tail.group(1))
+        if start and end:
+            return start, end
+    return "", ""
+
+
+def normalize_span_text(value: Any) -> str:
+    """区间文本预处理：全角转半角、去空白、去掉「检测日期：」等标签前缀"""
+    if value is None:
+        return ""
+    text: str = str(value).strip()
+    if not text:
+        return ""
+    text = re.sub(r"^[^\d]{0,12}[:：]", "", text).strip()
+    return re.sub(r"\s+", "", text)
+
+
+def _span_part(year_text: str, month_text: str, day_text: str) -> str:
+    """三段日期分量 → YYYY-MM-DD，非法分量返回空串"""
+    try:
+        year: int = int(year_text)
+        month: int = int(month_text)
+        day: int = int(day_text)
+    except (TypeError, ValueError):
+        return ""
+    if month < 1 or month > 12 or day < 1 or day > 31:
+        return ""
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
+def normalize_check_date(value: Any) -> str:
+    """检测日期归一：兼容时间戳/中文日期/斜杠日期/全角数字，统一 YYYY-MM-DD，解析不出返回空串"""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        stamp: float = float(value)
+        if stamp > 1e12:
+            stamp = stamp / 1000.0
+        if stamp > 1e9:
+            return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d")
+        return ""
+    return normalize_date_text(value, allow_year_month=False)
+
+
+def pick_check_date(report_data: Any) -> str:
+    """LIMS 台账查询用「检测日期」取值链：detectionDate（单点）→ detectionStartDate（时间段起点）→ testDate（试验日期）"""
+    if not isinstance(report_data, dict):
+        return ""
+    data: Dict[str, Any] = report_data
+    for key in ("detectionDate", "detectionStartDate", "testDate"):
+        text: str = normalize_check_date(data.get(key))
+        if text:
+            return text
+    return ""
 
 
 def first_str(v: Any, *fallbacks: Any) -> str:

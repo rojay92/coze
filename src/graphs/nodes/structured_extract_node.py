@@ -12,7 +12,7 @@ from storage.database.supabase_client import get_supabase_client
 from graphs.state import StructuredExtractInput, StructuredExtractOutput
 from graphs.nodes._input_extract_helper import build_report_id
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
-from graphs.nodes._audit_utils import clip_for_llm
+from graphs.nodes._audit_utils import clip_for_llm, normalize_date_text, split_date_span
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._field_assembler import (
@@ -38,7 +38,78 @@ _FIELD_MAP = {
 }
 
 # 需要强制收敛为字符串的字段（原恒等映射项：只做类型收敛，不改字段名）
-_STR_FIELDS: tuple = ("engName", "formDate", "receiveDate")
+_STR_FIELDS: tuple = (
+    "engName",
+    "testDate",
+    "formDate",
+    "receiveDate",
+    "detectionDate",
+    "detectionStartDate",
+    "detectionEndDate",
+)
+
+# 参与归一与互斥纠偏的日期字段
+_DATE_KEYS: tuple = (
+    "entrustDate",
+    "formDate",
+    "receiveDate",
+    "testDate",
+    "detectionDate",
+    "detectionStartDate",
+    "detectionEndDate",
+    "issueDate",
+)
+
+
+def _normalize_report_dates(data: Dict[str, Any]) -> None:
+    """日期归一 + 检测日期单点/区间互斥纠偏（原地修改）。
+
+    1) 单点 detectionDate 里若写着时间段（2026-01-05~2026-01-08）→ 先拆到 detectionStartDate/detectionEndDate；
+    2) 各日期字段统一归一为 YYYY-MM-DD（仅年月保留 YYYY-MM），无法解析保留原值；
+    3) 互斥纠偏：区间两端齐全 → detectionDate 置空（只留区间）；区间只有一端 → 保留单点、清空区间。
+    """
+    # 1) 拆区间必须在归一之前：归一会把「2026年1月5日至1月8日」压成首个日期，丢失区间信息
+    raw_single: str = _safe_str(data.get("detectionDate")).strip()
+    span_start, span_end = split_date_span(raw_single)
+    if span_start and span_end:
+        data["detectionStartDate"] = span_start
+        data["detectionEndDate"] = span_end
+        data["detectionDate"] = ""
+
+    # 2) 日期归一（保持既有口径：无法解析保留原值）
+    for key in _DATE_KEYS:
+        raw: str = _safe_str(data.get(key)).strip()
+        if not raw:
+            continue
+        normalized: str = normalize_date_text(raw)
+        if normalized:
+            data[key] = normalized
+
+    single_text: str = _safe_str(data.get("detectionDate")).strip()
+    start_text: str = _safe_str(data.get("detectionStartDate")).strip()
+    end_text: str = _safe_str(data.get("detectionEndDate")).strip()
+
+    # 3) 互斥纠偏：区间优先，单点让位
+    if start_text and end_text:
+        data["detectionStartDate"] = start_text
+        data["detectionEndDate"] = end_text
+        data["detectionDate"] = ""
+    elif single_text:
+        data["detectionDate"] = single_text
+        data["detectionStartDate"] = ""
+        data["detectionEndDate"] = ""
+        if start_text or end_text:
+            logger.warning(
+                "报告日期归一：检测日期区间只有一端（start=%s, end=%s），保留单点 %s 并清空区间",
+                start_text,
+                end_text,
+                single_text,
+            )
+    else:
+        data["detectionDate"] = ""
+        data["detectionStartDate"] = ""
+        data["detectionEndDate"] = ""
+
 
 # 封面字段（coverData）→ 报告结构化字段的补充映射已迁移至「报告封面抽取」节点 + 汇聚节点处理
 
@@ -478,6 +549,11 @@ def structured_extract_node(
     structured_data, filled_fields = fill_from_candidates(structured_data, candidates)
     if filled_fields:
         logger.info("结构化抽取：候选表回补 %d 个字段 %s", len(filled_fields), filled_fields)
+
+    # 5.6) 日期归一 + 检测日期单点/区间互斥纠偏（必须在候选回补之后：回补可能带出区间值）
+    _normalize_report_dates(structured_data)
+    # 归一后同步报告日期别名，避免 reportDate 与 issueDate 写法不一致
+    structured_data["reportDate"] = _safe_str(structured_data.get("issueDate")).strip()
 
     # 6) 报告编号 / 关联键：reportId 由公共上游「报告数据提取」统一产出（并行分支共用，本节点只读不写）
     report_no = _first_str(structured_data.get("reportNo"), state.reportNo)
