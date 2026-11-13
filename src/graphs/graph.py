@@ -1,6 +1,6 @@
 """审核报告工作流 - 主图编排
 
-流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取) 与 原始记录侧(原始记录数据提取 → 原始记录基础数据抽取/实验数据抽取 两并列) → 两侧汇聚 → 委托单获取(LIMS,type=5) → 四类审核分组(基础信息/多源数据/合规性/资质，13个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）→ 结束
+流程：输入文件（报告可拆成多份按上传顺序拼接） → 源数据提取 →【并列】报告侧(报告数据提取 → 报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取)、原始记录侧(原始记录数据提取 → 原始记录基础数据抽取/实验数据抽取 两并列) 与 委托单侧(委托单数据提取 → 委托单基础数据抽取) → 三侧汇聚 → 四类审核分组(基础信息/多源数据/合规性/资质，13个子维度审核节点全部在主画布可见) → 汇总（报告编号多值不再中断流程，按首个编号继续审核并在汇总中提示人工确认；分册分页连续性仅记录不阻断）→ 结束
 （原「审核结果网页展示」节点已移除，summary 产出扁平审核结论，output_group 收拢为 rptReview/originReview/entrustReview 三组后作为工作流终节点。）
 """
 from langgraph.graph import StateGraph, END
@@ -21,7 +21,8 @@ from graphs.nodes.aux_structured_extract_node import aux_structured_extract_node
 from graphs.nodes.record_origin_no_extract_node import record_origin_no_extract_node
 from graphs.nodes.record_extract_group_node import record_extract_group_node
 from graphs.nodes.report_extract_group_node import report_extract_group_node
-from graphs.nodes.entrust_fetch_node import entrust_fetch_node
+from graphs.nodes.entrust_extract_node import entrust_extract_node
+from graphs.nodes.entrust_basic_extract_node import entrust_basic_extract_node
 from graphs.nodes.validity_filter_node import validity_filter_node
 from graphs.nodes.validity_shortcut_node import validity_shortcut_node
 # 基础信息审核分组
@@ -102,7 +103,12 @@ builder.add_node("report_extract_group", report_extract_group_node)  # 报告侧
 builder.add_node("record_extract_group", record_extract_group_node)  # 原始记录侧两并列分支汇聚（透传）
 
 # ---- 阶段四：委托单获取（LIMS type=5，按报告编号结构化返回） ----
-builder.add_node("entrust_fetch", entrust_fetch_node)  # 按报告编号从 LIMS 获取委托单结构化数据（前置：报告侧抽取汇聚 / 原始记录侧抽取汇聚）
+builder.add_node("entrust_extract", entrust_extract_node)  # 委托单数据提取：委托单文件 → 委托单全文文本（与报告侧/原始记录侧并列，起点同为源数据提取）
+builder.add_node(
+    "entrust_basic_extract",
+    entrust_basic_extract_node,
+    metadata={"type": "agent", "llm_cfg": "config/entrust_basic_extract_llm_cfg.json"},
+)  # 委托单基础数据抽取：大模型从委托单全文抽取 24 个标准字段 → entrustData + InvalidEntrust
 builder.add_node("validity_filter", validity_filter_node)  # 依据 InvalidRpt / InvalidOrigin 清空不参与审核的输入并剔除无效原始记录文件
 builder.add_node("validity_shortcut", validity_shortcut_node)  # 依据两个有效性标记统一收口审核结论（不在范围内的维度改写为空结论，格式不变）
 
@@ -176,6 +182,9 @@ builder.add_conditional_edges(
 # ---- 源数据提取 → 报告侧（报告数据提取）与原始记录侧（原始记录数据提取）两路并列 ----
 builder.add_edge("stage_source_split", "extract_inputs")
 builder.add_edge("stage_source_split", "origin_input_extract")
+# 委托单侧：源数据提取 → 委托单数据提取（委托单文件解析为全文）→ 委托单基础数据抽取（大模型抽字段）
+builder.add_edge("stage_source_split", "entrust_extract")
+builder.add_edge("entrust_extract", "entrust_basic_extract")
 # 报告侧：报告数据提取 → 报告编号抽取（串行，编号为基础数据抽取的必要入参）与报告封面抽取并列
 # 报告侧三条分支并行：编号抽取 / 基础数据抽取 / 封面抽取（编号不参与基础数据抽取的 LLM 入参，仅用于编号回填，故可并行）
 builder.add_edge("extract_inputs", "number_extract")
@@ -188,17 +197,17 @@ builder.add_edge(["aux_structured_extract", "record_origin_no_extract"], "record
 # 报告侧两条并行分支（基础数据抽取/封面抽取）必须用一条汇聚边收拢，避免同父并行节点写冲突
 # 汇聚必须等待编号抽取完成：编号权威值在汇聚节点回填，缺此入边会取到空编号
 builder.add_edge(["number_extract", "structured_extract", "cover_extract"], "report_extract_group")
-# 两侧抽取汇聚后进入委托单获取。必须写成**一条**汇聚边：多入边是「逐触发」，
-# 拆成两条时只要两侧落在不同超级步，entrust_fetch 就会被执行两次（多打一次 LIMS 接口，
-# 且首次可能读到尚未写入的报告侧数据）
+# 三侧（报告侧 / 原始记录侧 / 委托单侧）汇聚后进入有效性过滤。必须写成**一条**三入边的汇聚边：
+# 多入边是「逐触发」，拆成多条时只要各侧落在不同超级步，validity_filter 就会被执行多次
 # 分册分页连续性只记录到 reportPartsStatus，不阻断流程（缺页/漏传由页码类审核给出结论）
-builder.add_edge(["report_extract_group", "record_extract_group"], "entrust_fetch")
+builder.add_edge(
+    ["report_extract_group", "record_extract_group", "entrust_basic_extract"],
+    "validity_filter",
+)
 
-# 串行取数（业务约束）：封面获取必须在委托单获取之后执行，禁止改为并行
 # 封面取数已后置到「报告基础信息审核」之后（见下方 doc_slice → cover_lims_fetch），
 # 使其与正文审核链路重叠，不再阻塞四类审核分组的启动
-# 四类审核分组（透传节点）→ 子维度审核分支，由委托单获取完成后触发
-builder.add_edge("entrust_fetch", "validity_filter")
+# 四类审核分组（透传节点）→ 子维度审核分支，由三侧抽取汇聚完成后触发
 builder.add_edge("validity_filter", "stage_basic_split")
 builder.add_edge("validity_filter", "stage_multi_split")
 builder.add_edge("validity_filter", "stage_compliance_split")

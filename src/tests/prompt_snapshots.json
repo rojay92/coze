@@ -11,6 +11,8 @@
   "context_audit_llm_cfg.json:up": "4811a637194b33f29668650cd33be14e11bbb0159403002ede7d715fb53de049",
   "cover_extract_llm_cfg.json:sp": "bdf8bb2ae839c2163be7b7845dd3077fc2b710d59c1e7de921364169a1ca9383",
   "cover_extract_llm_cfg.json:up": "157cc683098950fb0b9c761a6211e559540ad8fe66b10381257fdbc19a97c89c",
+  "entrust_basic_extract_llm_cfg.json:sp": "63baf7339c6698fb49cd6290b6e7bb98b3322bee1c1f47cef62ed1d99afddefb",
+  "entrust_basic_extract_llm_cfg.json:up": "fab451181d184f5f387554af69fb52d4ca30e8871be0b4a156b27eb98249d1d9",
   "format_audit_llm_cfg.json:sp": "db2f051908b9c45ed8893f712793a26144230e678a6fd2b981525dd27da3e595",
   "format_audit_llm_cfg.json:up": "7d03de93ea4ab6f1d09b8fe0f7394448a1f51939d3ced4b8c2cbb30f41e3eaac",
   "number_extract_llm_cfg.json:sp": "fa478118c11bd16a6d4c954c3e095327e49116e73bc9ea5e048d9896b00ab1a4",

@@ -307,12 +307,14 @@ def test_input_validate_report_file_list() -> None:
 
 
 def test_graph_has_no_page_gate() -> None:
-    """分册分页只记录不阻断：主图不得再有分册闸门节点，两侧抽取汇聚直接连委托单获取"""
+    """分册分页只记录不阻断：主图不得再有分册闸门节点，三侧抽取汇聚直接连有效性过滤"""
     from graphs.graph import main_graph
 
     assert "page_gate" not in main_graph.nodes
     edge_pairs = {(edge.source, edge.target) for edge in main_graph.get_graph().edges}
-    assert ("report_extract_group", "entrust_fetch") in edge_pairs
-    assert ("record_extract_group", "entrust_fetch") in edge_pairs
+    assert ("report_extract_group", "validity_filter") in edge_pairs
+    assert ("record_extract_group", "validity_filter") in edge_pairs
+    assert ("entrust_basic_extract", "validity_filter") in edge_pairs
+    assert "entrust_fetch" not in main_graph.nodes
 
 

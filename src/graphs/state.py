@@ -153,8 +153,9 @@ class GlobalState(BaseModel):
     codingRulesText: str = Field(default="", description="从知识库编码规则库检索到的编码规则原文（按业务类型）")
     codingRuleStatus: dict = Field(default={}, description="编码规则获取过程状态：业务类型、通道1是否配置、规则来源等")
     # ---- 委托单/原始记录入库（知识库 + 数据库，以 reportId 关联） ----
-    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
-    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}，用于区分接口失败与委托单缺失")
+    entrustData: dict = Field(default={}, description="委托单结构化数据（由委托单基础数据抽取节点从委托单文件全文抽取；标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未抽取到委托单数据")
+    entrustTexts: str = Field(default="", description="委托单全文文本（委托单数据提取节点产出；长文本为 /tmp 缓存引用，读取用 read_doc_text 还原全文）")
+    entrustExtractStatus: dict = Field(default={}, description="委托单文件提取/抽取状态：{status: ok|empty|error|invalid|no_file, message, charCount, missingFields}，用于区分文件解析失败、文本为空、抽取无效与正常")
     InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"正常\"} 委托单正常；{\"status\":\"1\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（LIMS 接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"2\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段 工程名称、委托单位、委托日期、检测项目 之一）。由委托单获取(LIMS)节点输出；status 为 1 或 2 时委托单相关一致性审核维度跳过")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="原始记录基础数据抽取结果（按文件分组，一份原始记录一条：fileIndex/fileName/fileData；不做跨文件合并）")
     standardCodes: list = Field(default=[], description="标准编号列表（由报告标准数据组装节点从 reportData 的标准数组提取，按归一化编号去重保序），供标准数据获取(LIMS)使用")
@@ -879,17 +880,29 @@ class JoinComplianceInput(BaseModel):
 
 
 
-class EntrustFetchInput(BaseModel):
-    """委托单获取节点输入（LIMS type=5）"""
-    reportNo: str = Field(default="", description="报告编号，用于 LIMS 查询委托单")
-    InvalidEntrust: str = Field(default="", description="上游入参校验写入的委托单有效性标记（委托单文件未传时为「未获取到委托单」）；LIMS 未取到可用数据时沿用该标记，避免覆盖为通用文案")
+class EntrustExtractInput(BaseModel):
+    """委托单数据提取节点输入"""
+    entrustfiles: Optional[File] = Field(default=None, description="委托单文件（开始节点入参，只会有 1 个文件）")
 
 
-class EntrustFetchOutput(BaseModel):
-    """委托单获取节点输出"""
-    entrustData: dict = Field(default={}, description="LIMS 委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），为空表示未取到委托单")
-    entrustFetchStatus: dict = Field(default={}, description="LIMS 委托单取数状态：{status: ok|empty|error, message, reportNo, missingFields}；error 表示接口调用失败，empty 表示接口正常但无委托单数据，missingFields 为缺失的必填字段 key 列表")
-    InvalidEntrust: str = Field(..., description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"正常\"} 委托单正常；{\"status\":\"1\",\"message\":\"未获取到委托单文件\"} 未获取到委托单（接口调用失败 / 接口未返回任何委托单数据）；{\"status\":\"2\",\"message\":\"委托单无效\"} 有返回数据但不可用（数据全空、字段全为占位符，或缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一）")
+class EntrustExtractOutput(BaseModel):
+    """委托单数据提取节点输出"""
+    entrustTexts: str = Field(default="", description="委托单全文文本（长文本为 /tmp 缓存引用，读取用 read_doc_text 还原全文；未传文件/无文本层/解析失败时为空串）")
+    entrustExtractStatus: dict = Field(default={}, description="委托单文本提取状态：{status: ok|empty|error, message, charCount}；empty 表示未传文件或文件无文本层，error 表示解析异常")
+
+
+class EntrustBasicExtractInput(BaseModel):
+    """委托单基础数据抽取节点输入"""
+    entrustTexts: str = Field(default="", description="委托单全文文本（可能是 /tmp 缓存引用）")
+    entrustfiles: Optional[File] = Field(default=None, description="委托单文件（仅用于区分「未传文件」与「文件无文本」：未传时不覆盖入参校验写入的 InvalidEntrust）")
+    InvalidEntrust: str = Field(default="", description="上游入参校验写入的委托单有效性标记（委托单文件未传时为 {\"status\":\"0\",\"message\":\"未获取到委托单\"}）")
+
+
+class EntrustBasicExtractOutput(BaseModel):
+    """委托单基础数据抽取节点输出"""
+    entrustData: dict = Field(default={}, description="委托单标准字段数据（24 字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate），缺失字段补空串")
+    InvalidEntrust: str = Field(..., description="委托单有效性标记（JSON 字符串）：{\"status\":\"0\",\"message\":\"正常\"} 委托单正常；{\"status\":\"2\",\"message\":\"委托单无效\"} 委托单文本为空、大模型未抽到数据、数据全为空/占位符，或缺少必填字段（工程名称、委托单位、委托日期、检测项目）之一；未传委托单文件时透传入参校验写入的 {\"status\":\"0\",\"message\":\"未获取到委托单\"}")
+    entrustExtractStatus: dict = Field(default={}, description="委托单抽取状态：{status: ok|invalid|no_file, message, charCount, missingFields}")
 
 
 # ---------------- 长文档分片扫描（四层漏斗：规则 → 分片 → 锚点 → 裁决） ----------------
