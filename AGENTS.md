@@ -1304,3 +1304,25 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **代码落点**：`src/tools/std_basis.py`（`STD_CODE_RE`、`WRAP_TAIL_CHARS`/`MAX_WRAP_LINES`、`_judg_segments`、`judg_basis_from_text`、`basis_equal`）；`src/graphs/nodes/rpt_standard_audit_node.py`（`_judg_payload`）；`src/graphs/nodes/_field_assembler.py`（`STANDARD_CODE_RE`）。
 - **测试**：新增 `src/tests/test_judg_basis_missing_std.py`（11 例：多前缀编号识别、折行编号识别、`basis_equal` 缺项说明、原始记录多一条/报告多一条判不通过、两侧同两条仍通过、无编号第二条不得被收敛、判定依据折行续接与字段截断、抽取层能抽到 JT 编号）；`pytest src/tests` **674 项全通过**。
 - **端到端验证（回归样例）**：新增 `assets/mock/gen_judg_case.py`（`*.docx` 被 .gitignore 忽略，需要时执行 `python assets/mock/gen_judg_case.py` 重建）——`判定依据缺项-报告.docx`（判定依据仅 `GB 8076-2008 混凝土外加剂`）与 `判定依据缺项-原始记录.docx`（判定依据 `GB 8076-2008`、`JT/T 523-2022`，含样品信息与检测数据）。`test_run` 实测 `originJudgAudit`：`status=不通过`、`itemStatus=不通过`、details 2 条 —— 第 1 条 `一致`（`混凝土外加剂(GB 8076-2008)` 两侧都有）、第 2 条 `不一致`（`rptReviewValue=""`、`originReviewValue="公路工程混凝土外加剂应用技术规范(JT/T 523-2022)"`、summary「该份原始记录引用了「…」，报告未引用该标准」）。
+
+### 2026-04 修复：判定依据「报告侧栏位缺失/空值」口径（Bug 8050）
+
+- **现象**：第 6 项「原始记录判定标准一致性审核」中原始记录有判定依据（`GB/T 50081-2019、JGJ 55-2011`）、报告侧为空，结论却"通过"，说明为"报告未解析出判定依据标准文本，未完成比对，按一致处理"。
+- **根因**：`_judg_payload` 在 `not rpt_vals` 时提前 return `_covered_item(...)`（该 helper 固定写 `subStatus=一致`），既绕过了逐条比对，又把"报告没写"「抽取漏」"无法比对"统一当成"一致"；且节点只吃结构化 `judgStandards`（`judg_basis(report_data, "")`），无法区分"没有该栏"与"有栏但没解析出值"。
+- **业务口径（已确认）**：
+  1. 报告侧**没有**「判定依据」栏，或栏值为 `/`、`\` 等占位符 → 视为**没有** → **不进行一致性判断（通过）**；
+  2. 报告侧**有**「判定依据」栏但值为**空** → 视为**有** → 判**不一致**；
+  3. 两侧都没有判定依据 → **通过**；
+  4. 两侧都有值 → 逐条比对，缺一条 / 内容不同 / 版本不同均判**不一致**（不得收敛为一致）。
+- **实现**：
+  - `src/tools/std_basis.py`：新增栏位三态 `JUDG_STATE_VALUE / JUDG_STATE_EMPTY / JUDG_STATE_ABSENT`、占位符 `JUDG_PLACEHOLDERS = ("/", "\\", "／", "＼")` 与 `judg_basis_state(data, text) -> (items, state)`（结构化优先，其次正文标签；正文有标签但值为空白 → `EMPTY`，值为占位符或全无标签 → `ABSENT`）。
+  - `src/graphs/nodes/rpt_standard_audit_node.py`：新增 `_judg_state(data, text)`（节点内等价实现，仅依赖 `std_basis` 的既有 API，避免与平台侧模块缓存产生导入依赖）与 `_origin_text_of(originTexts, file_index)`；`_judg_payload(rpt_judg, org_judg, rpt_state, org_state)` 按上述矩阵判定：`ABSENT` → 不比对通过、`EMPTY` → 逐条不一致（文案"报告「判定依据」栏存在但未填写"）、两侧有值 → 逐条比对、两侧皆空 → 通过。节点 docstring 已写明口径。
+  - `src/graphs/state.py`：`RptStandardAuditInput` 新增 `reportText`（报告全文）与 `originTexts`（各原始记录全文，按 `fileIndex` 对应），均支持 `cache://` 引用、节点内用 `read_doc_text` 还原。字段同名即可从 `GlobalState` 自动注入，`graph.py` 无需新增边。
+- **测试**：`src/tests/test_rpt_judg_basis.py` 旧用例按新口径改写（原"任一侧缺失 → 按一致/不计问题"已废弃），新增栏位三态、`/` 占位符、报告栏空判不一致、原始记录栏空判不一致、两侧皆空判通过等用例；`pytest src/tests` **683 项全通过**。
+- **端到端验证**（`assets/mock/gen_judg_case.py` 可一键重建 4 份样例报告）：
+  | 报告样例 | 原始记录 | `originJudgAudit` 结果 |
+  |---|---|---|
+  | `判定依据缺项-报告.docx`（只有 `GB 8076-2008`） | 2 条（`GB 8076-2008`、`JT/T 523-2022`） | **不通过**，2 条明细：1 条一致、1 条"原始记录引用了「JT/T 523-2022」，报告未引用" |
+  | `判定依据有栏空值-报告.docx`（`判定依据：` 空值） | 同上 | **不通过**，2 条均为"报告「判定依据」栏存在但未填写，该份原始记录引用「…」" |
+  | `判定依据无栏-报告.docx`（无该栏） | 同上 | **通过**，说明"报告未标注「判定依据」栏，视为没有判定依据，不进行一致性比对" |
+  | `判定依据斜杠-报告.docx`（`判定依据：/`） | 同上 | **通过**，同占位符视为没有 |

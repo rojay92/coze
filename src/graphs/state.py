@@ -578,15 +578,17 @@ class StandardAuditOutput(BaseModel):
 
 
 class RptStandardAuditInput(BaseModel):
-    """原始记录标准一致性审核节点输入（仅保留报告侧与原始记录侧结构化数据两路入参）"""
+    """原始记录标准一致性审核节点输入（报告侧与原始记录侧结构化数据 + 两侧全文，全文用于识别「判定依据」栏位状态）"""
     reportData: dict = Field(default={}, description="报告结构化数据（读取 detectionStandards 检测依据标准、judgStandards 判定依据标准，均为对象数组 [{code,name,type,year}]）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份读取 detectionStandards/judgStandards 与报告侧比对）")
+    reportText: str = Field(default="", description="检测报告全文文本（支持 cache:// 引用，节点内用 read_doc_text 还原；用于识别报告是否有「判定依据」栏、栏值是否为空或为占位符）")
+    originTexts: List[OriginRecordText] = Field(default=[], description="原始记录各文件全文（按 fileIndex 与 originBaseData 对应，fileText 为全文或 cache:// 引用；用于识别每份原始记录是否有「判定依据」栏）")
 
 
 class RptStandardAuditOutput(BaseModel):
     """原始记录标准一致性审核节点输出"""
     originStdAudit: str = Field(..., description="原始记录检测标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「标准名称（标准号）」),originReviewValue(原始记录侧「标准名称（标准号）」),subStatus(一致/不一致),summary}]}]）")
-    originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]）")
+    originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]）；口径：报告无「判定依据」栏或栏值为「/」时视为没有、不比对（通过），报告有栏但值为空视为有并判不一致，两侧都有值时缺一条/不同均判不一致")
 
 
 class CodingRuleFetchInput(BaseModel):

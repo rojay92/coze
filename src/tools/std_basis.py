@@ -55,6 +55,14 @@ MAX_BASIS_ITEMS = 20
 WRAP_TAIL_CHARS: Tuple[str, ...] = ("、", "，", ",", "；", ";", "/", "及", "和")
 MAX_WRAP_LINES = 3
 
+# 「判定依据」栏位值为以下占位符时，业务口径视为「没有判定依据」，不参与一致性比对
+JUDG_PLACEHOLDERS: Tuple[str, ...] = ("/", "\\", "／", "＼")
+
+# 判定依据栏位状态（决定该字段能否参与一致性比对）
+JUDG_STATE_VALUE: str = "value"  # 栏位存在且有值
+JUDG_STATE_EMPTY: str = "empty"  # 栏位存在但值为空（空白），业务口径视为「有」，判不一致
+JUDG_STATE_ABSENT: str = "absent"  # 无该栏位，或栏值为「/」等占位符，业务口径视为「没有」，不比对
+
 
 def normalize_code(code: str) -> str:
     """标准编号归一：去空格、统一连接符、大写"""
@@ -182,10 +190,20 @@ def _structured_basis(raw: Any) -> List[str]:
     return items
 
 
+def _segment_value(segment: str) -> str:
+    """取标签段里「值」部分：截断后续字段标签、去掉分隔符与空白"""
+    value: str = str(segment or "")
+    cut = JUDG_CUT_RE.search(value)
+    if cut:
+        value = value[: cut.start()]
+    return value.strip(" ：:;；,，、|")
+
+
 def _judg_segments(text: str, label: str) -> List[str]:
     """取「标签：值」段，支持被 PDF 折行的多标准续接
 
     仅当上一行以分隔符（、，；/ 及 和）结尾时才续接下一行，避免把无关内容并进判定依据。
+    注意：栏位值本身就是占位符（如「/」）时不续接，否则占位符会被下一行内容错误补齐。
     """
     segments: List[str] = []
     lines: List[str] = str(text or "").splitlines()
@@ -198,6 +216,7 @@ def _judg_segments(text: str, label: str) -> List[str]:
         pointer: int = index
         while (
             segment.rstrip().endswith(WRAP_TAIL_CHARS)
+            and _segment_value(segment) not in JUDG_PLACEHOLDERS
             and pointer + 1 < len(lines)
             and pointer - index + 1 < MAX_WRAP_LINES
             and len(segment) < 160
@@ -218,10 +237,7 @@ def judg_basis_from_text(text: str) -> List[str]:
     items: List[str] = []
     for label in JUDG_LABELS:
         for segment in _judg_segments(text, label):
-            cut = JUDG_CUT_RE.search(segment)
-            if cut:
-                segment = segment[: cut.start()]
-            segment = segment.strip(" ：:;；,，、|")
+            segment = _segment_value(segment)
             codes: List[str] = extract_std_codes(segment)
             if codes:
                 for code in codes:
@@ -243,6 +259,53 @@ def judg_basis(data: Any, text: str = "") -> str:
     if not items:
         items = judg_basis_from_text(text)
     return _join_unique(items)
+
+
+def judg_basis_state(data: Any, text: str = "") -> Tuple[List[str], str]:
+    """判定依据抽取 + 栏位状态，用于「没有该栏 → 不比对 / 有栏但为空 → 判不一致」的口径。
+
+    返回 (条目列表, 状态)：
+    - JUDG_STATE_VALUE：栏位存在且有值（结构化优先，其次正文标签行）；
+    - JUDG_STATE_EMPTY：正文里有「判定依据」栏位，但值为空白（业务口径：视为「有」，判不一致）；
+    - JUDG_STATE_ABSENT：全文没有该栏位，或栏位值为「/」「\\」等占位符（业务口径：视为「没有」，不比对）。
+    """
+    items: List[str] = []
+    if isinstance(data, dict):
+        items = _structured_basis(data.get("judgStandards"))
+    # 结构化值本身可能就是占位符（如「/」），业务口径视为「没有」
+    items = [item for item in items if item.strip() and item.strip() not in JUDG_PLACEHOLDERS]
+    if items:
+        return items, JUDG_STATE_VALUE
+
+    source: str = str(text or "")
+    if not source:
+        # 无结构化数据也无正文，无法判断栏位是否存在，按「没有」处理（不比对，避免误报）
+        return [], JUDG_STATE_ABSENT
+
+    seen_empty: bool = False
+    for label in JUDG_LABELS:
+        for raw in _judg_segments(source, label):
+            value: str = _segment_value(raw)
+            if not value:
+                seen_empty = True
+                continue
+            if value in JUDG_PLACEHOLDERS:
+                continue
+            codes: List[str] = extract_std_codes(value)
+            if codes:
+                for code in codes:
+                    shown: str = display_code(code)
+                    if shown not in items:
+                        items.append(shown)
+            elif len(value) <= 80 and value not in items:
+                items.append(value)
+            if len(items) >= MAX_BASIS_ITEMS:
+                break
+    if items:
+        return items, JUDG_STATE_VALUE
+    if seen_empty:
+        return [], JUDG_STATE_EMPTY
+    return [], JUDG_STATE_ABSENT
 
 
 def basis_equal(org_basis: str, rpt_basis: str) -> Tuple[bool, str]:

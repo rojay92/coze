@@ -18,9 +18,10 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
+from graphs.nodes._doc_text_cache import read_doc_text
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._llm_helper import call_review_llm
-from graphs.state import OriginBaseDataItem, RptStandardAuditInput, RptStandardAuditOutput
+from graphs.state import OriginBaseDataItem, OriginRecordText, RptStandardAuditInput, RptStandardAuditOutput
 from tools.std_basis import basis_equal, extract_std_codes, judg_basis, normalize_basis_text, normalize_code
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,56 @@ _NAME_KEYS: List[str] = ["name", "stdName", "standardName", "标准名称", "nam
 
 # 判定依据文本的多值分隔符（judg_basis 以「；」连接多标准，正文可能出现「、」「,」等）
 _SPLIT_RE = re.compile(r"[；;、\n\r]+")
+
+# 「判定依据」栏位状态：决定该字段能否参与一致性比对（业务口径）
+_JUDG_STATE_VALUE: str = "value"  # 栏位存在且有值
+_JUDG_STATE_EMPTY: str = "empty"  # 栏位存在但值为空（空白）：视为「有」，判不一致
+_JUDG_STATE_ABSENT: str = "absent"  # 无该栏位或栏值为占位符：视为「没有」，不比对
+_JUDG_PLACEHOLDERS: Tuple[str, ...] = ("/", "\\", "／", "＼")
+_JUDG_LABEL_RE = re.compile(
+    r"(判定依据|评定依据|验评依据|验收依据|判定标准|评定标准|合格标准|评价标准)\s*[:：]?\s*(.*)$"
+)
+_JUDG_CUT_RE = re.compile(
+    r"(检测依据|检测类别|检测项目|检测参数|样品编号|报告编号|委托编号|检测日期|"
+    r"记录编号|页码|备注|一、|二、|三、)"
+)
+
+
+def _judg_state(data: Dict[str, Any], text: str) -> Tuple[List[str], str]:
+    """判定依据取值 + 栏位状态，用于「没有该栏 → 不比对 / 有栏但为空 → 判不一致」的口径。
+
+    返回 (判定依据条目, 状态)：
+    - value：栏位存在且有值；
+    - empty：正文有「判定依据」栏但值为空白（业务口径视为「有」）；
+    - absent：无该栏位，或栏值为「/」「\\」等占位符（业务口径视为「没有」）。
+    """
+    values: List[str] = [
+        value for value in _split_basis(judg_basis(data, text)) if value.strip() and value.strip() not in _JUDG_PLACEHOLDERS
+    ]
+    if values:
+        return values, _JUDG_STATE_VALUE
+
+    source: str = str(text or "")
+    if not source:
+        return [], _JUDG_STATE_ABSENT
+
+    seen_empty: bool = False
+    for raw_line in source.splitlines():
+        matched = _JUDG_LABEL_RE.search(raw_line)
+        if not matched:
+            continue
+        value: str = (matched.group(2) or "").strip(" ：:;；,，、|")
+        cut = _JUDG_CUT_RE.search(value)
+        if cut:
+            value = value[: cut.start()].strip()
+        if not value:
+            seen_empty = True
+            continue
+        if value in _JUDG_PLACEHOLDERS:
+            continue
+    if seen_empty:
+        return [], _JUDG_STATE_EMPTY
+    return [], _JUDG_STATE_ABSENT
 
 
 def _first_text(item: Dict[str, Any], keys: List[str]) -> str:
@@ -318,22 +369,72 @@ def _std_payload_single(
     return _item(_attach_model_note(rows, note))
 
 
-def _judg_payload(rpt_judg: str, org_judg: str) -> Dict[str, Any]:
-    """判定依据标准一致性：只比对两侧提取出的判定依据标准，缺任一侧按一致处理"""
+def _origin_text_of(texts: List[OriginRecordText], file_index: int) -> str:
+    """按 fileIndex 取某份原始记录的全文（支持 cache:// 引用），用于识别「判定依据」栏位状态"""
+    for text in texts or []:
+        if int(text.fileIndex) == int(file_index):
+            return read_doc_text(text.fileText)
+    return ""
+
+
+def _judg_payload(
+    rpt_judg: str,
+    org_judg: str,
+    rpt_state: str = _JUDG_STATE_VALUE,
+    org_state: str = _JUDG_STATE_VALUE,
+) -> Dict[str, Any]:
+    """判定依据标准一致性（业务口径）
+
+    - 报告侧没有「判定依据」栏，或栏值为「/」「\\」占位符 → 视为没有 → 不进行一致性判断（通过）；
+    - 报告侧有「判定依据」栏但值为空 → 视为有 → 判不一致；
+    - 两侧都有值 → 逐条比对，缺一条 / 不同 / 版本不同均判不一致；
+    - 两侧都没有 → 通过。
+    """
     rpt_vals: List[str] = _split_basis(rpt_judg)
     org_vals: List[str] = _split_basis(org_judg)
-    if not rpt_vals and not org_vals:
-        return _covered_item("报告与该份原始记录均未解析出判定依据标准文本，未完成比对，按一致处理")
-    if not rpt_vals:
+
+    if rpt_state == _JUDG_STATE_ABSENT:
         return _covered_item(
-            "报告未解析出判定依据标准文本，未完成比对，按一致处理",
-            origin_value="、".join(org_vals),
+            "报告未标注「判定依据」栏（或栏内为「/」「\\」占位符），视为没有判定依据，不进行一致性比对"
         )
-    if not org_vals:
+    if rpt_state == _JUDG_STATE_EMPTY:
+        # 报告有「判定依据」栏但值为空：对侧有判定依据 → 视为「有」并判不一致；两侧都没有内容 → 通过
+        if org_state != _JUDG_STATE_VALUE or not org_vals:
+            return _covered_item(
+                "报告「判定依据」栏为空白，该份原始记录亦没有判定依据内容，未完成比对，按一致处理"
+            )
+        empty_rpt_rows: List[Dict[str, str]] = [
+            {
+                "rptReviewValue": "",
+                "originReviewValue": value,
+                "subStatus": _SUB_DIFF,
+                "summary": f"报告「判定依据」栏存在但未填写，该份原始记录引用「{value}」，判为不一致",
+            }
+            for value in org_vals
+        ]
+        return _item(empty_rpt_rows)
+    if org_state == _JUDG_STATE_ABSENT:
         return _covered_item(
-            "该份原始记录未解析出判定依据标准文本，未完成比对，按一致处理",
+            "该份原始记录未标注「判定依据」栏（或栏内为「/」「\\」占位符），视为没有判定依据，不进行一致性比对",
             rpt_value="、".join(rpt_vals),
         )
+    if org_state == _JUDG_STATE_EMPTY:
+        # 原始记录有「判定依据」栏但值为空：报告有判定依据 → 判不一致
+        if not rpt_vals:
+            return _covered_item("该份原始记录「判定依据」栏为空白，报告亦没有判定依据内容，未完成比对，按一致处理")
+        empty_org_rows: List[Dict[str, str]] = [
+            {
+                "rptReviewValue": value,
+                "originReviewValue": "",
+                "subStatus": _SUB_DIFF,
+                "summary": f"该份原始记录「判定依据」栏存在但未填写，报告引用「{value}」，判为不一致",
+            }
+            for value in rpt_vals
+        ]
+        return _item(empty_org_rows)
+
+    if not rpt_vals and not org_vals:
+        return _covered_item("报告与该份原始记录均没有判定依据内容，未完成比对，按一致处理")
 
     rows: List[Dict[str, str]] = _detail_rows(rpt_vals, org_vals)
     same: bool
@@ -354,14 +455,18 @@ def rpt_standard_audit_node(
 ) -> RptStandardAuditOutput:
     """
     title: 原始记录标准一致性审核
-    desc: 对 originBaseData 中每一份原始记录分别与报告比对检测依据标准（detectionStandards）与判定依据标准（judgStandards），结果不跨文件合并、按文件分组输出：originStdAudit（label=原始记录检测标准一致性审核）、originJudgAudit（label=原始记录判定标准一致性审核）；两者结构均为 label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[index,rptReviewValue,originReviewValue,subStatus(一致/不一致),summary]}]，两侧有多个标准时逐条生成 details 行，summary 说明一致或不一致的原因；结论二值化：原「待确认/无法判定」归一为 通过/一致，不再输出 reason/matched/orgStd/rptStd/orgJudg/rptJudg；不做标准废止、版本新旧、适配性判断；报告未标注检测依据而该份原始记录有标准时判不通过
+    desc: 对 originBaseData 中每一份原始记录分别与报告比对检测依据标准（detectionStandards）与判定依据标准（judgStandards），结果不跨文件合并、按文件分组输出：originStdAudit（label=原始记录检测标准一致性审核）、originJudgAudit（label=原始记录判定标准一致性审核）；两者结构均为 label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[index,rptReviewValue,originReviewValue,subStatus(一致/不一致),summary]}]，两侧有多个标准时逐条生成 details 行，summary 说明一致或不一致的原因；结论二值化：原「待确认/无法判定」归一为 通过/一致，不再输出 reason/matched/orgStd/rptStd/orgJudg/rptJudg；不做标准废止、版本新旧、适配性判断；报告未标注检测依据而该份原始记录有标准时判不通过；判定依据口径：报告未标注「判定依据」栏或栏内为「/」等占位符时视为没有、不进行一致性比对（通过），报告有「判定依据」栏但值为空时视为有并判不一致，两侧都有值时缺一条/不同/版本不同均判不一致
     integrations: 大语言模型
     """
     ctx = runtime.context
 
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     rpt_std: List[str] = _standards_of(report_data)
-    rpt_judg: str = judg_basis(report_data, "")
+    report_text: str = read_doc_text(getattr(state, "reportText", ""))
+    rpt_judg_values: List[str]
+    rpt_judg_state: str
+    rpt_judg_values, rpt_judg_state = _judg_state(report_data, report_text)
+    rpt_judg: str = "；".join(rpt_judg_values)
 
     items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     if not items:
@@ -375,8 +480,13 @@ def rpt_standard_audit_node(
     judg_items: List[Dict[str, Any]] = []
     for item in items:
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
+        file_text: str = _origin_text_of(getattr(state, "originTexts", []), item.fileIndex)
+        org_judg_values: List[str]
+        org_judg_state: str
+        org_judg_values, org_judg_state = _judg_state(file_data, file_text)
+        org_judg: str = "；".join(org_judg_values)
         std_conclusion: Dict[str, Any] = _std_payload_single(ctx, config, rpt_std, rpt_judg, file_data)
-        judg_conclusion: Dict[str, Any] = _judg_payload(rpt_judg, judg_basis(file_data, ""))
+        judg_conclusion: Dict[str, Any] = _judg_payload(rpt_judg, org_judg, rpt_judg_state, org_judg_state)
         std_conclusion["fileIndex"] = item.fileIndex
         std_conclusion["fileName"] = item.fileName
         judg_conclusion["fileIndex"] = item.fileIndex
