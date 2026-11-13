@@ -5,11 +5,12 @@ from utils.file.file import File
 
 
 def _coerce_report_file_list(value: Any) -> Any:
-    """报告文件入参归一化：把「单文件对象 / 单文件字典」统一包成数组
+    """文件数组入参归一化：把「单文件对象 / 单文件字典」统一包成数组
 
     画布开始节点已改为文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成完整报告），
     历史调用方（资源库/接口）仍可能只传一个文件对象，这里在校验前统一归一，
     避免 "Input should be a valid list" 之类的类型错误。
+    报告文件（reportfiles）与委托单文件（entrustfiles）共用本归一化函数。
     """
     if value is None:
         return []
@@ -20,6 +21,9 @@ def _coerce_report_file_list(value: Any) -> Any:
 
 # 报告文件数组类型：兼容单文件入参，统一归一为 List[File]
 ReportFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
+
+# 委托单文件数组类型：与报告文件同口径归一（单文件对象/单文件字典/数组均可）
+EntrustFileList = Annotated[List[File], BeforeValidator(_coerce_report_file_list)]
 
 
 def _prefer_non_empty_text(current: str, new: str) -> str:
@@ -116,6 +120,8 @@ class GlobalState(BaseModel):
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（工作流输入参数，可为空）")
+    entrustfiles: EntrustFileList = Field(default=[], description="委托单文件数组（工作流输入参数，可为空；开始节点新增入参，按上传顺序归一，委托单审核数据仍以 LIMS 取数为主，本字段作入参留档）")
+    limsEnv: str = Field(default="", description="LIMS 系统环境配置（工作流输入参数，字符串，可为空）：开始节点新增入参，如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）")
     inputValid: bool = Field(default=True, description="入参校验是否通过（reportfiles 非空 且 lyName 去空格非空 为通过；hasCover 非必填，报告份数与单份文件 url 不做校验）；仅用于图内条件边路由，不对外输出")
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行从 reportData.testDate 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
@@ -218,6 +224,8 @@ class GraphInput(BaseModel):
     """工作流输入"""
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（必填；一份报告可拆成多份文件上传，按上传顺序拼接；缺失由入参校验节点拦截并终止）")
     orginfiles: List[File] = Field(default=[], description="原始记录文件数组（可为空数组，未传或传一份无效记录表示无有效原始记录）")
+    entrustfiles: EntrustFileList = Field(default=[], description="委托单文件数组（**新增入参**，可为空；支持单文件对象/单文件字典/数组，统一归一为 List[File]，顺序即上传顺序；不参与入参校验，缺失不终止流程）")
+    limsEnv: str = Field(default="", description="LIMS 系统环境配置（**新增入参**，字符串，非必填）：如 test=测试环境 / prod=生产环境；当前仅作入参留档与画布展示，LIMS 取数环境仍由环境变量 LIMS_ENV / assets/runtime_env.json 解析（默认 prod）；不参与入参校验，缺失不终止流程")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（**非必填**，已不参与入参校验与封面判断；仅供留档，是否有封面由报告封面抽取节点自行判定并覆写全局 hasCover）")
     testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
