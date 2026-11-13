@@ -14,8 +14,10 @@ DATE_LABELS: Dict[str, str] = {
     "receiveDate": "收样日期",
     "testDate": "试验日期",
     "reportDate": "报告日期",
-    "testStartDate": "试验开始日期",
-    "testEndDate": "试验结束日期",
+    "detectionDate": "检测日期",
+    "detectionStartDate": "检测开始日期",
+    "detectionEndDate": "检测结束日期",
+    "ageDate": "龄期",
     "recordDate": "记录日期",
 }
 

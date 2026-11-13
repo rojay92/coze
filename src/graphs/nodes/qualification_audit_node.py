@@ -21,7 +21,17 @@ _GROUP_HYDRAULIC = "hydraulic"
 _GROUP_OTHER = "other"
 
 _UNAPPLIED_PREFIXES: Tuple[str, ...] = ("未获取", "未在")
-_TEST_DATE_KEYS: Tuple[str, ...] = ("testDate", "检测日期", "试验日期", "test_date")
+_TEST_DATE_KEYS: Tuple[str, ...] = (
+    "detectionDate",
+    "detectionStartDate",
+    "detectionEndDate",
+    "检测日期",
+    "检测开始日期",
+    "检测结束日期",
+    "testDate",
+    "试验日期",
+    "test_date",
+)
 _ISSUE_DATE_KEYS: Tuple[str, ...] = ("issueDate", "签发日期", "报告日期", "reportDate", "批准日期", "发放日期")
 
 _DATE_PATTERN = re.compile(r"(?:19|20)\d{2}\D{0,3}\d{1,2}\D{0,3}\d{1,2}")

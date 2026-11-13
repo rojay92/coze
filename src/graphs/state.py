@@ -53,7 +53,7 @@ class OriginBaseDataItem(BaseModel):
     """单份原始记录文件的基础数据抽取结果（不合并，一份文件一条）"""
     fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
     fileName: str = Field(default="", description="原始记录文件名称（由代码写入，不取模型输出）")
-    fileData: Dict[str, Any] = Field(default={}, description="该文件抽取出的基础数据（recordNo/engName/sample/testResults/detectionStandards/judgStandards/equipment/testDate/testStartDate/testEndDate/recordDate/archivesName），不含 reportId")
+    fileData: Dict[str, Any] = Field(default={}, description="该文件抽取出的基础数据（recordNo/engName/sample/testResults/detectionStandards/judgStandards/equipment/testDate（试验日期，单点）/detectionDate（检测日期，单点）/detectionStartDate、detectionEndDate（检测日期为时间段时的开始、结束日期）/ageDate（龄期，原样文本）/formDate（成型日期）/recordDate（记录日期）/archivesName），不含 reportId")
     valid: bool = Field(default=True, description="该文件是否为有效原始记录：无可读正文，或未抽取出检测数据与样品信息（任一缺失）即为无效")
     validReason: str = Field(default="", description="判定无效的原因（valid=True 时为空串）")
 
@@ -95,7 +95,7 @@ class OriginReviewGroup(BaseModel):
     originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串）")
     originTepAudit: str = Field(default="", description="原始记录温湿度逻辑性审核结果（JSON 字符串）")
-    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
+    originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；规则含：试验日期落在检测日期区间内（检测开始日期≤试验日期≤检测结束日期）、试验日期不晚于检测日期（检测日期为单点）、检测开始日期不晚于检测结束日期、检测日期/检测结束日期不晚于记录日期、试验日期不晚于记录日期、成型日期加龄期等于试验日期（容差 0 天）；规则所需日期缺失或无法解析时该条规则跳过、不判不通过；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
 
 
 class EntrustReviewGroup(BaseModel):
@@ -513,7 +513,7 @@ class RecordCrosscheckOutput(BaseModel):
 class RptDateLogicAuditInput(BaseModel):
     """报告日期逻辑审核节点输入"""
     reportData: dict = Field(default={}, description="报告结构化数据(成型日期/收样日期/检测日期/报告日期)")
-    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份取 testDate/testStartDate 与报告日期比对）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份取该份原始记录的 testDate 试验日期与报告日期比对）")
     entrustData: dict = Field(default={}, description="委托单结构化数据(entrustDate/moldingDate/sampleReceiveTime 作为委托日期/成型日期/收样日期来源)")
 
 
@@ -524,7 +524,7 @@ class RptDateLogicAuditOutput(BaseModel):
 
 class OriginDateLogicAuditInput(BaseModel):
     """原始记录日期逻辑审核节点输入"""
-    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（逐份读取该文件自身的 testStartDate/testEndDate/testDate/recordDate，不引用报告与委托单日期）")
+    originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（逐份读取该文件自身的 testDate 试验日期单点、detectionDate 检测日期单点、detectionStartDate/detectionEndDate 检测日期为时间段时的开始与结束日期、formDate 成型日期、ageDate 龄期、recordDate 记录日期，不引用报告与委托单日期）")
 
 
 class OriginDateLogicAuditOutput(BaseModel):

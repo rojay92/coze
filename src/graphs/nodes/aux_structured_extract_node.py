@@ -1,6 +1,8 @@
 """原始记录基础数据抽取节点：按文件逐份调用大模型抽取基础数据与仪器清单（正则结果作为先验），结果不合并"""
 import logging
-from typing import Any, Dict, List, Tuple
+import re
+from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -23,6 +25,7 @@ from graphs.nodes._equipment_extract_helper import (
     regex_extract,
 )
 from graphs.nodes._evidence_guard_helper import compute_field_states
+from graphs.nodes._audit_utils import parse_date
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,97 @@ logger = logging.getLogger(__name__)
 AUX_HEAD_CHARS = 2400
 AUX_TAIL_CHARS = 600
 AUX_ANCHOR_CHARS = 6000
+
+# 结构化输出应固定存在的日期类字段（试验日期只有单点，不存在开始/结束字段）
+_DATE_KEYS: Tuple[str, ...] = (
+    "testDate",
+    "detectionDate",
+    "detectionStartDate",
+    "detectionEndDate",
+    "formDate",
+    "recordDate",
+)
+
+# 已废弃字段：模型若仍按旧 schema 输出，直接丢弃，避免下游读到过期语义
+_REMOVED_DATE_KEYS: Tuple[str, ...] = ("testStartDate", "testEndDate")
+
+_DATE_YM_RE = re.compile(r"^(\d{4})[-/.年](\d{1,2})月?$")
+
+
+def _normalize_date_text(value: Any) -> str:
+    """日期文本归一：可解析 → YYYY-MM-DD（仅年月保留 YYYY-MM）；无法解析 → 空串"""
+    raw: Any = value
+    if isinstance(raw, str):
+        text: str = raw.strip()
+    elif raw is None:
+        text = ""
+    else:
+        text = str(raw).strip()
+    if not text:
+        return ""
+    matched = _DATE_YM_RE.match(text)
+    if matched is not None:
+        year, month = int(matched.group(1)), int(matched.group(2))
+        if 1 <= month <= 12:
+            return f"{year:04d}-{month:02d}"
+        return ""
+    parsed: Optional[date] = parse_date(text)
+    if parsed is None:
+        return ""
+    return parsed.strftime("%Y-%m-%d")
+
+
+def _normalize_date_fields(file_data: Dict[str, Any], file_index: int) -> Dict[str, Any]:
+    """日期字段确定性兜底：补齐固定键、格式归一、旧区间字段拦截、检测日期互斥纠偏、龄期去空白"""
+    data: Dict[str, Any] = dict(file_data)
+
+    for removed_key in _REMOVED_DATE_KEYS:
+        if removed_key in data:
+            logger.warning(
+                "第 %d 份原始记录返回了已废弃日期字段 %s=%s，已丢弃（试验日期只保留 testDate）",
+                file_index,
+                removed_key,
+                str(data.get(removed_key))[:40],
+            )
+            data.pop(removed_key, None)
+
+    for key in _DATE_KEYS:
+        data[key] = _normalize_date_text(data.get(key))
+
+    raw_age: Any = data.get("ageDate")
+    if isinstance(raw_age, str):
+        data["ageDate"] = raw_age.strip()
+    elif raw_age is None:
+        data["ageDate"] = ""
+    else:
+        data["ageDate"] = str(raw_age).strip()
+
+    # 检测日期互斥纠偏：单点与区间不得同时非空
+    single_date: str = str(data.get("detectionDate") or "")
+    start_date: str = str(data.get("detectionStartDate") or "")
+    end_date: str = str(data.get("detectionEndDate") or "")
+    if single_date and (start_date or end_date):
+        if start_date and end_date:
+            logger.warning(
+                "第 %d 份原始记录检测日期单点与区间同时非空，保留区间并清空 detectionDate（%s / %s~%s）",
+                file_index,
+                single_date,
+                start_date,
+                end_date,
+            )
+            data["detectionDate"] = ""
+        else:
+            logger.warning(
+                "第 %d 份原始记录检测日期区间仅取到一端，保留单点并清空区间（%s / %s~%s）",
+                file_index,
+                single_date,
+                start_date,
+                end_date,
+            )
+            data["detectionStartDate"] = ""
+            data["detectionEndDate"] = ""
+
+    return data
 
 
 def _has_items(value: Any) -> bool:
@@ -73,7 +167,7 @@ def aux_structured_extract_node(
 ) -> AuxStructuredExtractOutput:
     """
     title: 原始记录基础数据抽取
-    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取（一份文件一次大模型调用，结果绝不跨文件合并），按文件分组输出 originBaseData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileData（该文件抽取出的基础数据与仪器清单）；单份内先按"主要仪器设备名称及编号"锚点做零 token 正则抽取作为先验，模型保留先验并补全其余仪器；单份失败只标记该文件为空数据，不影响其他文件；reportId 上提到节点输出顶层，不再写入 fileData。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取（一份文件一次大模型调用，结果绝不跨文件合并），按文件分组输出 originBaseData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileData（该文件抽取出的基础数据与仪器清单）；日期类字段固定 7 个——testDate 试验日期（只取单点，原文写成区间时取区间起点）、detectionDate 检测日期（单点）、detectionStartDate/detectionEndDate 检测开始/结束日期（仅检测日期为时间段时）、ageDate 龄期（原样文本，不换算）、formDate 成型日期、recordDate 记录日期，缺一即输出空串；抽取后由 _normalize_date_fields 做确定性兜底（格式归一为 YYYY-MM-DD、丢弃已废弃的 testStartDate/testEndDate、检测日期单点与区间互斥纠偏、龄期去空白）；单份内先按"主要仪器设备名称及编号"锚点做零 token 正则抽取作为先验，模型保留先验并补全其余仪器；单份失败只标记该文件为空数据，不影响其他文件；reportId 上提到节点输出顶层，不再写入 fileData。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -193,7 +287,11 @@ def aux_structured_extract_node(
         if merged_items and file_data:
             file_data["equipment"] = merged_items
 
-        # 5) 字段存在性三态：对单份文件抽出的全部字段做原文定位，
+        # 5) 日期字段确定性兜底：补齐固定键 + 格式归一 + 旧区间字段拦截 + 检测日期互斥纠偏 + 龄期去空白
+        if file_data:
+            file_data = _normalize_date_fields(file_data, record.fileIndex)
+
+        # 6) 字段存在性三态：对单份文件抽出的全部字段做原文定位，
         #    区分「不存在（absent）」「存在但空白（blank）」「占位符（placeholder）」「有值（value）」，
         #    供内容审核与编号审核判定（空白≠不存在，空白要判不通过）
         if file_data:
@@ -204,7 +302,7 @@ def aux_structured_extract_node(
                 {k: v for k, v in file_data["fieldState"].items() if v != "value"},
             )
 
-        # 6) 有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失 → 该份原始记录无效
+        # 7) 有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失 → 该份原始记录无效
         model_valid: Any = result.get("valid")
         model_reason: Any = result.get("reason")
         file_valid: bool = True

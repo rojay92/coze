@@ -95,14 +95,15 @@ def record_extract_group_node(
 ) -> RecordExtractGroupOutput:
     """
     title: 原始记录侧抽取汇聚
-    desc: 按文件分组透传原始记录侧各细项抽取结果（originBaseData 基础数据、originNoData 编号、originTexts 文本、originLibrary 知识库文档），不做任何跨文件合并（每个文件的数据保持独立、顺序与 fileIndex 一致）；仅派生两个 LIMS 取数入参：checkDate 取首个非空的检测日期并规范化为 YYYY-MM-DD、standardCodes 取各份检测依据标准编号并集（去重保序），供仪器/标准数据获取使用
+    desc: 按文件分组透传原始记录侧各细项抽取结果（originBaseData 基础数据、originNoData 编号、originTexts 文本、originLibrary 知识库文档），不做任何跨文件合并（每个文件的数据保持独立、顺序与 fileIndex 一致）；仅派生两个 LIMS 取数入参：checkDate 按“检测日期 > 检测开始日期 > 检测结束日期 > 试验日期”取首个非空检测日期并规范化为 YYYY-MM-DD、standardCodes 取各份检测依据标准编号并集（去重保序），供仪器/标准数据获取使用
     integrations:
     """
     _ = (config, runtime)
 
     items: List[Any] = list(state.originBaseData or [])
 
-    # 派生 LIMS 取数入参：检测日期取首个非空值（报告侧有 reducer 非空优先，不会被空串覆盖）
+    # 派生 LIMS 取数入参：检测日期按“检测日期 > 检测开始日期 > 检测结束日期 > 试验日期”取首个非空值
+    # （报告侧有 reducer 非空优先，不会被空串覆盖）
     check_date: str = ""
     all_standards: List[Any] = []
     for item in items:
@@ -110,7 +111,11 @@ def record_extract_group_node(
         if not isinstance(file_data, dict):
             continue
         if not check_date:
-            check_date = _normalize_date(file_data.get("testDate"))
+            for date_key in ("detectionDate", "detectionStartDate", "detectionEndDate", "testDate"):
+                candidate: str = _normalize_date(file_data.get(date_key))
+                if candidate:
+                    check_date = candidate
+                    break
         standards: Any = file_data.get("detectionStandards")
         if isinstance(standards, list):
             all_standards.extend(standards)

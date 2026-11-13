@@ -2,7 +2,7 @@
 
 取值口径：**只用三份结构化数据取数**（报告 `reportData`、各份原始记录 `originBaseData[].fileData`、
 委托单 `entrustData`），不读取报告正文。成型日期/收样日期/委托日期/报告日期来自报告（缺失时回落委托单），
-试验日期优先取**该份原始记录**的 `testDate`/`testStartDate`（该份缺失时才回落报告的 `testDate`），
+试验日期优先取**该份原始记录**的 `testDate`（该份缺失时才回落报告的 `testDate`），
 因此每份原始记录的比对结论彼此独立。
 
 审核规则按实际能取到的日期动态适配：只有规则两端日期都能解析成功的规则才纳入审核，
@@ -64,10 +64,10 @@ def _audit_dates(
     receive_date, receive_src = pick(
         (("报告", first_str(sd.get("receiveDate"))), ("委托单", first_str(ed.get("sampleReceiveTime"))))
     )
-    # 试验日期：该份原始记录 testDate/testStartDate 优先（逐份比对），该份缺失时回落报告 testDate
+    # 试验日期：该份原始记录 testDate 优先（逐份比对，试验日期只有单点），该份缺失时回落报告 testDate
     test_date, test_src = pick(
         (
-            (origin_source, first_str(od.get("testDate"), od.get("testStartDate"))),
+            (origin_source, first_str(od.get("testDate"))),
             ("报告", first_str(sd.get("testDate"))),
         )
     )
