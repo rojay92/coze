@@ -127,3 +127,54 @@ def test_extract_head_fields_stops_at_body_section() -> None:
     assert fields["testUnit"] == "XX省建设工程质量检测中心"
     assert fields["issueDate"] == "2023年07月10日"
     assert extract_head_fields("无字段正文") == {}
+
+
+def test_no_page_marker_long_doc_is_sliced_to_head_block() -> None:
+    """无页标记（docx/页脚无页码）长文档：候选片段只取标题块，不把正文带进模型
+
+    回归背景：整份文档被当成一页时，前 3000 字必然混入「检测过程记录/检测结论」，
+    命中提示词反向特征 R5 → 真实封面被判成正文页（实测 40/120 页报告均为「无封面、0 字段」）。
+    """
+    text = (
+        "混凝土结构实体强度检测报告\n"
+        "报告编号：BG20241101007\n"
+        "委托单位：东江市城市建设投资有限公司\n"
+        "检测单位：东江市建设工程质量检测中心有限公司\n"
+        "工程名称：东江市滨江路综合管廊二期工程\n"
+        "检测日期：2024年11月01日\n"
+        "检测依据：《回弹法检测混凝土抗压强度技术规程》JGJ/T 23-2011\n"
+        "检测结论：所检构件混凝土强度推定值均满足设计要求。\n"
+        "第1部分 检测过程记录\n"
+        "按检测方案在北侧楼板构件开展强度检测，实测平均回弹值30.8，碳化深度1.0毫米。\n"
+    )
+    picked = pick_candidates(text)
+    candidate = picked["candidates"][0]
+    assert picked["headSliced"] is True
+    assert "第1部分" not in candidate["text"]
+    assert "实测平均回弹值" not in candidate["text"]
+    assert "报告编号：BG20241101007" in candidate["text"]
+    # 标题带业务前缀（「混凝土结构实体强度检测报告」）也应识别为独立标题行
+    assert candidate["title"] is True
+    assert rule_verdict(candidate) == VERDICT_COVER
+    assert extract_head_fields(text)["engName"] == "东江市滨江路综合管廊二期工程"
+
+
+def test_english_cover_fields_backfilled() -> None:
+    """英文封面（无页标记）同样能规则回填字段，避免「判有封面但零字段」使审核空转"""
+    text = (
+        "Test Report\n"
+        "Report No: RP-2024-001\n"
+        "Entrust No: EN-2024-001\n"
+        "Sample: Concrete Sample A\n"
+        "Client: XX Company\n"
+        "Project Name: XX Tunnel Project\n"
+        "Testing Unit: XX Testing Center\n"
+        "Issue Date: 2024-03-08\n"
+    )
+    fields = extract_head_fields(text)
+    assert fields["reportNo"] == "RP-2024-001"
+    assert fields["sampleName"] == "Concrete Sample A"
+    assert fields["entrustUnit"] == "XX Company"
+    assert fields["engName"] == "XX Tunnel Project"
+    assert fields["testUnit"] == "XX Testing Center"
+    assert fields["issueDate"] == "2024-03-08"

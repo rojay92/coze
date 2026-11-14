@@ -33,8 +33,12 @@ MAX_CANDIDATES = 3
 _TITLE_LINE_MAX = 30
 
 # 封面标题字样：要求「独占短行」，避免正文引用的「详见检测报告」被当成标题
+# 允许标题前有业务修饰词（「建设工程质量检测报告」「混凝土结构实体强度检测报告」），
+# 但排除「详见/参见/依据…」这类正文引用句
 _TITLE_LINE_RE = re.compile(
     r"^[\s【】\[\]（）()·\-—_*]*"
+    r"(?!(?:详\s*见|参\s*见|依\s*据|根\s*据|见\s*附|附\s*件)[^\n]{0,12}$)"
+    r"[^\s，,。；;：:]{0,12}?"
     r"(?:"
     r"检\s*验\s*检\s*测\s*报\s*告|检\s*测\s*报\s*告(?:\s*书)?|检\s*验\s*报\s*告"
     r"|试\s*验\s*报\s*告|测\s*试\s*报\s*告"
@@ -80,24 +84,123 @@ VERDICT_NOT_COVER = "not_cover"
 VERDICT_UNCERTAIN = "uncertain"
 
 # 规则证据「强烈指向封面」的分值线：模型判无封面但规则达到该分值时按有封面保守处理
-STRONG_COVER_SCORE = 6
+# 与 rule_verdict 的 cover 条件保持一致（score>=5 且 ≥3 条正向证据），
+# 避免「规则已判 cover（5 分）却被阈值 6 卡住」导致真实封面被漏掉。
+STRONG_COVER_SCORE = 5
 
 # 文首标题块结束标志（遇到「一、工程概况」「1. 检测项目」等正文章节即停）
-_HEAD_BLOCK_END_RE = re.compile(r"^\s*(?:[一二三四五六七八九十]|\d{1,2})\s*[、.．]")
+_HEAD_BLOCK_END_RE = re.compile(
+    r"^\s*(?:"
+    # 中文章节序号：「一、」「1.」「2、」
+    r"(?:[一二三四五六七八九十]|\d{1,2})\s*[、.．]"
+    # 分节标题：「第1部分」「第二章」「第三节」
+    r"|第\s*(?:[一二三四五六七八九十]|\d{1,3})\s*(?:部分|章|节|篇)"
+    # 正文起点关键词：「正文」「检测过程」「原始记录」「试验过程」
+    r"|正\s*文|检\s*测\s*过\s*程|检\s*验\s*过\s*程|试\s*验\s*过\s*程|原\s*始\s*记\s*录"
+    r")"
+)
 # 文首字段块的规则回填表：只在标题块内取值，避免抓到正文同名值
+# 中英文双语标签并存：docx/纯文本无页标记时，英文封面同样需要规则回填兜底
 _HEAD_FIELD_RES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("reportNo", re.compile(r"(?:报告编号|报告编码|检测报告编号|检验报告编号)\s*[:：]\s*([^\s，,；;]{2,40})")),
-    ("engName", re.compile(r"工程\s*名称\s*[:：]\s*([^\n，,；;]{2,80})")),
-    ("entrustUnit", re.compile(r"委\s*托\s*单\s*位\s*[:：]\s*([^\n，,；;]{2,80})")),
-    ("testUnit", re.compile(r"(?:检测机构|检测单位|检验机构|检验单位)\s*[:：]\s*([^\n，,；;]{2,80})")),
-    ("issueDate", re.compile(r"(?:签发日期|报告日期|批准日期)\s*[:：]\s*([^\n，,；;]{4,30})")),
-    ("testDate", re.compile(r"(?:试验日期|试验时间)\s*[:：]\s*([^\n，,；;]{4,30})")),
-    ("detectionDate", re.compile(r"(?:检测日期|检验日期)\s*[:：]\s*([^\n，,；;]{4,30})")),
-    ("entrustDate", re.compile(r"(?:委托日期|收样日期)\s*[:：]\s*([^\n，,；;]{4,30})")),
-    ("sampleName", re.compile(r"样品\s*名称\s*[:：]\s*([^\n，,；;]{2,80})")),
-    ("sampleNo", re.compile(r"样品\s*编号\s*[:：]\s*([^\s，,；;]{2,40})")),
-    ("testCategory", re.compile(r"(?:检测类别|检验类别|检测项目类别)\s*[:：]\s*([^\n，,；;]{2,40})")),
-    ("archivesName", re.compile(r"(?:档案号|归档号)\s*[:：]\s*([^\s，,；;]{2,40})")),
+    (
+        "reportNo",
+        re.compile(
+            r"(?:报告编号|报告编码|检测报告编号|检验报告编号)\s*[:：]\s*([^\s，,；;]{2,40})"
+            r"|(?i:(?:report|test|inspection)\s*(?:no|number)\.?\s*[:：]\s*([^\s,;]{2,40}))"
+        ),
+    ),
+    (
+        "engName",
+        re.compile(
+            r"工程\s*名称\s*[:：]\s*([^\n，,；;]{2,80})"
+            r"|(?i:(?:project|engineering|works?)\s*name\s*[:：]\s*([^\n,;]{2,80}))"
+        ),
+    ),
+    (
+        "entrustUnit",
+        re.compile(
+            r"委\s*托\s*单\s*位\s*[:：]\s*([^\n，,；;]{2,80})"
+            r"|(?i:(?:client|employer|entrust(?:ing)?\s*unit)\s*[:：]\s*([^\n,;]{2,80}))"
+        ),
+    ),
+    (
+        "testUnit",
+        re.compile(
+            r"(?:检测机构|检测单位|检验机构|检验单位)\s*[:：]\s*([^\n，,；;]{2,80})"
+            r"|(?i:(?:test(?:ing)?\s*(?:unit|institution|center|centre)|laboratory)"
+            r"\s*[:：]\s*([^\n,;]{2,80}))"
+        ),
+    ),
+    (
+        "issueDate",
+        re.compile(
+            r"(?:签发日期|报告日期|批准日期)\s*[:：]\s*([^\n，,；;]{4,30})"
+            r"|(?i:(?:issue|issued|report|approval)\s*date\s*[:：]\s*([^\n,;]{4,30}))"
+        ),
+    ),
+    (
+        "testDate",
+        re.compile(
+            r"(?:试验日期|试验时间)\s*[:：]\s*([^\n，,；;]{4,30})"
+            r"|(?i:(?:test|testing)\s*date\s*[:：]\s*([^\n,;]{4,30}))"
+        ),
+    ),
+    (
+        "detectionDate",
+        re.compile(
+            r"(?:检测日期|检验日期)\s*[:：]\s*([^\n，,；;]{4,30})"
+            r"|(?i:(?:inspection|detection)\s*date\s*[:：]\s*([^\n,;]{4,30}))"
+        ),
+    ),
+    (
+        "entrustDate",
+        re.compile(
+            r"(?:委托日期|收样日期)\s*[:：]\s*([^\n，,；;]{4,30})"
+            r"|(?i:entrust(?:ing)?\s*date\s*[:：]\s*([^\n,;]{4,30}))"
+        ),
+    ),
+    (
+        "sampleName",
+        re.compile(
+            r"样品\s*名称\s*[:：]\s*([^\n，,；;]{2,80})"
+            r"|(?i:sample(?:\s*name|\s*description)?\s*[:：]\s*([^\n,;]{2,80}))"
+        ),
+    ),
+    (
+        "sampleNo",
+        re.compile(
+            r"样品\s*编号\s*[:：]\s*([^\s，,；;]{2,40})"
+            r"|(?i:sample\s*(?:no|number|id)\.?\s*[:：]\s*([^\s,;]{2,40}))"
+        ),
+    ),
+    (
+        "testCategory",
+        re.compile(
+            r"(?:检测类别|检验类别|检测项目类别)\s*[:：]\s*([^\n，,；;]{2,40})"
+            r"|(?i:(?:test|inspection)\s*category\s*[:：]\s*([^\n,;]{2,40}))"
+        ),
+    ),
+    (
+        "archivesName",
+        re.compile(
+            r"(?:档案号|归档号)\s*[:：]\s*([^\s，,；;]{2,40})"
+            r"|(?i:(?:archive|file)\s*(?:no|number)\.?\s*[:：]\s*([^\s,;]{2,40}))"
+        ),
+    ),
+    (
+        "specification",
+        re.compile(
+            r"(?:规格\s*型号|型号规格)\s*[:：]\s*([^\n，,；;]{2,60})"
+            r"|(?i:(?:specification|spec|model)\s*[:：]\s*([^\n,;]{2,60}))"
+        ),
+    ),
+    (
+        "manufacturer",
+        re.compile(
+            r"生产\s*厂家\s*[:：]\s*([^\n，,；;]{2,80})"
+            r"|(?i:manufacturer\s*[:：]\s*([^\n,;]{2,80}))"
+        ),
+    ),
 )
 
 
@@ -236,11 +339,20 @@ def pick_candidates(text: str, limit: int = MAX_CANDIDATES) -> Dict[str, Any]:
     文字层仅页脚」的场景，需要模型看过之后才能下结论。
     """
     pages: List[Tuple[int, str]] = split_pages(text)
+    has_page_marker: bool = len(pages) > 1
+    if not has_page_marker and pages:
+        # 无页标记（docx / 页脚无「第X页 共Y页」无法分页）：整份文档会被当作一页，
+        # 送模片段截前 N 字必然混入正文（「检测结论」「检测过程记录」），命中提示词
+        # 反向特征 R5/R3 → 真实封面被误判成正文页（长报告实测为「无封面」且零字段）。
+        # 因此只把文首「标题块」作为候选片段，字段仍在封面区块内抽取。
+        head_only: str = head_block(pages[0][1])
+        if head_only.strip():
+            pages = [(pages[0][0], head_only)]
     scanned: List[Dict[str, Any]] = [
         score_page(page_no, page_text) for page_no, page_text in pages[:SCAN_PAGE_LIMIT]
     ]
     if not scanned:
-        return {"candidates": [], "pages": [], "pageCount": 0}
+        return {"candidates": [], "pages": [], "pageCount": 0, "hasPageMarker": has_page_marker}
 
     ordered: List[Dict[str, Any]] = sorted(
         scanned, key=lambda item: (-int(item.get("score") or 0), int(item.get("page") or 0))
@@ -263,8 +375,9 @@ def pick_candidates(text: str, limit: int = MAX_CANDIDATES) -> Dict[str, Any]:
     return {
         "candidates": picked,
         "pages": scanned,
-        "pageCount": len(pages),
-        "hasPageMarker": len(pages) > 1,
+        "pageCount": len(split_pages(text)),
+        "hasPageMarker": has_page_marker,
+        "headSliced": not has_page_marker,
     }
 
 
@@ -327,7 +440,10 @@ def extract_head_fields(text: str) -> Dict[str, str]:
         matched = pattern.search(block)
         if not matched:
             continue
-        value: str = matched.group(1).strip()
+        # 中英双语正则并存：取第一个非空分组，避免英文分支命中却读到 group(1)=None
+        value: str = next(
+            (group.strip() for group in matched.groups() if group and group.strip()), ""
+        )
         if value:
             fields[key] = value
     return fields
