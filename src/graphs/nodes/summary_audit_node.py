@@ -22,6 +22,7 @@ from graphs.nodes._file_item import (
 )
 from graphs.state import SummaryAuditInput, SummaryAuditOutput
 from graphs.nodes._env_audit import env_audit_parts
+from graphs.nodes._validity_flag import is_rpt_broken
 from tools.std_basis import judg_branch
 
 logger = logging.getLogger(__name__)
@@ -656,6 +657,28 @@ def _as_dict(value: Any) -> Dict[str, Any]:
             return {}
         return data if isinstance(data, dict) else {}
     return {}
+
+
+def _invalid_reason(invalid_rpt: Any, invalid_origin: Any) -> str:
+    """资料不可用原因（用于汇总结论，避免无效资料被呈现为「全部通过」）"""
+    reasons: List[str] = []
+    rpt: Dict[str, Any] = _as_dict(invalid_rpt)
+    rpt_status: str = str(rpt.get("status", "") or "").strip()
+    if rpt_status in ("1", "2"):
+        reasons.append(str(rpt.get("message", "") or "").strip() or "报告不可用")
+    origin: Dict[str, Any] = _as_dict(invalid_origin)
+    origin_status: str = str(origin.get("status", "") or "").strip()
+    if origin_status == "1":
+        reasons.append("未获取到原始记录")
+    else:
+        raw_items: Any = origin.get("fileItem")
+        items: List[Any] = raw_items if isinstance(raw_items, list) else []
+        if items and all(
+            isinstance(item, dict) and str(item.get("itemStatus", "") or "").strip() == "1"
+            for item in items
+        ):
+            reasons.append("原始记录文件无效")
+    return "；".join(reasons)
 
 
 def _fail_only_json(value: Any) -> str:
@@ -1553,6 +1576,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     failed_cats = [name for name, s in cat_summaries.items() if s["status"] == "不通过"]
     pending_cats = [name for name, s in cat_summaries.items() if s["status"] == "需确认"]
     all_passed = not failed_cats and not pending_cats
+    # 因资料无效（报告无效 / 原始记录无效）被有效性短路改写成空结论的维度
+    dim_names_all: List[str] = list(sub_details_all.keys())
+    not_run_dims: List[str] = [name for name in dim_names_all if _dim_status(sub_details_all[name]) == "未执行"]
+    invalid_reason: str = _invalid_reason(state.InvalidRpt, state.InvalidOrigin)
     if failed_cats:
         conclusion = "存在不通过项，需整改后重新审核"
     elif pending_cats:
@@ -1602,6 +1629,18 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         )
     else:
         total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
+
+    # 资料无效导致维度被有效性短路：不得对外呈现「全部通过」，需显式说明未执行范围
+    rpt_unusable: bool = is_rpt_broken(state.InvalidRpt)
+    if all_passed:
+        if rpt_unusable:
+            # 报告不可用 → 报告侧及依赖报告的维度整体未执行，结论不能出现「全部通过」
+            total_result = (
+                f"未执行审核（{invalid_reason or '报告不可用'}，"
+                f"共 {issue_classes} 类问题、合计 {issue_places} 处）"
+            )
+        elif invalid_reason and not_run_dims:
+            total_result = f"{total_result[:-1]}，部分维度因{invalid_reason}未执行）"
 
     if number_conflict_notice:
         total_result = f"{total_result}；{number_conflict_notice}"
