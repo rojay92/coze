@@ -1,13 +1,19 @@
 """审核节点：编码合规审核（LLM Agent，基于知识库编码规则判断编号合规性）"""
 import json
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CodingAuditInput, CodingAuditOutput, OriginNoDataItem
+from graphs.nodes._code_length import (
+    VERDICT_FAIL,
+    VERDICT_PASS,
+    allowed_lengths_by_type,
+    check_length,
+)
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._field_state import STATE_BLANK
@@ -32,18 +38,23 @@ _NUMBER_KEY_MAP = (
 )
 
 
-def _format_data_numbers(data: Any) -> str:
-    """将编号数据对象格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
+def _collect_numbers(data: Any) -> List[Tuple[str, str]]:
+    """按编号类型收集待审编号（空值跳过、重复编号去重）"""
     if not isinstance(data, dict):
-        return ""
-    lines: List[str] = []
-    seen: set = set()
+        return []
+    numbers: List[Tuple[str, str]] = []
+    seen: Set[str] = set()
     for label, key in _NUMBER_KEY_MAP:
         value = str(data.get(key, "") or "").strip()
         if value and value not in seen:
             seen.add(value)
-            lines.append(f"{label}: {value}")
-    return "\n".join(lines)
+            numbers.append((label, value))
+    return numbers
+
+
+def _format_data_numbers(data: Any) -> str:
+    """将编号数据对象格式化为待审核文本：类型: 编号值（空值跳过、重复编号去重）"""
+    return "\n".join(f"{label}: {value}" for label, value in _collect_numbers(data))
 
 
 def _has_any_number(data: Any) -> bool:
@@ -118,6 +129,43 @@ def _invalid_count(details: Any) -> int:
         for item in details
         if isinstance(item, dict) and str(item.get("subStatus", "")).strip() == "不通过"
     )
+
+
+_LENGTH_HINT_WORDS: Tuple[str, ...] = ("长度", "位数")
+
+
+def _override_length_claims(
+    details: List[Dict[str, Any]],
+    length_ok_summary: Dict[str, str],
+) -> List[Dict[str, Any]]:
+    """用确定性长度校验结果纠正大模型的"长度"误判
+
+    大模型逐字符计数不可靠（实测把 20 位判成 18 位）。凡长度已由代码确认合法的编号，
+    若大模型仍以"长度/位数"为由判不通过，则该条纠正为通过——仅纠正长度口径，
+    其余段位类不通过结论保持不变。
+    """
+    if not length_ok_summary:
+        return details
+    adjusted: List[Dict[str, Any]] = []
+    for item in details:
+        value = str(item.get("reviewValue", "") or "").strip()
+        summary = str(item.get("summary", "") or "")
+        hit_length_reason = any(word in summary for word in _LENGTH_HINT_WORDS)
+        if (
+            item.get("subStatus") == "不通过"
+            and value in length_ok_summary
+            and hit_length_reason
+        ):
+            logger.warning(
+                f"编码规则审核: 编号 {value} 大模型以长度为由判不通过"
+                f"（{summary}），按确定性校验纠正为通过"
+            )
+            adjusted.append(
+                {**item, "subStatus": "通过", "summary": length_ok_summary[value]}
+            )
+            continue
+        adjusted.append(item)
+    return adjusted
 
 
 def _detail_status(details: List[Dict[str, Any]]) -> str:
@@ -202,8 +250,10 @@ def _audit_side(
     - ``value``       → 走大模型编码规则审核。
     """
     blank_items: List[Dict[str, Any]] = _blank_details(states)
-    text = _format_data_numbers(_mask_blank_numbers(number_data, states))
-    if not text:
+    numbers: List[Tuple[str, str]] = _collect_numbers(
+        _mask_blank_numbers(number_data, states)
+    )
+    if not numbers:
         if blank_items:
             logger.info(
                 f"编码规则审核({side_name}): 存在 {len(blank_items)} 个空白未填写的编号，判不通过"
@@ -212,15 +262,46 @@ def _audit_side(
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
         return _side_payload([], side_name=side_name)
 
+    # 长度确定性校验：规则中解析出合法位数时，长度不再交大模型估算
+    allowed_map: Dict[str, Set[int]] = allowed_lengths_by_type(rule_text)
+    length_details: List[Dict[str, Any]] = []
+    length_ok_summary: Dict[str, str] = {}
+    to_llm: List[Tuple[str, str]] = []
+    for label, value in numbers:
+        verdict, summary = check_length(allowed_map.get(label, set()), value)
+        if verdict == VERDICT_FAIL:
+            length_details.append(
+                {
+                    "index": len(length_details) + 1,
+                    "reviewContent": label,
+                    "reviewValue": value,
+                    "subStatus": "不通过",
+                    "summary": summary,
+                }
+            )
+            logger.info(f"编码规则审核({side_name}): {label} {value} 长度不合规（{summary}）")
+            continue
+        if verdict == VERDICT_PASS:
+            length_ok_summary[value] = summary
+        to_llm.append((label, value))
+
+    base_details: List[Dict[str, Any]] = blank_items + length_details
+    if not to_llm:
+        logger.info(
+            f"编码规则审核({side_name}): 编号长度已全部定论，跳过大模型"
+        )
+        return _side_payload(base_details, side_name=side_name)
+
+    llm_text: str = "\n".join(f"{label}: {value}" for label, value in to_llm)
     result, llm_error = safe_call_review_llm(
-        ctx, config, {"rule": rule_text, "reportNo": text}
+        ctx, config, {"rule": rule_text, "reportNo": llm_text}
     )
 
     if llm_error:
         logger.error(f"编码规则审核({side_name})调用大模型失败: {llm_error}")
         return _side_payload(
-            blank_items,
-            pending=not blank_items,
+            base_details,
+            pending=not base_details,
             reason=f"大模型调用失败：{llm_error}",
             side_name=side_name,
         )
@@ -229,13 +310,16 @@ def _audit_side(
             f"编码规则审核({side_name})未返回有效JSON: {str(result)[:200]}"
         )
         return _side_payload(
-            blank_items,
-            pending=not blank_items,
+            base_details,
+            pending=not base_details,
             reason="大模型未返回有效 JSON，无法判定编码合规性",
             side_name=side_name,
         )
 
-    details: List[Dict[str, Any]] = blank_items + _build_details(result.get("details"))
+    llm_details: List[Dict[str, Any]] = _override_length_claims(
+        _build_details(result.get("details")), length_ok_summary
+    )
+    details: List[Dict[str, Any]] = base_details + llm_details
     for index, entry in enumerate(details, start=1):
         entry["index"] = index
     return _side_payload(details, side_name=side_name)
@@ -248,7 +332,7 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 只有通过/不通过，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（编号字段存在但值为空白→直接判不通过「字段存在但为空白未填写」，不调大模型；字段不存在或取值为占位符 / \\ ／ ＼ — 无→判通过、不输出条目；仅余下真实校验的编号才交给大模型）（label=原始记录编号合规性审核 + status(各份最差，仅 通过/不通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=通过、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 只有通过/不通过，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（编号字段存在但值为空白→直接判不通过「字段存在但为空白未填写」，不调大模型；字段不存在或取值为占位符 / \\ ／ ＼ — 无→判通过、不输出条目；仅余下真实校验的编号才交给大模型）（label=原始记录编号合规性审核 + status(各份最差，仅 通过/不通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=通过、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空；**长度由代码确定性校验**：从规则【类型】段落解析合法位数集合（基准位数+特殊情况说明的扩位/缩位/叠加变体+示例长度），命中即长度合规，未命中直接产出不通过明细且不再送大模型；大模型以"长度/位数"为由的不通过结论会被确定性校验结果纠正，大模型只负责固定字符与段位语义比对
     integrations: 大语言模型
     """
     ctx = runtime.context
