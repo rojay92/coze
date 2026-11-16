@@ -5,6 +5,9 @@
 - 「origin 开头 + Audit 结尾」 → originReview
 - 「entrust 开头 + Audit 结尾」 → entrustReview
 其余无分组归属的字段（totalResult / InvalidRpt / InvalidOrigin）保留在顶层。
+
+注意：rptDataAudit（报告结果一致性审核）暂时不纳入 rptReview 分组输出，
+仍由汇总节点计算并保存在全局状态中，后续确认需要时再加回。
 """
 import json
 from typing import Any
@@ -45,7 +48,6 @@ def output_group_node(
         rptNoAudit=state.rptNoAudit,
         rptStdAudit=state.rptStdAudit,
         rptDateAudit=state.rptDateAudit,
-        rptDataAudit=state.rptDataAudit,
         rptContextAudit=state.rptContextAudit,
         rptDevAudit=state.rptDevAudit,
         rptQualificationAudit=_as_json_text(state.rptQualificationAudit),

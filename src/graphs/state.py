@@ -87,13 +87,13 @@ class OriginNoDataItem(BaseModel):
 
 
 class RptReviewGroup(BaseModel):
-    """报告审核分组（组内保留原字段名，对应「rpt 开头 + Audit 结尾」的 8 个输出变量）"""
+    """报告审核分组（组内保留原字段名，对应「rpt 开头 + Audit 结尾」的 7 个输出变量；rptDataAudit 暂不纳入分组输出）"""
 
     rptCoverAudit: str = Field(default="", description="报告封面审核结果（JSON 字符串）")
     rptNoAudit: str = Field(default="", description="报告编号合规性审核结果（JSON 字符串）")
     rptStdAudit: str = Field(default="", description="标准有效性审核结果（JSON 字符串）")
     rptDateAudit: str = Field(default="", description="报告日期逻辑性审核结果（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,reviewValue,subStatus,summary]）")
-    rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + details[index,reviewContent,rptReviewValue,originReviewValue,subStatus,summary]，details 只保留不通过项，无顶层 summary、无 fileItem 分组）")
+    # rptDataAudit（报告结果一致性审核）暂时不纳入输出分组：仍由 summary 节点计算并保存在全局状态，待确认后再加回
     rptContextAudit: str = Field(default="", description="报告基础信息审核结果（JSON 字符串）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label + status(通过/不通过) + details[index,reviewContent,checkDate,validityDate,subStatus,summary]）")
     rptQualificationAudit: str = Field(default="", description='资质范围审核结果（JSON 字符串：{"label":"资质范围审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":"领域/检测项目/检测参数","reviewValue":"LIMS 报告印章值","subStatus":"通过/不通过","summary":"说明"}]}；由 `qualification_audit` 产出 dict，`output_group` 在输出边界统一字符串化）')
@@ -245,7 +245,7 @@ class GraphInput(BaseModel):
 class GraphOutput(BaseModel):
     """工作流输出（7 个顶层变量：4 个特殊字段 + 3 个审核分组）
 
-    - 报告侧「rpt 开头 + Audit 结尾」的 8 个变量（对外统一为 JSON 字符串）→ rptReview
+    - 报告侧「rpt 开头 + Audit 结尾」的 7 个变量（对外统一为 JSON 字符串；rptDataAudit 暂不纳入）→ rptReview
     - 原始记录侧「origin 开头 + Audit 结尾」的 6 个变量 → originReview
     - 委托单侧「entrust 开头 + Audit 结尾」的变量 → entrustReview
     - totalResult / InvalidRpt / InvalidOrigin / InvalidEntrust 无分组归属，保留顶层
