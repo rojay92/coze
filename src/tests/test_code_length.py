@@ -11,11 +11,19 @@ from graphs.nodes._code_length import (
     VERDICT_UNKNOWN,
     allowed_lengths_by_type,
     check_length,
+    extract_rule_domains,
+    extract_value_domain,
     format_lengths,
     parse_allowed_lengths,
     split_sections,
 )
-from graphs.nodes.coding_audit_node import _override_length_claims
+from graphs.nodes.coding_audit_node import (
+    _NUMBER_KEY_MAP,
+    _collect_numbers,
+    _is_length_only_reason,
+    _override_length_claims,
+)
+from graphs.nodes.coding_rule_fetch_node import _domain_query_token
 
 # 公路工程 任务编号规则（真实召回文本节选）
 RULE_TASK_ROAD = """共19位，完整示例：RGLA303Q04261187-01，具体如下
@@ -165,15 +173,124 @@ def test_override_length_claims_downgrades_length_only() -> None:
     assert adjusted[1]["summary"] == "第8位类别代码应为固定值Q，实际为J"
 
 
-def test_override_length_claims_noop_when_empty() -> None:
-    """无长度确认结果时明细保持原样"""
+def test_override_length_claims_keeps_structure_rejections() -> None:
+    """段位/固定字符类不通过结论不受长度纠正影响"""
     details: List[Dict[str, Any]] = [
         {
             "index": 1,
             "reviewContent": "任务编号",
-            "reviewValue": "X",
+            "reviewValue": "RGLA303X04261187-01",
             "subStatus": "不通过",
-            "summary": "长度应为19位，实际18位",
+            "summary": "第8位类别代码应为固定值Q，实际为X",
         }
     ]
     assert _override_length_claims(details, {}) == details
+
+
+# ===== 领域分册：领域代码一致性（防止拿邻域规则误判） =====
+
+def test_extract_rule_domains_from_table_row() -> None:
+    """从段位表「第2-3位 固定 领域代码」行解析领域代码"""
+    section: str = (
+        "共14位，完整示例：WGLA001Q266576\n"
+        "| 段位 | 长度 | 类型 | 固定值 | 含义 |\n"
+        "|------|------|------|--------|------|\n"
+        "| 第1位 | 1位 | 固定 | W | 标识符 |\n"
+        "| 第2-3位 | 2位 | 固定 | GL | 领域代码 |\n"
+    )
+    assert extract_rule_domains(section) == {"GL"}
+
+
+def test_extract_value_domain() -> None:
+    """编号领域代码取第2-3位；非字母形态（如 BG20230710001）返回空串表示不适用"""
+    assert extract_value_domain("WGLA001Q266576") == "GL"
+    assert extract_value_domain("WTYA001-JGX-260001") == "TY"
+    assert extract_value_domain("BG20230710001") == ""
+    assert extract_value_domain("/") == ""
+
+
+def test_check_length_skips_cross_domain_rule() -> None:
+    """拿公路工程(14位)规则判水利领域(18位)编号 → 不判长度，避免误判不通过"""
+    verdict, summary = check_length({14, 15, 16}, "WTYA001-JGX-260001", {"GL"})
+    assert verdict == VERDICT_UNKNOWN
+    assert "领域代码" in summary
+
+
+def test_check_length_judges_when_domain_matches() -> None:
+    """领域代码一致时正常判长度"""
+    assert check_length({14, 15, 16}, "WGLA001Q266576", {"GL"})[0] == VERDICT_PASS
+    assert check_length({19, 20, 21}, "RGLA303Q04261187-01", {"GL"})[0] == VERDICT_PASS
+    assert check_length({19, 20, 21}, "RGLA303Q0426118-01", {"GL"})[0] == VERDICT_FAIL
+
+
+def test_check_length_without_rule_domains_keeps_behavior() -> None:
+    """规则未声明领域代码时仍按长度集合判定（不因缺领域信息而放行）"""
+    assert check_length({19, 20, 21}, "RFJA001JCS2610019-01")[0] == VERDICT_PASS
+
+
+def test_original_record_no_excluded_from_audit() -> None:
+    """原始记录编号不参与编码规则审核：不再进入待审编号清单"""
+    labels: List[str] = [label for label, _ in _NUMBER_KEY_MAP]
+    assert "原始记录编号" not in labels
+    numbers = _collect_numbers({"originNo": "YFJA001JCS2610019-01"})
+    assert numbers == []
+
+
+def test_domain_query_token_maps_domain_to_rule_volume() -> None:
+    """领域全称映射到规则分册检索词（水利/铁路/机场/智能 共用一份分册）"""
+    assert _domain_query_token("公路工程") == "公路"
+    assert _domain_query_token("水运工程") == "水运"
+    assert _domain_query_token("水利工程") == "水利、铁路、机场、智能领域"
+    assert _domain_query_token("铁路工程") == "水利、铁路、机场、智能领域"
+    assert _domain_query_token("某未知领域") == "某未知领域"
+
+
+def test_check_length_cross_domain_passes_but_never_rejects() -> None:
+    """跨领域分册时：长度命中可直接放行（只放行不否决），不命中则不判长度"""
+    verdict, summary = check_length({19, 20, 21}, "YFJA001JCS2610019-01", {"GL"})
+    assert verdict == VERDICT_PASS
+    assert "仅核对长度" in summary
+
+    verdict, summary = check_length({14, 15, 16}, "WTYA001-JGX-260001", {"GL"})
+    assert verdict == VERDICT_UNKNOWN
+    assert "实际18位" in summary
+
+
+def test_length_only_reason_detection() -> None:
+    """纯长度理由才允许被纠正；含段位/固定字符的不算"""
+    assert _is_length_only_reason("长度应为19/20/21位，实际18位") is True
+    assert _is_length_only_reason("第8位类别代码应为固定值Q，实际为J") is False
+    assert _is_length_only_reason("长度应为18位，实际16位，且第4位分隔符缺失") is False
+
+
+def test_override_downgrades_undetermined_length_rejection() -> None:
+    """长度无确定性依据时，大模型的纯长度否决不采纳，转人工复核"""
+    details: List[Dict[str, Any]] = [
+        {
+            "index": 1,
+            "reviewContent": "样品编号",
+            "reviewValue": "YFJA001JCS2610019-01",
+            "subStatus": "不通过",
+            "summary": "长度应为19/20/21位，实际18位",
+        }
+    ]
+    adjusted = _override_length_claims(details, {})
+    assert adjusted[0]["subStatus"] == "通过"
+    assert "人工复核" in str(adjusted[0]["summary"])
+
+
+def test_override_unifies_pass_summary_with_deterministic_length() -> None:
+    """通过项也用确定性长度说明，避免大模型写出错误位数（如把14位写成12位）"""
+    details: List[Dict[str, Any]] = [
+        {
+            "index": 1,
+            "reviewContent": "委托编号",
+            "reviewValue": "WT20230701-001",
+            "subStatus": "通过",
+            "summary": "该编号第2-3位含数字，仅核对长度，实际位数12位，符合编码规则",
+        }
+    ]
+    adjusted = _override_length_claims(
+        details, {"WT20230701-001": "长度符合编码规则（14位，合法位数 14/15/16 位）"}
+    )
+    assert adjusted[0]["summary"] == "长度符合编码规则（14位，合法位数 14/15/16 位）"

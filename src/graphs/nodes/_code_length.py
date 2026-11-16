@@ -16,14 +16,14 @@
 """
 import logging
 import re
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
 # 规则文本中的编号类型分段标记（由 coding_rule_fetch 节点写入）
 SECTION_MARKER_TPL: str = "【{}】"
 
-# 参与长度校验的编号类型（原始记录编号无规则文档，不参与）
+# 参与长度校验的编号类型（原始记录编号不参与审核）
 LENGTH_CHECK_TYPES: Tuple[str, ...] = ("报告编号", "委托编号", "任务编号", "样品编号")
 
 # 判定结果三态
@@ -38,6 +38,10 @@ _MAX_LENGTH: int = 40
 _MIN_EXAMPLE_LENGTH: int = 6
 
 _SECTION_RE = re.compile(r"【([^】]+)】")
+# 领域代码行：| 第2-3位 | 2位 | 固定 | GL | 领域代码 |
+_DOMAIN_ROW_RE = re.compile(
+    r"第\s*2\s*[-—~至]\s*3\s*位[^\n]*?\|\s*([A-Za-z]{2})\s*\|"
+)
 _BASE_RE = re.compile(r"共\s*(\d+)\s*位")
 _DECLARED_RES: Tuple[re.Pattern[str], ...] = (
     re.compile(r"(\d+)\s*位完整示例"),
@@ -131,10 +135,66 @@ def format_lengths(allowed: Set[int]) -> str:
     return "/".join(str(value) for value in sorted(allowed))
 
 
-def check_length(allowed: Set[int], value: str) -> Tuple[str, str]:
+def rule_domains_by_type(rule_text: str) -> Dict[str, Set[str]]:
+    """解析规则原文，返回 {编号类型: 该类型规则声明的领域代码集合}"""
+    sections = split_sections(rule_text)
+    if not sections:
+        return {}
+    result: Dict[str, Set[str]] = {}
+    for code_type, section in sections.items():
+        domains: Set[str] = extract_rule_domains(section)
+        if domains:
+            result[code_type] = domains
+            logger.info(f"编码规则领域代码[{code_type}]: {'/'.join(sorted(domains))}")
+    return result
+    return "/".join(str(value) for value in sorted(allowed))
+
+
+def extract_rule_domains(section: str) -> Set[str]:
+    """从规则表格中提取「第2-3位 固定 领域代码」的取值集合（如 GL / SY / TY）"""
+    domains: Set[str] = set()
+    for match in _DOMAIN_ROW_RE.finditer(section or ""):
+        code: str = (match.group(1) or "").strip().upper()
+        if len(code) == 2 and code.isalpha():
+            domains.add(code)
+    return domains
+
+
+def extract_value_domain(value: str) -> str:
+    """提取编号自带的领域代码（第2-3位两个字母），非字母开头编号返回空串表示不适用"""
+    val: str = (value or "").strip().upper()
+    if len(val) >= 3 and val[1:3].isalpha():
+        return val[1:3]
+    return ""
+
+
+def domain_mismatch(rule_domains: Set[str], value: str) -> str:
+    """领域不一致时返回说明文本，一致或无法判定时返回空串
+
+    编码规则按领域分册（例如委托编号：公路/水运 14 位，水利/铁路/机场/智能 18 位），
+    检索可能命中邻域分册；此时不能拿邻域位数判本领域编号，否则会产生误判。
+    """
+    if not rule_domains:
+        return ""
+    value_domain: str = extract_value_domain(value)
+    if not value_domain:
+        return ""
+    normalized: Set[str] = {code.upper() for code in rule_domains}
+    if value_domain in normalized:
+        return ""
+    return (
+        f"编号领域代码{value_domain}与规则领域代码"
+        f"{'/'.join(sorted(normalized))}不一致，长度不做判定"
+    )
+
+
+def check_length(
+    allowed: Set[int], value: str, rule_domains: Optional[Set[str]] = None
+) -> Tuple[str, str]:
     """校验编号长度，返回 (pass|fail|unknown, 说明)
 
     - allowed 为空：unknown，不判定（交大模型）；
+    - 规则领域代码与编号领域代码不一致：unknown，不判定（避免拿邻域分册位数误判）；
     - 长度命中：pass，说明写"长度符合编码规则（N位，合法位数 …）"；
     - 长度未命中：fail，说明写"长度应为 … 位，实际 N 位"（并列全部合法位数）。
     """
@@ -143,6 +203,15 @@ def check_length(allowed: Set[int], value: str) -> Tuple[str, str]:
         return VERDICT_UNKNOWN, ""
     actual: int = len(val)
     legal: str = format_lengths(allowed)
+    mismatch: str = domain_mismatch(rule_domains or set(), val)
+    if mismatch:
+        # 跨领域分册：长度合规时可直接放行（只可能放行，不会误判不通过）；
+        # 长度不在本分册集合内时不做否决，交大模型只看段位结构。
+        if actual in allowed:
+            return VERDICT_PASS, (
+                f"长度符合编码规则（{actual}位，合法位数 {legal} 位；{mismatch}，仅核对长度）"
+            )
+        return VERDICT_UNKNOWN, f"{mismatch}（实际{actual}位）"
     if actual in allowed:
         return VERDICT_PASS, f"长度符合编码规则（{actual}位，合法位数 {legal} 位）"
     return VERDICT_FAIL, f"长度应为 {legal} 位，实际 {actual} 位"

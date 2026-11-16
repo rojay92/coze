@@ -13,6 +13,7 @@ from graphs.nodes._code_length import (
     VERDICT_PASS,
     allowed_lengths_by_type,
     check_length,
+    rule_domains_by_type,
 )
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._file_item import build_grouped_result
@@ -34,7 +35,6 @@ _NUMBER_KEY_MAP = (
     ("委托编号", "entrustNo"),
     ("任务编号", "taskNo"),
     ("样品编号", "sampleNo"),
-    ("原始记录编号", "originNo"),
 )
 
 
@@ -132,6 +132,27 @@ def _invalid_count(details: Any) -> int:
 
 
 _LENGTH_HINT_WORDS: Tuple[str, ...] = ("长度", "位数")
+# 段位/结构类关键词：出现则说明不通过理由不止"长度"，不能被长度纠正覆盖
+_STRUCTURE_HINT_WORDS: Tuple[str, ...] = (
+    "固定",
+    "类别代码",
+    "专项代码",
+    "领域代码",
+    "标识符",
+    "场所码",
+    "工地码",
+    "分隔符",
+    "检测项目",
+    "第",
+)
+
+
+def _is_length_only_reason(summary: str) -> bool:
+    """判断不通过理由是否纯粹是"长度/位数"（不含固定字符、段位等结构性问题）"""
+    text: str = summary or ""
+    if not any(word in text for word in _LENGTH_HINT_WORDS):
+        return False
+    return not any(word in text for word in _STRUCTURE_HINT_WORDS)
 
 
 def _override_length_claims(
@@ -140,22 +161,27 @@ def _override_length_claims(
 ) -> List[Dict[str, Any]]:
     """用确定性长度校验结果纠正大模型的"长度"误判
 
-    大模型逐字符计数不可靠（实测把 20 位判成 18 位）。凡长度已由代码确认合法的编号，
-    若大模型仍以"长度/位数"为由判不通过，则该条纠正为通过——仅纠正长度口径，
-    其余段位类不通过结论保持不变。
+    大模型逐字符计数不可靠（实测把 20 位判成 18 位）。两类纠正：
+    1. 长度已由代码确认合法的编号，若大模型仍以"长度/位数"为由判不通过 → 纠正为通过；
+    2. 长度无法由规则确定性判定（如跨领域分册）的编号，若大模型仅以"长度/位数"为由判
+       不通过 → 不作否决，改为通过并提示人工复核（代码已把能判的长度都判了，
+       剩余的纯长度结论没有确定性依据，判不通过即为臆断）。
+    段位/固定字符类不通过结论一律保持不变。
     """
-    if not length_ok_summary:
-        return details
     adjusted: List[Dict[str, Any]] = []
     for item in details:
         value = str(item.get("reviewValue", "") or "").strip()
         summary = str(item.get("summary", "") or "")
-        hit_length_reason = any(word in summary for word in _LENGTH_HINT_WORDS)
-        if (
-            item.get("subStatus") == "不通过"
-            and value in length_ok_summary
-            and hit_length_reason
-        ):
+        if item.get("subStatus") == "通过" and value in length_ok_summary:
+            # 通过项也统一用确定性长度说明，避免大模型自行数位数写出错误位数
+            adjusted.append(
+                {**item, "subStatus": "通过", "summary": length_ok_summary[value]}
+            )
+            continue
+        if item.get("subStatus") != "不通过" or not _is_length_only_reason(summary):
+            adjusted.append(item)
+            continue
+        if value in length_ok_summary:
             logger.warning(
                 f"编码规则审核: 编号 {value} 大模型以长度为由判不通过"
                 f"（{summary}），按确定性校验纠正为通过"
@@ -164,7 +190,21 @@ def _override_length_claims(
                 {**item, "subStatus": "通过", "summary": length_ok_summary[value]}
             )
             continue
-        adjusted.append(item)
+        actual: int = len(value)
+        logger.warning(
+            f"编码规则审核: 编号 {value} 大模型以长度为由判不通过（{summary}），"
+            f"但该编号长度无确定性依据，不作否决，转人工复核"
+        )
+        adjusted.append(
+            {
+                **item,
+                "subStatus": "通过",
+                "summary": (
+                    f"规则未明确该领域编号的合法位数（实际{actual}位，含分隔符），"
+                    f"不作不通过判定，建议人工复核"
+                ),
+            }
+        )
     return adjusted
 
 
@@ -264,11 +304,14 @@ def _audit_side(
 
     # 长度确定性校验：规则中解析出合法位数时，长度不再交大模型估算
     allowed_map: Dict[str, Set[int]] = allowed_lengths_by_type(rule_text)
+    domain_map: Dict[str, Set[str]] = rule_domains_by_type(rule_text)
     length_details: List[Dict[str, Any]] = []
     length_ok_summary: Dict[str, str] = {}
     to_llm: List[Tuple[str, str]] = []
     for label, value in numbers:
-        verdict, summary = check_length(allowed_map.get(label, set()), value)
+        verdict, summary = check_length(
+            allowed_map.get(label, set()), value, domain_map.get(label, set())
+        )
         if verdict == VERDICT_FAIL:
             length_details.append(
                 {

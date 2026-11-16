@@ -40,8 +40,29 @@ CODING_RULE_TOP_K: int = 20
 # 规则正文最小长度：过滤"只有文档标题"的无效召回（如"公路工程编码规则"仅 8 字符）
 MIN_RULE_TEXT_LEN: int = 30
 
-# 需要检索的编号类型（原始记录编号暂无规则文档，不检索）
+# 需要检索的编号类型（原始记录编号不审核，无需检索）
 NUMBER_TYPES: Tuple[str, ...] = ("报告编号", "委托编号", "任务编号", "样品编号")
+
+# 领域名称 → 规则文档中的领域检索词
+# 编码规则按领域分册（如委托编号：公路/水运为 14 位，水利/铁路/机场/智能为 18 位）
+# 直接用领域全称检索时，知识库可能命中邻域分册，故这里做一次规范化，提高命中目标分册的概率
+DOMAIN_QUERY_ALIAS: Dict[str, str] = {
+    "公路工程": "公路",
+    "水运工程": "水运",
+    "水利工程": "水利、铁路、机场、智能领域",
+    "铁路工程": "水利、铁路、机场、智能领域",
+    "机场工程": "水利、铁路、机场、智能领域",
+    "智能建筑": "水利、铁路、机场、智能领域",
+}
+
+
+def _domain_query_token(ly_name: str) -> str:
+    """将领域全称转换为规则文档中的领域检索词（未命中映射时原样使用）"""
+    name: str = (ly_name or "").strip()
+    for full_name, token in DOMAIN_QUERY_ALIAS.items():
+        if full_name in name:
+            return token
+    return name
 
 
 def _is_rule_body(text: str) -> bool:
@@ -171,6 +192,18 @@ def _fetch_rule_from_knowledge(ctx: Context, ly_name: str) -> str:
     return rule_text
 
 
+def _mentions_type(body: str, code_type: str) -> bool:
+    """判断召回正文是否确实在讲该编号类型（防止知识库跨界召回后被打上错误类型标记）
+
+    知识库检索是按语义召回的：某些分册只收录了部分编号类型（如"水利、铁路、机场、
+    智能领域"只收报告/委托/样品），检索"任务编号"时可能把样品编号规则召回，
+    若直接标成【任务编号】会让下游拿 24 位的样品规则去判任务编号。
+    """
+    text: str = body or ""
+    short_name: str = code_type[:-2] if code_type.endswith("编号") else code_type
+    return code_type in text or (short_name and short_name in text)
+
+
 def _fetch_sections(ly_name: str) -> Tuple[str, List[str]]:
     """按四类编号分别检索并拼接为【类型】分段的规则文本
 
@@ -178,17 +211,26 @@ def _fetch_sections(ly_name: str) -> Tuple[str, List[str]]:
     """
     sections: List[str] = []
     matched: List[str] = []
+    domain_token: str = _domain_query_token(ly_name)
     for code_type in NUMBER_TYPES:
         body: str = ""
-        if ly_name:
-            body = _fetch_rule_from_workflow(f"{ly_name} {code_type} 编码规则")
+        if domain_token:
+            body = _fetch_rule_from_workflow(f"{domain_token} {code_type} 编码规则")
             if body and not _is_rule_body(body):
                 logger.info(f"[{code_type}] 领域专用检索仅命中标题级内容，改用通用检索")
+                body = ""
+            elif body and not _mentions_type(body, code_type):
+                logger.info(f"[{code_type}] 领域专用检索命中其它类型规则，改用通用检索")
                 body = ""
         if not body:
             body = _fetch_rule_from_workflow(f"{code_type} 编码规则")
         if not body or not _is_rule_body(body):
             logger.info(f"[{code_type}] 未检索到可用规则正文")
+            continue
+        if not _mentions_type(body, code_type):
+            logger.warning(
+                f"[{code_type}] 召回正文未提及该类型，跳过以免套用错误规则（长度不做判定）"
+            )
             continue
         cleaned: str = _clean_table_blank_lines(body)
         sections.append(f"{SECTION_MARKER_TPL.format(code_type)}\n{cleaned}")
