@@ -149,7 +149,7 @@ def _audit_single(
         status = STATUS_PASS
         items = []
         logger.info(
-            "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据与样品信息），结论按通过处理",
+            "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据），结论按通过处理",
             record.fileIndex,
         )
     if not items:

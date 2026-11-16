@@ -291,3 +291,28 @@ def test_sync_output_has_no_stage_marker() -> None:
     from graphs.state import StageMultiEntrustSyncOutput
 
     assert set(StageMultiEntrustSyncOutput.model_fields) == {"entrustSampleAudit"}
+
+
+def test_origin_without_sample_is_consistent() -> None:
+    """原始记录未提供样品信息（现场检测记录无样品）→ 该份文件各字段按一致处理，不产出问题"""
+    origin_no_sample: Dict[str, Any] = {
+        "testResults": [{"item": "回弹值", "result": "42.3", "sampleNo": ""}],
+        "sample": [],
+    }
+    payload = _run(_FULL_REPORT, origin_no_sample, _FULL_ENTRUST)
+    rows = _by_content(payload)
+    assert payload["status"] == "通过"
+    assert set(rows) == _SAMPLE_FIELDS
+    for row in rows.values():
+        assert row["subStatus"] == "一致"
+        assert row["originReviewValue"] == "未提供样品信息（origin_1.pdf）"
+        assert "原始记录未提供样品信息" in row["summary"]
+        assert "按一致处理" in row["summary"]
+
+
+def test_origin_without_sample_and_others_empty_produces_no_item() -> None:
+    """原始记录无样品、报告与委托单也没有该字段取值 → 不产出该子项（不制造空比对）"""
+    origin_no_sample: Dict[str, Any] = {"testResults": [{"item": "回弹值", "result": "42.3"}], "sample": []}
+    payload = _run({"engName": "某工程"}, origin_no_sample, {"engName": "某工程"})
+    assert payload["details"] == []
+    assert payload["status"] == "通过"

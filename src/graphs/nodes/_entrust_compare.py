@@ -8,7 +8,9 @@
 1. 某侧整份数据缺失 → 该侧取值写「报告/原始记录/委托单文件不存在」，该子项按**一致**处理；
 2. 某侧有数据但字段缺失 → 该侧取值写「未提取到」，该子项判**不一致**；
 3. 三方均无该字段（且无缺侧）→ **不产出**该子项；
-4. 多值字段按分隔符拆分、归一化后按集合比对；原始记录侧展示值统一带「（文件名）」。
+4. 多值字段按分隔符拆分、归一化后按集合比对；原始记录侧展示值统一带「（文件名）」；
+5. 原始记录未提供样品信息（现场检测等无样品记录）→ 该份文件的样品字段写「未提供样品信息」，
+   按**一致**处理、不产出问题（仅对调用方显式开启 `sample_missing_same` 时生效）。
 """
 import re
 import unicodedata
@@ -150,6 +152,41 @@ def _display(values: Sequence[str]) -> str:
     return "、".join(shown)
 
 
+def _has_sample_info(origin_data: Dict[str, Any]) -> bool:
+    """原始记录是否提供了样品信息（sample 数组至少一项有非空取值）"""
+    rows: Any = origin_data.get("sample")
+    if not isinstance(rows, list):
+        return False
+    for row in rows:
+        if isinstance(row, dict):
+            for raw in row.values():
+                if raw is not None and str(raw).strip():
+                    return True
+        elif row is not None and str(row).strip():
+            return True
+    return False
+
+
+def _sample_missing_entry(
+    label: str,
+    values: Dict[str, Tuple[bool, List[str]]],
+    file_name: str,
+) -> Dict[str, Any] | None:
+    """原始记录未提供样品信息时的子项：报告/委托单均无取值则不产出，否则按一致处理、不产出问题"""
+    others: List[str] = ["report", "entrust"]
+    if not any(values[side][0] for side in others):
+        return None
+    origin_text: str = "未提供样品信息" + (f"（{file_name}）" if file_name else "")
+    return {
+        "reviewContent": label,
+        "rptReviewValue": _side_display("report", values["report"], True, file_name),
+        "originReviewValue": origin_text,
+        "entrustReviewValue": _side_display("entrust", values["entrust"], True, file_name),
+        "subStatus": _SUB_SAME,
+        "summary": f"原始记录未提供样品信息（现场检测等无样品记录），「{label}」按一致处理",
+    }
+
+
 def origin_views(items: Sequence[OriginBaseDataItem]) -> List[Tuple[int, str, Dict[str, Any]]]:
     """构造原始记录视图：无原始记录入参时给一个缺位视图，保证三方仍比对一次"""
     views: List[Tuple[int, str, Dict[str, Any]]] = []
@@ -236,8 +273,13 @@ def build_details(
     entrust_data: Dict[str, Any],
     views: Sequence[Tuple[int, str, Dict[str, Any]]],
     fields: FieldSources,
+    sample_missing_same: bool = False,
 ) -> List[Dict[str, Any]]:
-    """按「原始记录份数 × 字段清单」产出全部明细（index 由 build_payload 统一补齐）"""
+    """按「原始记录份数 × 字段清单」产出全部明细（index 由 build_payload 统一补齐）
+
+    sample_missing_same=True 时：某份原始记录完全没有样品信息（现场检测等）→ 该份文件的字段
+    写「未提供样品信息」并按一致处理，不产出问题。
+    """
     entries: List[Dict[str, Any]] = []
     for _file_index, file_name, origin_data in views:
         side_exists: Dict[str, bool] = {
@@ -250,6 +292,7 @@ def build_details(
             "origin": origin_data,
             "entrust": entrust_data,
         }
+        origin_sample_missing: bool = sample_missing_same and side_exists["origin"] and not _has_sample_info(origin_data)
         for label, sources in fields:
             values: Dict[str, Tuple[bool, List[str]]] = {
                 side: (
@@ -259,7 +302,11 @@ def build_details(
                 )
                 for side in _SIDES
             }
-            entry: Dict[str, Any] | None = _detail_entry(label, values, dict(side_exists), file_name)
+            entry: Dict[str, Any] | None
+            if origin_sample_missing:
+                entry = _sample_missing_entry(label, values, file_name)
+            else:
+                entry = _detail_entry(label, values, dict(side_exists), file_name)
             if entry is not None:
                 entries.append(entry)
     return entries
@@ -271,9 +318,12 @@ def build_payload(
     views: Sequence[Tuple[int, str, Dict[str, Any]]],
     fields: FieldSources,
     label: str,
+    sample_missing_same: bool = False,
 ) -> Dict[str, Any]:
     """产出完整审核 JSON：label + status（任一子项不一致即不通过）+ details（index 连续）"""
-    entries: List[Dict[str, Any]] = build_details(report_data, entrust_data, views, fields)
+    entries: List[Dict[str, Any]] = build_details(
+        report_data, entrust_data, views, fields, sample_missing_same
+    )
     details: List[Dict[str, Any]] = []
     for position, entry in enumerate(entries, start=1):
         row: Dict[str, Any] = {"index": position}

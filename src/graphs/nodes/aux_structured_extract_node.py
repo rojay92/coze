@@ -127,7 +127,7 @@ def _normalize_date_fields(file_data: Dict[str, Any], file_index: int) -> Dict[s
 
 
 def _has_items(value: Any) -> bool:
-    """判断数组字段是否至少有一项带非空取值（用于检测数据 / 样品信息是否存在）"""
+    """判断数组字段是否至少有一项带非空取值（用于检测数据是否存在）"""
     if not isinstance(value, list):
         return False
     for item in value:
@@ -142,66 +142,11 @@ def _has_items(value: Any) -> bool:
     return False
 
 
-# 样品信息兜底回填：检测数据行里的样品编号、原文「样品名称/编号/等级」标签本身就是原文的样品标识
-_PLACEHOLDER_VALUES: Tuple[str, ...] = ("", "/", "\\", "／", "＼", "—", "－", "-", "无")
-_SAMPLE_NO_HINT_RE = re.compile(r"(?:样|试)\s*品\s*编\s*号\s*[:：]?\s*([^\s|,，;；、]{1,30})")
-_SAMPLE_NAME_HINT_RE = re.compile(r"(?:样|试)\s*品\s*名\s*称\s*[:：]?\s*([^\s|,，;；、]{1,40})")
-_SAMPLE_LEVEL_HINT_RE = re.compile(
-    r"(?:样\s*品\s*(?:等\s*级|规\s*格)|规\s*格\s*型\s*号)\s*[:：]?\s*([^\s|,，;；、]{1,30})"
-)
 _SAMPLE_CONTEXT_RE = re.compile(r"(?:样|试)\s*品|试\s*块")
-# 测区/部位/层/点号/序号是位置标识，不是样品标识，不能当 sampleNo 回填
+# 测区/部位/层/点号/序号是位置标识，不是样品标识，不能当作样品
 _NON_SAMPLE_NO_RE = re.compile(
     r"^(?:测\s*区|检\s*测\s*部\s*位|部\s*位|层\s*数|层|测\s*点|点\s*位|点|序\s*号|行\s*号?)\s*[-#]?\s*\d*$"
 )
-
-
-def _sample_rows_from_results(file_data: Dict[str, Any]) -> List[Dict[str, str]]:
-    """从检测数据行的 sampleNo 归集样品条目（同一编号只保留一条，保持出现顺序）"""
-    rows: List[Dict[str, str]] = []
-    results: Any = file_data.get("testResults")
-    if not isinstance(results, list):
-        return rows
-    seen: set = set()
-    for row in results:
-        if not isinstance(row, dict):
-            continue
-        sample_no: str = str(row.get("sampleNo") or "").strip()
-        if not sample_no or sample_no in _PLACEHOLDER_VALUES or sample_no in seen:
-            continue
-        if _NON_SAMPLE_NO_RE.match(sample_no):
-            logger.info("检测数据行 sampleNo=%s 是位置标识（测区/部位/序号），不参与样品回填", sample_no)
-            continue
-        seen.add(sample_no)
-        rows.append({"sampleName": "", "sampleNo": sample_no, "sampleLevel": ""})
-    return rows
-
-
-def _sample_rows_from_text(text: str) -> List[Dict[str, str]]:
-    """从原文「样品名称/样品编号/样品等级」标签取值兜底（各取首个有效值，合成 1 条样品）"""
-    if not isinstance(text, str) or not text:
-        return []
-    values: Dict[str, str] = {}
-    for key, pattern in (
-        ("sampleNo", _SAMPLE_NO_HINT_RE),
-        ("sampleName", _SAMPLE_NAME_HINT_RE),
-        ("sampleLevel", _SAMPLE_LEVEL_HINT_RE),
-    ):
-        matched = pattern.search(text)
-        if matched is None:
-            continue
-        value: str = matched.group(1).strip()
-        if value and value not in _PLACEHOLDER_VALUES:
-            values[key] = value
-    if not values:
-        return []
-    return [
-        {
-            "sampleName": values.get("sampleName", ""),
-            "sampleNo": values.get("sampleNo", ""),
-            "sampleLevel": values.get("sampleLevel", ""),
-        }
-    ]
 
 
 def _prune_location_samples(file_data: Dict[str, Any]) -> None:
@@ -222,21 +167,6 @@ def _prune_location_samples(file_data: Dict[str, Any]) -> None:
     file_data["sample"] = kept
 
 
-def _backfill_sample(file_data: Dict[str, Any], text: str) -> str:
-    """样品信息为空时做确定性回填（模型漏抽的表头/结果列样品标识），返回回填来源；未回填返回空串"""
-    if _has_items(file_data.get("sample")):
-        return ""
-    derived: List[Dict[str, str]] = _sample_rows_from_results(file_data)
-    source: str = "检测数据 sampleNo"
-    if not derived:
-        derived = _sample_rows_from_text(text)
-        source = "原文样品标签"
-    if not derived:
-        return ""
-    file_data["sample"] = derived
-    return source
-
-
 def _sample_context_hint(text: str, limit: int = 3) -> str:
     """摘取原文中「样品/试样/试块」附近片段，供样品信息未抽到时排查定位"""
     if not isinstance(text, str) or not text:
@@ -254,15 +184,14 @@ def _sample_context_hint(text: str, limit: int = 3) -> str:
 
 
 def _judge_file_valid(file_data: Dict[str, Any], model_valid: Any, model_reason: Any) -> Tuple[bool, str]:
-    """逐份原始记录有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失（OR 口径）→ 无效
+    """逐份原始记录有效性判定：模型 valid=false，或检测数据缺失 → 无效
 
-    口径：检测数据（testResults）与样品信息（sample）任一抽不出即判该文件无效。
+    口径（现场检测记录无样品）：只要求抽到检测数据（testResults）；样品信息（sample）缺失不判无效，
+    sample 仅用于下游「委托单样品信息一致性审核」，缺失时该维度按一致处理。
     """
     reason: str = str(model_reason or "").strip()
     if model_valid is False:
         return False, reason or "非原始记录"
-    if not _has_items(file_data.get("sample")):
-        return False, reason or "未抽取出样品信息"
     if not _has_items(file_data.get("testResults")):
         return False, reason or "未抽取出检测数据"
     return True, ""
@@ -278,7 +207,7 @@ def aux_structured_extract_node(
 ) -> AuxStructuredExtractOutput:
     """
     title: 原始记录基础数据抽取
-    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取（一份文件一次大模型调用，结果绝不跨文件合并），按文件分组输出 originBaseData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileData（该文件抽取出的基础数据与仪器清单）；日期类字段固定 7 个——testDate 试验日期（只取单点，原文写成区间时取区间起点）、detectionDate 检测日期（单点）、detectionStartDate/detectionEndDate 检测开始/结束日期（仅检测日期为时间段时）、ageDate 龄期（原样文本，不换算）、formDate 成型日期、recordDate 记录日期，缺一即输出空串；抽取后由 _normalize_date_fields 做确定性兜底（格式归一为 YYYY-MM-DD、丢弃已废弃的 testStartDate/testEndDate、检测日期单点与区间互斥纠偏、龄期去空白）；单份内先按"主要仪器设备名称及编号"锚点做零 token 正则抽取作为先验，模型保留先验并补全其余仪器；单份失败只标记该文件为空数据，不影响其他文件；reportId 上提到节点输出顶层，不再写入 fileData。文档主解析只在 extract_inputs 节点执行一次。
+    desc: 对 originTexts 中的每一份原始记录文件分别单独抽取（一份文件一次大模型调用，结果绝不跨文件合并），按文件分组输出 originBaseData：每项含 fileIndex（文件序号）、fileName（文件名称，由代码写入）、fileData（该文件抽取出的基础数据与仪器清单）；有效性口径：仅「无可读正文」或「未抽取出检测数据」判该文件无效，样品信息（sample）缺失不判无效（现场检测等无样品记录），仅记录日志供追溯；日期类字段固定 7 个——testDate 试验日期（只取单点，原文写成区间时取区间起点）、detectionDate 检测日期（单点）、detectionStartDate/detectionEndDate 检测开始/结束日期（仅检测日期为时间段时）、ageDate 龄期（原样文本，不换算）、formDate 成型日期、recordDate 记录日期，缺一即输出空串；抽取后由 _normalize_date_fields 做确定性兜底（格式归一为 YYYY-MM-DD、丢弃已废弃的 testStartDate/testEndDate、检测日期单点与区间互斥纠偏、龄期去空白）；单份内先按"主要仪器设备名称及编号"锚点做零 token 正则抽取作为先验，模型保留先验并补全其余仪器；单份失败只标记该文件为空数据，不影响其他文件；reportId 上提到节点输出顶层，不再写入 fileData。文档主解析只在 extract_inputs 节点执行一次。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -402,19 +331,9 @@ def aux_structured_extract_node(
         if file_data:
             file_data = _normalize_date_fields(file_data, record.fileIndex)
 
-        # 5.5) 样品信息兜底：模型只填了检测数据、把样品标识留在表头/结果列时，
-        #      用结果行的 sampleNo / 原文样品标签确定性回填，避免整份记录被误判无效
+        # 5.5) 样品行清洗：剔除被误当样品的「测区/部位/序号」行（这类是位置标识，不是样品）
         if file_data:
             _prune_location_samples(file_data)
-            backfill_source: str = _backfill_sample(file_data, resolved_text)
-            if backfill_source:
-                logger.warning(
-                    "第 %d 份原始记录模型未返回样品信息，已按%s回填 %d 条：%s",
-                    record.fileIndex,
-                    backfill_source,
-                    len(file_data.get("sample") or []),
-                    [row.get("sampleNo") or row.get("sampleName") for row in file_data.get("sample") or []],
-                )
 
         # 6) 字段存在性三态：对单份文件抽出的全部字段做原文定位，
         #    区分「不存在（absent）」「存在但空白（blank）」「占位符（placeholder）」「有值（value）」，
@@ -427,7 +346,7 @@ def aux_structured_extract_node(
                 {k: v for k, v in file_data["fieldState"].items() if v != "value"},
             )
 
-        # 7) 有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失 → 该份原始记录无效
+        # 7) 有效性判定：模型 valid=false，或检测数据缺失 → 该份原始记录无效；样品信息缺失不影响有效性
         model_valid: Any = result.get("valid")
         model_reason: Any = result.get("reason")
         file_valid: bool = True
@@ -438,25 +357,27 @@ def aux_structured_extract_node(
             # 未抽出任何结构化数据：模型给出了无效原因时沿用模型原因（如「非原始记录：目录页」），
             # 否则回落到固定文案，保证无效原因可追溯到具体文件页
             empty_reason: str = str(model_reason or "").strip()
-            file_valid, invalid_reason = False, empty_reason or "未抽取出检测数据与样品信息"
+            file_valid, invalid_reason = False, empty_reason or "未抽取出检测数据"
         sample_rows: Any = file_data.get("sample")
         result_rows: Any = file_data.get("testResults")
+        sample_count: int = len(sample_rows) if isinstance(sample_rows, list) else 0
         logger.info(
             "第 %d 份原始记录抽取结果：样品 %d 条，检测结果 %d 条，valid=%s%s",
             record.fileIndex,
-            len(sample_rows) if isinstance(sample_rows, list) else 0,
+            sample_count,
             len(result_rows) if isinstance(result_rows, list) else 0,
             file_valid,
             f"，原因={invalid_reason}" if not file_valid else "",
         )
+        # 样品缺失不影响有效性（现场检测记录本身没有样品），仅留痕便于追溯
+        if sample_count == 0:
+            logger.info(
+                "第 %d 份原始记录未提供样品信息（现场检测记录常见，不影响有效性，样品维度按一致处理）；原文样品相关片段：%s",
+                record.fileIndex,
+                _sample_context_hint(resolved_text) or "（原文未出现「样品/试样/试块」字样）",
+            )
         if not file_valid:
             logger.warning("第 %d 份原始记录判定无效：%s", record.fileIndex, invalid_reason)
-            if "样品" in invalid_reason:
-                logger.warning(
-                    "第 %d 份原始记录样品信息缺失，原文样品相关片段：%s",
-                    record.fileIndex,
-                    _sample_context_hint(resolved_text) or "（原文未出现「样品/试样/试块」字样）",
-                )
 
         items.append(
             OriginBaseDataItem(

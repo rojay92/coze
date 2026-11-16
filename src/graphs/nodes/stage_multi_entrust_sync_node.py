@@ -110,7 +110,7 @@ def stage_multi_entrust_sync_node(
 ) -> StageMultiEntrustSyncOutput:
     """
     title: 委托单样品信息一致性审核
-    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐项比对，输出 entrustSampleAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过。本节点同时是委托单分支的末尾节点（原「委托单审核结果透传」）；当委托单不可用（InvalidEntrust.status∈{1,2}：1=未获取到 / 2=委托单无效）时，本节点直接跳过该维度，输出 {"label":...,"status":"","skipped":true,"skippedReason":"委托单无效，跳过审核","details":[]}（汇总显示「跳过」，不计问题、不计待确认）
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 10 个样品信息固定字段（样品名称、样品等级、样品数量、出厂日期、批号、代表部位、样品状态、生产单位、规格型号、龄期）逐项比对，输出 entrustSampleAudit（JSON 字符串：label + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）；details 按「原始记录份数 × 字段」平铺；某份原始记录完全未提供样品信息（现场检测等无样品记录）时，该份文件各字段写「未提供样品信息」并按一致处理、不产出问题；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并按一致处理，字段级缺失写「未提取到」判不一致，三方均无该字段则不产出该项；subStatus 只有一致/不一致，status 只有通过/不通过。本节点同时是委托单分支的末尾节点（原「委托单审核结果透传」）；当委托单不可用（InvalidEntrust.status∈{1,2}：1=未获取到 / 2=委托单无效）时，本节点直接跳过该维度，输出 {"label":...,"status":"","skipped":true,"skippedReason":"委托单无效，跳过审核","details":[]}（汇总显示「跳过」，不计问题、不计待确认）
     """
     _ = config
     _ = runtime
@@ -129,7 +129,9 @@ def stage_multi_entrust_sync_node(
 
     origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     views: List[Tuple[int, str, Dict[str, Any]]] = origin_views(origin_items)
-    payload: Dict[str, Any] = build_payload(sd, esd, views, _SAMPLE_FIELD_SOURCES, _OUTPUT_LABEL)
+    payload: Dict[str, Any] = build_payload(
+        sd, esd, views, _SAMPLE_FIELD_SOURCES, _OUTPUT_LABEL, sample_missing_same=True
+    )
 
     logger.info(
         "委托单样品信息一致性审核完成：原始记录 %d 份，明细 %d 条，结论 %s",

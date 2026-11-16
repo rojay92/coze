@@ -67,7 +67,7 @@ class OriginBaseDataItem(BaseModel):
     fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与 originTexts.fileIndex 严格一致）")
     fileName: str = Field(default="", description="原始记录文件名称（由代码写入，不取模型输出）")
     fileData: Dict[str, Any] = Field(default={}, description="该文件抽取出的基础数据（recordNo/engName/sample/testResults/detectionStandards/judgStandards/equipment/testDate（试验日期，单点）/detectionDate（检测日期，单点）/detectionStartDate、detectionEndDate（检测日期为时间段时的开始、结束日期）/ageDate（龄期，原样文本）/formDate（成型日期）/recordDate（记录日期）/archivesName），不含 reportId")
-    valid: bool = Field(default=True, description="该文件是否为有效原始记录：无可读正文，或未抽取出检测数据与样品信息（任一缺失）即为无效")
+    valid: bool = Field(default=True, description="该文件是否为有效原始记录：无可读正文，或未抽取出检测数据即为无效；样品信息（sample）缺失不算无效（现场检测等无样品记录），仅下游样品信息一致性审核按一致处理")
     validReason: str = Field(default="", description="判定无效的原因（valid=True 时为空串）")
 
 
@@ -836,7 +836,7 @@ class RecordExtractGroupOutput(BaseModel):
     originNoData: List[OriginNoDataItem] = Field(default=[], description="原始记录编号数据（按文件分组透传，不做合并）")
     originTexts: List[OriginRecordText] = Field(default=[], description="原始记录文本（按文件分组透传，供温湿度审核使用）")
     originLibrary: List[OriginLibraryDoc] = Field(default=[], description="原始记录知识库文档（按文件分组透传）")
-    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未获取到原始记录（不含 fileItem）；{\"status\":\"0\",\"message\":\"正常\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"x.docx\",\"itemStatus\":\"0|1\",\"itemMessage\":\"\"}]} 已获取到原始记录文件；顶层 status 只表达有无文件（0=已获取 / 1=未获取到），文件有效性看子项 itemStatus（0=正常 / 1=无效）。逐文件判定（无可读正文，或未抽取出检测数据与样品信息任一缺失即无效），由原始记录侧抽取汇聚节点统一产出")
+    InvalidOrigin: str = Field(default="", description="原始记录有效性标记（JSON 字符串）：{\"status\":\"1\",\"message\":\"未获取到原始记录\"} 未获取到原始记录（不含 fileItem）；{\"status\":\"0\",\"message\":\"正常\",\"fileItem\":[{\"fileIndex\":1,\"fileName\":\"x.docx\",\"itemStatus\":\"0|1\",\"itemMessage\":\"\"}]} 已获取到原始记录文件；顶层 status 只表达有无文件（0=已获取 / 1=未获取到），文件有效性看子项 itemStatus（0=正常 / 1=无效）。逐文件判定（无可读正文，或未抽取出检测数据即无效；样品信息缺失不判无效），由原始记录侧抽取汇聚节点统一产出")
 
 
 class RecordOriginNoExtractInput(BaseModel):

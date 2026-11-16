@@ -127,7 +127,7 @@ def test_invalid_origin_partial() -> None:
 def test_invalid_origin_all_invalid() -> None:
     items = [
         OriginBaseDataItem(fileIndex=1, fileName="a.docx", fileData={}, valid=False, validReason="无正文"),
-        OriginBaseDataItem(fileIndex=2, fileName="b.docx", fileData={"testResults": [{"result": "ok"}]}, valid=False, validReason="未抽取出样品信息"),
+        OriginBaseDataItem(fileIndex=2, fileName="b.docx", fileData={"testResults": [{"result": "ok"}]}, valid=False, validReason="未抽取出检测数据"),
     ]
     out = record_group_module.record_extract_group_node(_record_group_in(items), None, _runtime())
     flag = _flag(out.InvalidOrigin)
@@ -180,9 +180,9 @@ def test_aux_extract_blank_text_invalid() -> None:
     assert out.originBaseData[0].validReason
 
 
-def test_aux_extract_backfills_sample_from_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    """模型只抽到检测数据、样品信息为空时，用结果行 sampleNo 回填，不再误判无效"""
-    monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: "检测结果 1# 2# 抗压强度 32.5MPa")
+def test_aux_extract_sample_missing_still_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """样品信息为空但抽到检测数据 → 该份原始记录仍然有效（现场检测记录本身无样品），且不回填样品"""
+    monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: "检测结果 抗压强度 32.5MPa")
     monkeypatch.setattr(
         aux_module,
         "safe_call_review_llm",
@@ -208,19 +208,23 @@ def test_aux_extract_backfills_sample_from_results(monkeypatch: pytest.MonkeyPat
     )
     item = out.originBaseData[0]
     assert item.valid is True
-    assert [row["sampleNo"] for row in item.fileData["sample"]] == ["1#", "2#"]
+    assert item.validReason == ""
+    # 回填已彻底下线：样品信息保持模型输出（此处为空），不按检测数据行 sampleNo 造数据
+    assert item.fileData.get("sample", []) == []
 
 
-def test_aux_extract_backfills_sample_from_text_labels(monkeypatch: pytest.MonkeyPatch) -> None:
-    """结果行无 sampleNo 时，按原文「样品名称/样品编号」标签回填 1 条样品"""
-    text = "样品名称：C30混凝土试块\n样品编号：YP-2024-001\n检测结果：抗压强度 32.5MPa"
+def test_aux_extract_no_results_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只有样品信息、没有检测数据 → 判无效（唯一无效条件：未抽取出检测数据）"""
+    text = "样品名称：C30混凝土试块\n样品编号：YP-2024-001"
     monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: text)
     monkeypatch.setattr(
         aux_module,
         "safe_call_review_llm",
         lambda *args, **kwargs: (
             {
-                "originRecordData": {"testResults": [{"item": "抗压强度", "result": "32.5MPa", "sampleNo": ""}]},
+                "originRecordData": {
+                    "sample": [{"sampleName": "C30混凝土试块", "sampleNo": "YP-2024-001", "sampleLevel": ""}]
+                },
                 "valid": True,
                 "reason": "",
             },
@@ -234,14 +238,12 @@ def test_aux_extract_backfills_sample_from_text_labels(monkeypatch: pytest.Monke
         _runtime(),
     )
     item = out.originBaseData[0]
-    assert item.valid is True
-    assert item.fileData["sample"] == [
-        {"sampleName": "C30混凝土试块", "sampleNo": "YP-2024-001", "sampleLevel": ""}
-    ]
+    assert item.valid is False
+    assert item.validReason == "未抽取出检测数据"
 
 
 def test_aux_extract_rejects_location_as_sample(monkeypatch: pytest.MonkeyPatch) -> None:
-    """模型把「测区1/测区2」当样品输出时剔除，仍按样品信息缺失判无效"""
+    """模型把「测区1/测区2」当样品输出时剔除，但检测数据存在 → 仍判有效"""
     monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: "测区1：回弹值 42.3\n测区2：回弹值 41.8")
     monkeypatch.setattr(
         aux_module,
@@ -272,8 +274,7 @@ def test_aux_extract_rejects_location_as_sample(monkeypatch: pytest.MonkeyPatch)
     )
     item = out.originBaseData[0]
     assert item.fileData["sample"] == []
-    assert item.valid is False
-    assert item.validReason == "未抽取出样品信息"
+    assert item.valid is True
 
 
 # ---------------------------------------------------------- origin_format_audit

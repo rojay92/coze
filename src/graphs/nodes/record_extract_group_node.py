@@ -13,8 +13,9 @@ logger = logging.getLogger(__name__)
 
 
 def _judge_invalid_origin(items: List[Any], texts: List[Any]) -> str:
-    """原始记录有效性判定（唯一权威产出）：逐文件判定，检测数据 / 样品信息任一缺失即该文件无效
+    """原始记录有效性判定（唯一权威产出）：逐文件判定，未抽取出检测数据即该文件无效
 
+    口径（现场检测记录无样品）：有效性只看该份文件抽取到的检测数据；样品信息缺失不判无效。
     fileItem 结构：fileIndex / fileName / itemStatus / itemMessage。
     顶层 status 只表达「有没有拿到文件」：status=0 已获取（有效性看子项 itemStatus）；
     status=1 未获取到原始记录（此时不带 fileItem 键）。子项 itemStatus：0=该文件正常，1=该文件无效。
