@@ -417,7 +417,7 @@ class CoverLimsFetchInput(BaseModel):
 
 class CoverLimsFetchOutput(BaseModel):
     """LIMS 封面获取节点输出"""
-    limsCoverData: dict = Field(..., description="LIMS 响应 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName），无数据时为 {}")
+    limsCoverData: dict = Field(..., description="LIMS 响应 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName），无数据时为 {}；取数成功且返回其它封面字段但 reportCode 为空时，用查询入参 reportCode 回填")
     coverLimsStatus: dict = Field(..., description="取数状态：{status: ok|empty|error|skipped, message, reportCode, requestPayload, elapsedMs, fieldCount, requestId}")
 
 

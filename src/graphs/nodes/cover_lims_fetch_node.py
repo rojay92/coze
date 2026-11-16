@@ -51,7 +51,7 @@ def cover_lims_fetch_node(
 ) -> CoverLimsFetchOutput:
     """
     title: 报告封面获取(LIMS)
-    desc: 入参 reportNo 在节点内映射为 LIMS 请求体 reportCode（全角转半角、去噪前缀、去空白），以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据；接口返回 {"code":"00000","data":{...},"errno":0,"msg":"success"} 时，limsCoverData 直接取 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）。入参 hasCover 为报告封面抽取节点的判定结果，判定为无封面时不发起任何 LIMS 调用，limsCoverData 置空；编号缺失、业务码非 00000、无数据、接口异常等情况同样置空并标记状态，失败不中断主流程。
+    desc: 入参 reportNo 在节点内映射为 LIMS 请求体 reportCode（全角转半角、去噪前缀、去空白），以 {"reportCode": 值} 调用 LIMS 工作流（type=3）获取系统侧封面数据；接口返回 {"code":"00000","data":{...},"errno":0,"msg":"success"} 时，limsCoverData 直接取 data 对象（扁平：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName），若取数成功且返回了其它封面字段、但 data.reportCode 为空，则用查询入参 reportCode 回填。入参 hasCover 为报告封面抽取节点的判定结果，判定为无封面时不发起任何 LIMS 调用，limsCoverData 置空；编号缺失、业务码非 00000、无数据、接口异常等情况同样置空并标记状态，失败不中断主流程。
     integrations: Coze Workflow
     """
     ctx = runtime.context

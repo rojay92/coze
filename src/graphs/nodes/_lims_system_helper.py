@@ -418,6 +418,7 @@ def fetch_cover(
 
     返回 {"status": ok|empty|error, "message": str, "data": dict, "fieldCount": int, "requestId": str}
     data 直接为 LIMS 响应中的 data 对象（扁平字段：archivesName/engNameNew/entrustUnit/issueDate/reportCode/sampleName）；
+    封面取数成功且返回了其它封面字段、但 data.reportCode 为空时，用查询入参 reportCode 回填；
     status=empty 表示编号缺失或接口正常但无封面数据；status=error 表示接口异常或业务码非 00000。
     """
     empty_result: Dict[str, Any] = {
@@ -467,6 +468,12 @@ def fetch_cover(
             "message": f"LIMS 未返回封面数据（报告编号：{report_code_text}）",
             "requestId": request_id,
         }
+
+    # 封面取数成功且返回了其它封面字段、但报告编号为空：用本次查询入参 reportCode 回填
+    # （LIMS 部分记录 reportCode 列为空，但仍能按该编号命中记录）
+    reported_code: str = str(fields.get("reportCode") or "").strip()
+    if not reported_code:
+        fields["reportCode"] = report_code_text
 
     return {
         "status": "ok",
