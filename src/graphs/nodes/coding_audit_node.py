@@ -11,10 +11,15 @@ from graphs.state import CodingAuditInput, CodingAuditOutput, OriginNoDataItem
 from graphs.nodes._code_length import (
     VERDICT_FAIL,
     VERDICT_PASS,
+    VERDICT_UNKNOWN,
     allowed_lengths_by_type,
     check_length,
+    domain_mismatch,
+    extract_value_domain,
+    format_lengths,
     rule_domains_by_type,
 )
+from graphs.nodes._code_structure import Segment, check_segments, segments_by_type
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._field_state import STATE_BLANK
@@ -263,6 +268,27 @@ def _blank_details(states: Any) -> List[Dict[str, Any]]:
     return details
 
 
+def _number_item(label: str, value: str, sub_status: str, summary: str) -> Dict[str, Any]:
+    """构造编号审核明细条目（index 由汇总时统一重排）"""
+    return {
+        "index": 0,
+        "reviewContent": label,
+        "reviewValue": value,
+        "subStatus": sub_status,
+        "summary": summary,
+    }
+
+
+def _pass_item(label: str, value: str, summary: str) -> Dict[str, Any]:
+    """构造通过明细"""
+    return _number_item(label, value, "通过", summary)
+
+
+def _fail_item(label: str, value: str, summary: str) -> Dict[str, Any]:
+    """构造不通过明细"""
+    return _number_item(label, value, "不通过", summary)
+
+
 def _mask_blank_numbers(number_data: Any, states: Any) -> Any:
     """剔除已判定为 blank 的编号字段，避免空白值再送大模型被误判为通过"""
     if not isinstance(number_data, dict) or not isinstance(states, dict):
@@ -302,37 +328,53 @@ def _audit_side(
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
         return _side_payload([], side_name=side_name)
 
-    # 长度确定性校验：规则中解析出合法位数时，长度不再交大模型估算
+    # 长度 + 段位结构（段位/长度/类型/固定值）确定性校验
     allowed_map: Dict[str, Set[int]] = allowed_lengths_by_type(rule_text)
     domain_map: Dict[str, Set[str]] = rule_domains_by_type(rule_text)
-    length_details: List[Dict[str, Any]] = []
+    segment_map: Dict[str, List[Segment]] = segments_by_type(rule_text)
+    decided: List[Dict[str, Any]] = []
     length_ok_summary: Dict[str, str] = {}
     to_llm: List[Tuple[str, str]] = []
     for label, value in numbers:
-        verdict, summary = check_length(
-            allowed_map.get(label, set()), value, domain_map.get(label, set())
+        rule_domains: Set[str] = domain_map.get(label, set())
+        length_verdict, length_summary = check_length(
+            allowed_map.get(label, set()), value, rule_domains
         )
-        if verdict == VERDICT_FAIL:
-            length_details.append(
-                {
-                    "index": len(length_details) + 1,
-                    "reviewContent": label,
-                    "reviewValue": value,
-                    "subStatus": "不通过",
-                    "summary": summary,
-                }
-            )
-            logger.info(f"编码规则审核({side_name}): {label} {value} 长度不合规（{summary}）")
+        if length_verdict == VERDICT_FAIL:
+            decided.append(_fail_item(label, value, length_summary))
+            logger.info(f"编码规则审核({side_name}): {label} {value} 长度不合规（{length_summary}）")
             continue
-        if verdict == VERDICT_PASS:
+
+        # 段位表逐段核对固定值/类型；编号未采用领域代码体系或跨分册时跳过对应校验
+        mismatch: str = domain_mismatch(rule_domains, value)
+        if extract_value_domain(value):
+            seg_verdict, seg_detail = check_segments(
+                segment_map.get(label, []), value, ignore_domain=bool(mismatch)
+            )
+        else:
+            # 旧式流水号（第2-3位非字母）不遵循领域编码体系，只核长度，不按段位强判
+            seg_verdict, seg_detail = VERDICT_UNKNOWN, ""
+        if seg_verdict == VERDICT_FAIL:
+            decided.append(_fail_item(label, value, seg_detail))
+            logger.info(f"编码规则审核({side_name}): {label} {value} 段位不符（{seg_detail}）")
+            continue
+
+        if length_verdict == VERDICT_PASS:
+            summary: str = (
+                f"长度与段位固定值均符合编码规则（{len(value)}位，合法位数 "
+                f"{format_lengths(allowed_map.get(label, set()))} 位；{seg_detail}）"
+                if seg_verdict == VERDICT_PASS
+                else length_summary
+            )
+            decided.append(_pass_item(label, value, summary))
             length_ok_summary[value] = summary
+            continue
+
         to_llm.append((label, value))
 
-    base_details: List[Dict[str, Any]] = blank_items + length_details
+    base_details: List[Dict[str, Any]] = blank_items + decided
     if not to_llm:
-        logger.info(
-            f"编码规则审核({side_name}): 编号长度已全部定论，跳过大模型"
-        )
+        logger.info(f"编码规则审核({side_name}): 编号已全部由规则确定性判定，跳过大模型")
         return _side_payload(base_details, side_name=side_name)
 
     llm_text: str = "\n".join(f"{label}: {value}" for label, value in to_llm)

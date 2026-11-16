@@ -23,6 +23,7 @@ from graphs.nodes.coding_audit_node import (
     _is_length_only_reason,
     _override_length_claims,
 )
+from graphs.nodes._code_structure import check_segments, parse_segments
 from graphs.nodes.coding_rule_fetch_node import _domain_query_token
 
 # 公路工程 任务编号规则（真实召回文本节选）
@@ -294,3 +295,103 @@ def test_override_unifies_pass_summary_with_deterministic_length() -> None:
         details, {"WT20230701-001": "长度符合编码规则（14位，合法位数 14/15/16 位）"}
     )
     assert adjusted[0]["summary"] == "长度符合编码规则（14位，合法位数 14/15/16 位）"
+
+
+# ===== 段位结构（段位/长度/类型/固定值）校验 =====
+
+RULE_TASK_TABLE = """共19位，完整示例：RGLA303Q04261187-01，具体如下
+
+| 段位 | 长度 | 类型 | 固定值 | 含义 |
+|------|------|------|--------|------|
+| 第1位 | 1位 | 固定 | R | 任务标识 |
+| 第2-3位 | 2位 | 固定 | GL | 领域代码 |
+| 第4-7位 | 4位 | 可变 | - | 场所码 |
+| 第8位 | 1位 | 可变 | - | 类别代码 |
+| 第9-10位 | 2位 | 可变 | - | 检测项目代码 |
+| 第11-12位 | 2位 | 数字 | - | 年号 |
+| 第13-16位 | 4位 | 数字 | - | 委托流水号 |
+| 第17位 | 1位 | 固定 | - | 分隔符 |
+| 第18-19位 | 2位 | 数字 | - | 任务流水号 |
+
+特殊情况说明
+1-委托流水不限于4位，4位占满后，会变成5位流水，例如RGLA303Q042611187-01
+因此任务编号位数可能有21位"""
+
+RULE_SAMPLE_TABLE = """共19位，完整示例：YGLA303Q04261187-01，具体如下
+
+| 段位 | 长度 | 类型 | 固定值 | 含义 |
+|------|------|------|--------|------|
+| 第1位 | 1位 | 固定 | Y | 样品标识 |
+| 第2-3位 | 2位 | 固定 | GL | 领域代码 |
+| 第4-7位 | 4位 | 可变 | - | 场所码 |
+| 第8位 | 1位 | 可变 | - | 类别代码 |
+| 第9-10位 | 2位 | 可变 | - | 检测项目代码 |
+| 第11-12位 | 2位 | 数字 | - | 年号 |
+| 第13-16位 | 4位 | 数字 | - | 委托流水号 |
+| 第17位 | 1位 | 固定 | - | 分隔符 |
+| 第18-19位 | 2位 | 数字 | - | 样品流水号 |"""
+
+
+def test_parse_segments_full_table() -> None:
+    """段位表解析：段位区间/长度/类型/固定值/含义"""
+    segments = parse_segments(RULE_TASK_TABLE)
+    assert len(segments) == 9
+    first = segments[0]
+    assert (first.start, first.end, first.length, first.kind) == (1, 1, 1, "固定")
+    assert first.fixed_values == ["R"]
+    assert first.label == "第1位"
+    domain = segments[1]
+    assert domain.label == "第2-3位"
+    assert domain.fixed_values == ["GL"]
+    # 「可变」段的固定值列是 -，视为无固定值
+    assert segments[2].fixed_values == []
+
+
+def test_check_segments_passes_valid_codes() -> None:
+    """合规编号：基准 19 位与扩位 20 位都应通过"""
+    segments = parse_segments(RULE_TASK_TABLE)
+    assert check_segments(segments, "RGLA303Q04261187-01")[0] == VERDICT_PASS
+    assert check_segments(segments, "RGLA303Q042611187-01")[0] == VERDICT_PASS
+
+
+def test_check_segments_rejects_wrong_fixed_value() -> None:
+    """固定值不符（领域代码 GL → XL）判不通过，并指出具体段位"""
+    segments = parse_segments(RULE_TASK_TABLE)
+    verdict, detail = check_segments(segments, "RXLA303Q04261187-01")
+    assert verdict == VERDICT_FAIL
+    assert "第2-3位" in detail and "GL" in detail
+
+
+def test_check_segments_rejects_missing_separator() -> None:
+    """分隔符段位被替换判不通过"""
+    segments = parse_segments(RULE_TASK_TABLE)
+    verdict, detail = check_segments(segments, "RGLA303Q04261187X01")
+    assert verdict == VERDICT_FAIL
+    assert "第17位" in detail
+
+
+def test_check_segments_rejects_non_digit_segment() -> None:
+    """「数字」类型段位出现字母判不通过"""
+    segments = parse_segments(RULE_TASK_TABLE)
+    verdict, detail = check_segments(segments, "RGLA303Q04AB1187-01")
+    assert verdict == VERDICT_FAIL
+    assert "数字" in detail
+
+
+def test_check_segments_skips_domain_when_not_alpha() -> None:
+    """第2-3位含数字（旧式流水号）时不比对领域代码，避免误判"""
+    segments = parse_segments(RULE_SAMPLE_TABLE)
+    _, detail = check_segments(segments, "YG20230710001")
+    assert "领域代码" not in detail
+
+
+def test_check_segments_cross_domain_ignores_domain_segment() -> None:
+    """跨领域分册命中：忽略领域代码段，其余段位照常核对"""
+    segments = parse_segments(RULE_SAMPLE_TABLE)
+    assert check_segments(segments, "YFJA001JCS2610019-01")[0] == VERDICT_FAIL
+    assert check_segments(segments, "YFJA001JCS2610019-01", ignore_domain=True)[0] == VERDICT_PASS
+
+
+def test_check_segments_unknown_without_table() -> None:
+    """规则中没有段位表时不判段位"""
+    assert check_segments([], "RGLA303Q04261187-01")[0] == VERDICT_UNKNOWN
