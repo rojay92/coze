@@ -30,7 +30,7 @@ from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.nodes._llm_helper import get_text_content
 from graphs.nodes._extract_quality_helper import is_lone_label_line, is_orphan_value_line
-from graphs.nodes._continuity_restore import restore_text
+from graphs.nodes._continuity_restore import _env_on, reflow_two_column_blocks, restore_text
 from storage.database.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
@@ -571,6 +571,27 @@ def _extract_pdf_text_with_pages(file_obj: File) -> str:
                         candidates.append(("pymupdf", pym_text))
                 except Exception:  # noqa: BLE001
                     pass
+                # T4：双栏版面按「左栏读完再读右栏」重排；仅明确双栏时产出候选，由择优逻辑决定是否采用
+                if _env_on("CONTINUITY_RESTORE_COLUMN"):
+                    try:
+                        coord_blocks: List[Tuple[float, float, float, float, str]] = []
+                        for block in pym_doc[idx - 1].get_text("blocks") or []:
+                            if len(block) < 7 or int(block[6]) != 0:
+                                continue
+                            coord_blocks.append(
+                                (
+                                    float(block[0]),
+                                    float(block[1]),
+                                    float(block[2]),
+                                    float(block[3]),
+                                    str(block[4]),
+                                )
+                            )
+                        column_text: Optional[str] = reflow_two_column_blocks(coord_blocks)
+                        if column_text and column_text.strip():
+                            candidates.append(("pymupdf-column", column_text.strip()))
+                    except Exception:  # noqa: BLE001
+                        pass
             try:
                 layout_text: str = (reader.pages[idx - 1].extract_text(extraction_mode="layout") or "").strip()
                 if layout_text:
@@ -1019,6 +1040,9 @@ def extract_file_text(
         if _ext == ".pdf" or ".pdf" in (file_obj.url or "").lower():
             local_text = _extract_scanned_pdf_text(ctx, file_obj)
             if local_text:
+                # 断点还原（OCR 严格模式：关闭行内拼接，仅接受足够长的还原值，降低噪声误拼）
+                local_text, ocr_points = restore_text(local_text, "ocr", strict=True)
+                _collect_restore_points(restore_points, ocr_points)
                 return local_text
         # 2) 兜底：URL 内容解析 + 多模态识别
         logger.info(f"文件无文字层且为{category}类型，启用URL内容解析及多模态识别提取全文")
@@ -1029,4 +1053,8 @@ def extract_file_text(
             text = _ocr_image(ctx, file_obj.url)
         if not text and fetched.get("images"):
             text = _ocr_images(ctx, fetched.get("images", []))
+        if text:
+            # 断点还原（OCR 严格模式）
+            text, ocr_points = restore_text(text, "ocr", strict=True)
+            _collect_restore_points(restore_points, ocr_points)
     return _paginate_by_footer(text) if text else ""

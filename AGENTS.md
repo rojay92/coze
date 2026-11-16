@@ -1370,3 +1370,13 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **P1 审核层兜底守卫**（`src/graphs/nodes/_continuity_restore_guard.py`）：`drop_restorable_continuity_items(items, text)` 在 `origin_format_audit_node._audit_single` 的 `drop_absent_blank_items` 之后调用——对 type/字段含「内容不连续」的条目，从 summary 抽取编号形态片段，回原文校验「同列相邻（跨页只隔页标记/页噪声）+ 拼接顺序唯一 + 拼接后形态合法」，命中即剔除该条（静默，写日志 `内容不连续守卫：剔除…`）；不命中保留。**禁止仅凭「两段都在原文」就剔除**。
 - **P1 提示词**：`config/origin_format_audit_llm_cfg.json` 新增「# 前置处理：断点还原」整段（含正反例）与存在性判定第 5 态 `wrapped（折行/跨页续行）`，并明确「内容不连续」仅用于无法唯一还原的真断号；`config/format_audit_llm_cfg.json` 在 S5 连续性与自查项补入「表格列宽折行/跨页拆分先还原后判定，不得判内容不连续」。汇总侧 `summary_audit_node` 为纯规则节点、无提示词，无需改动。
 - **端到端验证**：`assets/mock/原始记录_折行编号.docx`（把样品编号拆成 `YFJA001JCS26` + `10019-01` 两段）跑 `test_run`，日志实测 `断点还原：type=T1 fragments=['YFJA001JCS26','10019-01'] restored=YFJA001JCS2610019-01 source=docx`，`originContextAudit` 不再出现「内容不连续」条目；同文档内「JGJ/T 23-2011」未被误拼（收紧规则生效）。工作流整体跑通，其余审核项结论与改造前一致。
+
+
+### 2026-11 改造（续）：P3 段落跨页/双栏/OCR 严格模式 + P4 灰度差异审计
+
+- **T3 段落跨页断裂**（`_continuity_restore.restore_paragraph_continuation`）：上页末内容行含中文、长度 10~120、**不以句末标点结尾**、不含冒号/表格分隔符；下页首个内容行不以冒号结尾、非新章节（`第X章/一、/1./表N/附图/附件/备注/合计/本页以下空白`）、非表格多列行；下页若紧随另一条中文段落则判**歧义放弃**；仅拼一处、上限 200 字符。开关 `CONTINUITY_RESTORE_PARAGRAPH`。
+- **T4 双栏版面重排**（`_continuity_restore.reflow_two_column_blocks` + `_input_extract_helper._extract_pdf_text_with_pages`）：用 pymupdf `get_text("blocks")` 取文本块坐标，满足「文本块 ≥8、左右各 ≥3 块、左右不水平交叠、跨栏块 ≤1」才判定为双栏，按「左栏（含通栏块按 y 合并）→ 右栏」重排，作为 `pymupdf-column` 候选参与既有择优（孤标签行最少的通道胜出）。**表格页/单栏页返回 None，不改动原抽取结果**。开关 `CONTINUITY_RESTORE_COLUMN`。
+- **OCR 严格模式**：扫描件走 `restore_text(text, "ocr", strict=True)`——关闭行内拼接、只保留还原值长度 ≥10 的位点，降低 OCR 噪声误拼；接入 `_extract_scanned_pdf_text` 结果与 `_fetch_doc`/`_ocr_image` 兜底结果两处。开关 `CONTINUITY_RESTORE_OCR`。
+- **P4 灰度差异审计**（`src/tools/continuity_diff_audit.py`）：对目录内 PDF/DOCX 分别以「开关全关（旧行为）」与「开关全开（新行为）」抽取文本，做 unified diff，输出每个文件的还原点数、差异行、未解释差异行与判定（`断点差异（通过）` / `需人工复核`）；续行合并后原位置保留的空行差异不计入需复核。用法：`PYTHONPATH=src:. python3 -m tools.continuity_diff_audit --dir assets/mock --out /tmp/continuity_diff_audit.json`。
+- **P3/P4 验证结果**：新增 `src/tests/test_continuity_restore_p3.py`（9 例：T3 还原/不误拼/新章节不拼/开关关闭、T4 双栏重排含通栏块/单栏返回 None/页码行不误判、OCR 严格模式与开关）全通过；全量 `pytest src/tests` **735 项通过**；差异审计跑 `assets/mock` **19 份样本，仅 `原始记录_折行编号.docx` 触发 1 个还原点，差异为 `-YFJA001JCS26 / -10019-01 → +YFJA001JCS2610019-01`，判定「断点差异（通过）」，需人工复核 0**；端到端 `test_run` 复跑，`originContextAudit` 仍无「内容不连续」，其余结论与改造前一致。
+- **灰度开关汇总**：`CONTINUITY_RESTORE_PDF` / `_DOCX` / `_INLINE` / `_OCR` / `_PARAGRAPH` / `_COLUMN`，均运行时读取，置 `0` 即关闭对应能力，无需回退代码；单文件还原点数超 `MAX_RESTORE_POINTS=30` 时整体放弃并告警（熔断）。

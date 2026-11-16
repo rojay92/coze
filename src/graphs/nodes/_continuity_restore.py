@@ -440,14 +440,146 @@ def restore_page_continuation(
     return rebuilt, points
 
 
-def restore_text(text: str, channel: str = "pdf") -> Tuple[str, List[Dict[str, Any]]]:
+SENTENCE_END_CHARS = "。！？!?；;：:…」』）)"
+NEW_SECTION_RE = re.compile(
+    r"^(?:第[一二三四五六七八九十百\d]+[章节条款]|\d+[\.、．]|[一二三四五六七八九十]+[、\.]|表\s*\d|附图|附件|备注|注\s*[:：]|小计|合计|本页以下空白)"
+)
+
+
+def restore_paragraph_continuation(
+    lines: List[str],
+    consumed: Set[int],
+    source: str,
+) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """T3：段落跨页断裂还原（中文句子被页边界截断，保守处理）
+
+    约束（全部满足才还原）：
+    - 上页末尾 2 个内容行内，最后一行含中文、长度 ≥ 10、结尾不是句末标点、不含冒号（排除标签行）；
+    - 下页开头 2 个内容行内，首个内容行以中文/字母数字开头、不是新章节/表头/标签行、不以冒号结尾；
+    - 下页该行不是表格多列行（无 `|`），且唯一（无多个可接候选）；
+    - 拼接后不产生超长行（≤ 200 字符）。
+    仅拼接一处（上页末行 + 下页首行），不做多行合并，避免过度重排。
+    """
+    points: List[Dict[str, Any]] = []
+    rebuilt: List[str] = list(lines)
+    blocks: List[Tuple[int, int, int]] = _page_blocks(lines)
+    for position in range(len(blocks) - 1):
+        prev_page_no, prev_start, prev_end = blocks[position]
+        next_page_no, next_start, next_end = blocks[position + 1]
+        prev_index: int = _next_content_index(list(reversed(rebuilt[prev_start:prev_end])), 0)
+        if prev_index < 0:
+            continue
+        last_index: int = prev_end - 1 - prev_index
+        tail_line: str = rebuilt[last_index].strip()
+        if (
+            not tail_line
+            or len(tail_line) < 10
+            or len(tail_line) > 120
+            or not re.search(r"[\u4e00-\u9fa5]", tail_line)
+            or tail_line[-1] in SENTENCE_END_CHARS
+            or "：" in tail_line
+            or ":" in tail_line
+            or "|" in tail_line
+        ):
+            continue
+        candidate_index: int = _next_content_index(rebuilt, next_start, max_lookahead=3)
+        if candidate_index < 0 or candidate_index > next_end:
+            continue
+        head_line: str = rebuilt[candidate_index].strip()
+        if (
+            not head_line
+            or len(head_line) > 120
+            or "|" in head_line
+            or head_line.endswith(("：", ":"))
+            or NEW_SECTION_RE.match(head_line)
+            or PAGE_MARKER_RE.match(head_line)
+        ):
+            continue
+        if not re.match(r"[\u4e00-\u9fa5A-Za-z0-9]", head_line):
+            continue
+        # 唯一性：下页首个内容行之后紧邻的仍是非空内容行时，判断是否存在第二个可接候选
+        second_index: int = _next_content_index(rebuilt, candidate_index + 1, max_lookahead=1)
+        if second_index >= 0 and 0 <= second_index <= next_end:
+            second_line: str = rebuilt[second_index].strip()
+            if second_line and re.match(r"[\u4e00-\u9fa5]", second_line) and not NEW_SECTION_RE.match(second_line):
+                logger.info("断点还原：下页存在多个可接段落（%s / %s），按歧义放弃", head_line[:20], second_line[:20])
+                continue
+        merged: str = tail_line + head_line
+        if len(merged) > 200 or not re.search(r"[\u4e00-\u9fa5]", merged):
+            continue
+        rebuilt[last_index] = merged
+        rebuilt[candidate_index] = ""
+        consumed.add(candidate_index)
+        points.append(
+            _make_point(
+                break_type="T3",
+                fragments=[tail_line[-20:], head_line[:20]],
+                restored=merged,
+                page_range=f"{prev_page_no}-{next_page_no}",
+                field_hint="",
+                source=source,
+                evidence="medium",
+            )
+        )
+    return rebuilt, points
+
+
+def reflow_two_column_blocks(
+    blocks: List[Tuple[float, float, float, float, str]],
+) -> Optional[str]:
+    """T4：双栏版面按「左栏读完再读右栏」重排（只处理明确的双栏页）
+
+    :param blocks: 文本块坐标与内容 [(x0, y0, x1, y1, text), ...]
+    :return: 重排后的文本；不是双栏页返回 None（调用方保留原抽取结果）
+    """
+    rows: List[Tuple[float, float, float, float, str]] = [
+        (x0, y0, x1, y1, text.strip())
+        for (x0, y0, x1, y1, text) in blocks
+        if text and text.strip()
+    ]
+    if len(rows) < 8:
+        return None
+    page_right: float = max(row[2] for row in rows)
+    mid: float = page_right / 2.0
+    tolerance: float = page_right * 0.04
+    left: List[Tuple[float, float, float, float, str]] = [r for r in rows if r[2] <= mid + tolerance]
+    right: List[Tuple[float, float, float, float, str]] = [r for r in rows if r[0] >= mid - tolerance]
+    crossing: List[Tuple[float, float, float, float, str]] = [
+        r for r in rows if not (r[2] <= mid + tolerance) and not (r[0] >= mid - tolerance)
+    ]
+    if len(left) < 3 or len(right) < 3:
+        return None
+    if len(crossing) > 1:
+        return None
+    # 左右栏不得水平交叠，否则不是真正的双栏
+    if max(r[2] for r in left) > min(r[0] for r in right):
+        return None
+    # 通栏块（标题/分隔段落）按 y 与左栏合并排序，避免被丢弃
+    ordered: List[Tuple[float, float, float, float, str]] = sorted(left + crossing, key=lambda r: r[1]) + sorted(
+        right, key=lambda r: r[1]
+    )
+    texts: List[str] = [r[4] for r in ordered]
+    if sum(1 for t in texts if len(t) > 400) > 3:
+        return None
+    return "\n".join(texts)
+
+
+def restore_text(
+    text: str,
+    channel: str = "pdf",
+    strict: bool = False,
+) -> Tuple[str, List[Dict[str, Any]]]:
     """断点还原统一入口：返回 (还原后文本, 还原位点清单)
 
-    channel: pdf / docx / ocr（ocr 沿用 pdf 开关，P2 暂不启用跨页）
+    channel: pdf / docx / ocr
+    strict: 严格模式（OCR 通道使用）——关闭行内拼接、要求还原值足够长，降低 OCR 噪声误拼风险
     """
     if not isinstance(text, str) or not text.strip():
         return text, []
-    if channel == "docx":
+    if channel == "ocr":
+        if not _env_on("CONTINUITY_RESTORE_OCR"):
+            return text, []
+    elif channel == "docx":
         if not _env_on("CONTINUITY_RESTORE_DOCX"):
             return text, []
     else:
@@ -456,8 +588,8 @@ def restore_text(text: str, channel: str = "pdf") -> Tuple[str, List[Dict[str, A
     lines: List[str] = text.split("\n")
     consumed: Set[int] = set()
     points: List[Dict[str, Any]] = []
-    # DOCX 行内拆分（单元格内多段被空格连接）
-    if channel == "docx" and _env_on("CONTINUITY_RESTORE_INLINE"):
+    # DOCX 行内拆分（单元格内多段被空格连接）；OCR 严格模式不做行内拼接
+    if channel == "docx" and not strict and _env_on("CONTINUITY_RESTORE_INLINE"):
         for index, line in enumerate(lines):
             new_line, inline_points = _restore_inline_split(line, "", channel)
             if inline_points:
@@ -465,11 +597,20 @@ def restore_text(text: str, channel: str = "pdf") -> Tuple[str, List[Dict[str, A
                 points.extend(inline_points)
     # T1 折行（行末片段 + 纯片段行）
     lines, wrapped_points = restore_wrapped_lines(lines, channel, consumed)
+    if strict:
+        # OCR 噪声大：只保留还原值足够长（>=10）的位点，短片段拼接一律不认，避免误拼
+        wrapped_points = [
+            point for point in wrapped_points if len(str(point.get("restoredValue", ""))) >= 10
+        ]
     points.extend(wrapped_points)
     # T2 跨页续表（仅按页提取的 PDF 文本有页标记）
-    if channel == "pdf":
+    if channel in ("pdf", "ocr"):
         lines, page_points = restore_page_continuation(lines, consumed, channel)
         points.extend(page_points)
+    # T3 段落跨页断裂
+    if channel in ("pdf", "ocr") and _env_on("CONTINUITY_RESTORE_PARAGRAPH"):
+        lines, paragraph_points = restore_paragraph_continuation(lines, consumed, channel)
+        points.extend(paragraph_points)
     if len(points) > MAX_RESTORE_POINTS:
         logger.warning(
             "断点还原点数 %d 超过阈值 %d，判定为版面异常/抽取通道异常，整体放弃还原",
