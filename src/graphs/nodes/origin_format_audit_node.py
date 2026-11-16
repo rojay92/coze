@@ -21,6 +21,7 @@ from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes._audit_utils import parse_json_payload, read_invalid_origin_indices
 from graphs.nodes._validity_flag import origin_missing
 from graphs.nodes._evidence_guard_helper import drop_absent_blank_items
+from graphs.nodes._continuity_restore_guard import drop_restorable_continuity_items
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,15 @@ def _audit_single(
             record.fileIndex,
             len(dropped_absent),
             [str(row.get("field", "") or "") for row in dropped_absent],
+        )
+    # 折行/跨页拆分伪影拦截：能唯一还原为完整编号的，按内容连续处理（静默，不出条目）
+    items, dropped_restored = drop_restorable_continuity_items(items, text)
+    if dropped_restored:
+        logger.info(
+            "第 %d 份原始记录剔除 %d 条折行/跨页伪影条目（已还原为完整值）：%s",
+            record.fileIndex,
+            len(dropped_restored),
+            dropped_restored,
         )
     raw_status = str(result.get("status", "") or "").strip()
     overall = str(result.get("overall_summary", "") or "").strip()

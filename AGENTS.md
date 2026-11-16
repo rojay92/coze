@@ -1357,3 +1357,16 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **canonical 适配层**：`assets/canonical_fields.json` 维度 19 → 20，`test_date.label` 改为「试验日期」且 `origin.sources` 去掉废弃的 `testStartDate`/`testEndDate`；新增 `detection_date` 维度（`normalizer=date_span`、`comparability=degraded`，report/origin 均回落 `detectionDate → detectionStartDate → detectionEndDate`）。该层目前仅被单测引用、生产无调用方。
 - **测试**：新增 `src/tests/test_report_date_fields.py`（16 例：字段契约、区间拆分、单端丢弃、单点/区间互斥、日期归一、标签拆分、`pick_check_date` 链路、提示词契约）；`test_date_logic_audit.py` 新增 6 例（单点 R9-R12、区间 R13-R18、无检测日期只跑 R1-R8、R9/R16 不通过、多份序号连续）；刷新 `prompt_snapshots.json`。
 - **端到端验证**（`assets/mock/判定依据有栏空值-报告.docx`）：`reportData.detectionDate=2023-07-15`、`rptStdAudit.checkDate=2023-07-15`、`rptDevAudit.checkDate=2023-07-15`（探针为检测日期而非试验日期）；`rptDateAudit` 输出「检测日期不晚于报告日期」明细（检测日期2023-07-15 → 报告日期2023-07-20，通过）；`rptCoverAudit` 明细第 6 项为中文「检测日期」。`pytest src/tests` 705 项全通过。
+
+
+### 2026-11 改造：折行/跨页断点「内容还原」（P1 提示词+守卫 / P2 抽取层还原）
+
+- **背景**：原始记录里样品编号 `YFJA001JCS26` 与 `10019-01` 本是同一个编号，因表格列宽折行被拆成两行，抽取按「视觉行」还原后变成两个片段，模型据此判「内容不连续」——属**抽取伪影**而非记录缺陷。
+- **判定口径（当前生效）**：凡内容被拆分（折行 T1 / 跨页续表 T2 / 段落跨页 T3 / 分栏 T4），**先还原、后判定**；能唯一还原为完整值的视为正常，**不出条目、不计入审核结果，只写日志**；仅无法唯一还原（跨文件 T5、多候选、拼接后形态非法）才判「内容不连续」。外部裁决（LIMS/委托单编号清单）当前未接入，仅用内部三重校验（形态合法 + 内部唯一一致 + 无冲突）。
+- **P2 抽取层还原**（`src/graphs/nodes/_continuity_restore.py`）：`restore_text(text, channel)` 统一入口，按通道开关 `CONTINUITY_RESTORE_PDF` / `CONTINUITY_RESTORE_DOCX` / `CONTINUITY_RESTORE_INLINE`（默认开启，置 `0` 即回滚到旧行为）；熔断 `MAX_RESTORE_POINTS=30`（单文件超阈值判定版面异常，整体放弃并告警）；`evidenceLevel` 取 `medium`（形态+唯一）/`weak`（仅形态），位点清单以 `breakType/fragments/restoredValue/pageRange/source/evidenceLevel` 结构返回。
+  - **T1 折行**：跨行——前一行尾部编号片段以数字结尾（排标准号 `JGJ/T`、`GB/T` 前缀）、后一行是纯编号片段、中间仅空行/页噪声、拼接后形态合法；**歧义保护**：若续行后紧跟另一个可接片段则放弃。DOCX 行内形态（单元格多段被空格拆开）由 `_restore_inline_split` 处理，同样要求前段以数字结尾，避免把「JGJ/T 23-2011」误拼成一体。
+  - **T2 跨页续表**：按 `【第N页】` 切块，取前页最后一个非噪声数据行与后页第一个非噪声数据行，剔除页眉页脚/页码/`续表（续）接上页` 后再拼；后页首行含 `|`（表格多列）或多候选一律放弃；中文段落（T3）不在本轮范围。
+  - **接入点**：`_input_extract_helper.extract_file_text(ctx, file_obj, restore_points=None)` 新增可选收集参数——PDF 分支在 `_extract_pdf_text_with_pages` + `_supplement_low_content_pages` 之后调用；DOCX/其他文本分支在 `_paginate_by_footer` 之后调用。`origin_input_extract_node` 传入列表并把位点写入 `OriginRecordText.restorePoints`（结构见 `state.BreakRestorePoint`，**内部追溯用，不对外输出**）。报告侧共用同一函数，同样受益。
+- **P1 审核层兜底守卫**（`src/graphs/nodes/_continuity_restore_guard.py`）：`drop_restorable_continuity_items(items, text)` 在 `origin_format_audit_node._audit_single` 的 `drop_absent_blank_items` 之后调用——对 type/字段含「内容不连续」的条目，从 summary 抽取编号形态片段，回原文校验「同列相邻（跨页只隔页标记/页噪声）+ 拼接顺序唯一 + 拼接后形态合法」，命中即剔除该条（静默，写日志 `内容不连续守卫：剔除…`）；不命中保留。**禁止仅凭「两段都在原文」就剔除**。
+- **P1 提示词**：`config/origin_format_audit_llm_cfg.json` 新增「# 前置处理：断点还原」整段（含正反例）与存在性判定第 5 态 `wrapped（折行/跨页续行）`，并明确「内容不连续」仅用于无法唯一还原的真断号；`config/format_audit_llm_cfg.json` 在 S5 连续性与自查项补入「表格列宽折行/跨页拆分先还原后判定，不得判内容不连续」。汇总侧 `summary_audit_node` 为纯规则节点、无提示词，无需改动。
+- **端到端验证**：`assets/mock/原始记录_折行编号.docx`（把样品编号拆成 `YFJA001JCS26` + `10019-01` 两段）跑 `test_run`，日志实测 `断点还原：type=T1 fragments=['YFJA001JCS26','10019-01'] restored=YFJA001JCS2610019-01 source=docx`，`originContextAudit` 不再出现「内容不连续」条目；同文档内「JGJ/T 23-2011」未被误拼（收紧规则生效）。工作流整体跑通，其余审核项结论与改造前一致。

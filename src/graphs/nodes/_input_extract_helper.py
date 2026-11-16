@@ -30,6 +30,7 @@ from coze_coding_dev_sdk.fetch import FetchClient
 from utils.file.file import File, FileOps, infer_file_category
 from graphs.nodes._llm_helper import get_text_content
 from graphs.nodes._extract_quality_helper import is_lone_label_line, is_orphan_value_line
+from graphs.nodes._continuity_restore import restore_text
 from storage.database.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
@@ -966,8 +967,25 @@ def _supplement_low_content_pages(ctx: Context, file_obj: File, paged_text: str)
     return "\n\n".join(rebuilt)
 
 
-def extract_file_text(ctx: Context, file_obj: File) -> str:
-    """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别"""
+def _collect_restore_points(
+    collector: Optional[List[Dict[str, Any]]],
+    points: List[Dict[str, Any]],
+) -> None:
+    """把断点还原位点收集到调用方传入的容器（不传则仅写日志）"""
+    if collector is None or not points:
+        return
+    collector.extend(points)
+
+
+def extract_file_text(
+    ctx: Context,
+    file_obj: File,
+    restore_points: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """对单份文件做健壮文本提取：文本层 → 图片OCR → 文档解析(文本层/扫描拆页OCR) → URL直接识别
+
+    :param restore_points: 可选容器，用于收集断点还原位点（单元格折行/跨页续表），供上游追溯
+    """
     if file_obj is None:
         return ""
     # PDF 优先按页提取并写入页码标记，便于文档格式审核核对页码
@@ -977,10 +995,16 @@ def extract_file_text(ctx: Context, file_obj: File) -> str:
         # 页级完整性兜底：文字层只有页眉页脚的页（正文在图片里）定向补 OCR
         paged_text = _supplement_low_content_pages(ctx, file_obj, paged_text)
         if len(paged_text.strip()) >= MIN_PAGED_TEXT_LEN:
+            # 断点还原：单元格折行(T1) + 同表跨页续表(T2)，能唯一还原的不再作为断点
+            paged_text, points = restore_text(paged_text, "pdf")
+            _collect_restore_points(restore_points, points)
             return paged_text
     text = _extract_text(file_obj)
     if text:
-        return _paginate_by_footer(text)
+        paged_text = _paginate_by_footer(text)
+        paged_text, points = restore_text(paged_text, "docx")
+        _collect_restore_points(restore_points, points)
+        return paged_text
     category = "default"
     _ext = ""
     try:

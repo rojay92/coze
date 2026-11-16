@@ -33,6 +33,18 @@ def _prefer_non_empty_text(current: str, new: str) -> str:
     return new if new else (current or "")
 
 
+class BreakRestorePoint(BaseModel):
+    """断点还原位点（折行/跨页还原的内部追溯记录，不对外输出）"""
+    breakType: str = Field(default="", description="断点类型：T1 单元格折行 / T2 同表跨页续表")
+    fragments: List[str] = Field(default=[], description="被拆开的原始片段（按阅读顺序）")
+    restoredValue: str = Field(default="", description="还原后的完整值")
+    pageRange: str = Field(default="", description="涉及页码范围（如 3-4），无页信息为空串")
+    fieldHint: str = Field(default="", description="字段线索（如样品编号），未知为空串")
+    source: str = Field(default="", description="抽取通道：pdf / docx / ocr")
+    evidenceLevel: str = Field(default="medium", description="证据等级：strong / medium / weak")
+    decision: str = Field(default="accepted", description="处理结果：accepted / rejected")
+
+
 class OriginRecordText(BaseModel):
     """单份原始记录的文本载体（原始记录文本按文件分组的基本单元）"""
     fileIndex: int = Field(default=0, description="文件序号（从 1 开始，与入参 orginfiles 顺序严格一致）")
@@ -40,6 +52,7 @@ class OriginRecordText(BaseModel):
     fileText: str = Field(default="", description="该文件提取出的全文文本；长文本为 cache://doc/origin<i>/<digest> 引用，空串表示未提取到内容")
     hasText: bool = Field(default=False, description="该文件是否提取到有效文本（fileText 解引用后非空）")
     error: str = Field(default="", description="该文件提取失败原因（空串表示正常，失败时不中断整体流程）")
+    restorePoints: List[BreakRestorePoint] = Field(default=[], description="该文件内断点还原位点清单（折行/跨页还原记录，仅内部追溯与日志，不对外输出）")
 
 
 class OriginLibraryDoc(BaseModel):

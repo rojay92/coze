@@ -1,6 +1,6 @@
 """原始记录数据提取节点：对原始记录文件数组做健壮文本提取，并存入知识库"""
 import logging
-from typing import List
+from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -8,6 +8,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from utils.file.file import File
 from graphs.state import (
+    BreakRestorePoint,
     OriginInputExtractInput,
     OriginInputExtractOutput,
     OriginLibraryDoc,
@@ -45,8 +46,9 @@ def origin_input_extract_node(
         file_name: str = file_name_of(str(getattr(file_obj, "url", "") or ""))
         text: str = ""
         error: str = ""
+        restore_points: List[Dict[str, Any]] = []
         try:
-            text = extract_file_text(ctx, file_obj)
+            text = extract_file_text(ctx, file_obj, restore_points=restore_points)
         except Exception as e:  # noqa: BLE001
             logger.error(f"原始记录第 {index} 份文件文本提取失败，已跳过: {e}")
             failed_indexes.append(index)
@@ -76,6 +78,9 @@ def origin_input_extract_node(
                 fileName=file_name,
                 fileText=store_doc_text(f"origin{index}", text),
                 hasText=True,
+                restorePoints=[
+                    BreakRestorePoint(**point) for point in restore_points
+                ],
             )
         )
 
