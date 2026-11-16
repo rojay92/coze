@@ -180,6 +180,102 @@ def test_aux_extract_blank_text_invalid() -> None:
     assert out.originBaseData[0].validReason
 
 
+def test_aux_extract_backfills_sample_from_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型只抽到检测数据、样品信息为空时，用结果行 sampleNo 回填，不再误判无效"""
+    monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: "检测结果 1# 2# 抗压强度 32.5MPa")
+    monkeypatch.setattr(
+        aux_module,
+        "safe_call_review_llm",
+        lambda *args, **kwargs: (
+            {
+                "originRecordData": {
+                    "testResults": [
+                        {"item": "抗压强度", "result": "32.5MPa", "sampleNo": "1#"},
+                        {"item": "抗压强度", "result": "33.0MPa", "sampleNo": "2#"},
+                    ]
+                },
+                "valid": True,
+                "reason": "",
+            },
+            None,
+        ),
+    )
+
+    out = aux_module.aux_structured_extract_node(
+        AuxStructuredExtractInput(originTexts=[OriginRecordText(fileIndex=1, fileName="a.pdf", fileText="x", hasText=True)]),
+        None,
+        _runtime(),
+    )
+    item = out.originBaseData[0]
+    assert item.valid is True
+    assert [row["sampleNo"] for row in item.fileData["sample"]] == ["1#", "2#"]
+
+
+def test_aux_extract_backfills_sample_from_text_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """结果行无 sampleNo 时，按原文「样品名称/样品编号」标签回填 1 条样品"""
+    text = "样品名称：C30混凝土试块\n样品编号：YP-2024-001\n检测结果：抗压强度 32.5MPa"
+    monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: text)
+    monkeypatch.setattr(
+        aux_module,
+        "safe_call_review_llm",
+        lambda *args, **kwargs: (
+            {
+                "originRecordData": {"testResults": [{"item": "抗压强度", "result": "32.5MPa", "sampleNo": ""}]},
+                "valid": True,
+                "reason": "",
+            },
+            None,
+        ),
+    )
+
+    out = aux_module.aux_structured_extract_node(
+        AuxStructuredExtractInput(originTexts=[OriginRecordText(fileIndex=1, fileName="a.pdf", fileText="x", hasText=True)]),
+        None,
+        _runtime(),
+    )
+    item = out.originBaseData[0]
+    assert item.valid is True
+    assert item.fileData["sample"] == [
+        {"sampleName": "C30混凝土试块", "sampleNo": "YP-2024-001", "sampleLevel": ""}
+    ]
+
+
+def test_aux_extract_rejects_location_as_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型把「测区1/测区2」当样品输出时剔除，仍按样品信息缺失判无效"""
+    monkeypatch.setattr(aux_module, "resolve_document_text", lambda *args, **kwargs: "测区1：回弹值 42.3\n测区2：回弹值 41.8")
+    monkeypatch.setattr(
+        aux_module,
+        "safe_call_review_llm",
+        lambda *args, **kwargs: (
+            {
+                "originRecordData": {
+                    "sample": [
+                        {"sampleName": "", "sampleNo": "测区1", "sampleLevel": ""},
+                        {"sampleName": "", "sampleNo": "测区2", "sampleLevel": ""},
+                    ],
+                    "testResults": [
+                        {"item": "回弹值", "result": "42.3", "sampleNo": "测区1"},
+                        {"item": "回弹值", "result": "41.8", "sampleNo": "测区2"},
+                    ],
+                },
+                "valid": True,
+                "reason": "",
+            },
+            None,
+        ),
+    )
+
+    out = aux_module.aux_structured_extract_node(
+        AuxStructuredExtractInput(originTexts=[OriginRecordText(fileIndex=1, fileName="a.pdf", fileText="x", hasText=True)]),
+        None,
+        _runtime(),
+    )
+    item = out.originBaseData[0]
+    assert item.fileData["sample"] == []
+    assert item.valid is False
+    assert item.validReason == "未抽取出样品信息"
+
+
 # ---------------------------------------------------------- origin_format_audit
 
 

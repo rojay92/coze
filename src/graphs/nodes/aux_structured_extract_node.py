@@ -142,6 +142,117 @@ def _has_items(value: Any) -> bool:
     return False
 
 
+# 样品信息兜底回填：检测数据行里的样品编号、原文「样品名称/编号/等级」标签本身就是原文的样品标识
+_PLACEHOLDER_VALUES: Tuple[str, ...] = ("", "/", "\\", "／", "＼", "—", "－", "-", "无")
+_SAMPLE_NO_HINT_RE = re.compile(r"(?:样|试)\s*品\s*编\s*号\s*[:：]?\s*([^\s|,，;；、]{1,30})")
+_SAMPLE_NAME_HINT_RE = re.compile(r"(?:样|试)\s*品\s*名\s*称\s*[:：]?\s*([^\s|,，;；、]{1,40})")
+_SAMPLE_LEVEL_HINT_RE = re.compile(
+    r"(?:样\s*品\s*(?:等\s*级|规\s*格)|规\s*格\s*型\s*号)\s*[:：]?\s*([^\s|,，;；、]{1,30})"
+)
+_SAMPLE_CONTEXT_RE = re.compile(r"(?:样|试)\s*品|试\s*块")
+# 测区/部位/层/点号/序号是位置标识，不是样品标识，不能当 sampleNo 回填
+_NON_SAMPLE_NO_RE = re.compile(
+    r"^(?:测\s*区|检\s*测\s*部\s*位|部\s*位|层\s*数|层|测\s*点|点\s*位|点|序\s*号|行\s*号?)\s*[-#]?\s*\d*$"
+)
+
+
+def _sample_rows_from_results(file_data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """从检测数据行的 sampleNo 归集样品条目（同一编号只保留一条，保持出现顺序）"""
+    rows: List[Dict[str, str]] = []
+    results: Any = file_data.get("testResults")
+    if not isinstance(results, list):
+        return rows
+    seen: set = set()
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        sample_no: str = str(row.get("sampleNo") or "").strip()
+        if not sample_no or sample_no in _PLACEHOLDER_VALUES or sample_no in seen:
+            continue
+        if _NON_SAMPLE_NO_RE.match(sample_no):
+            logger.info("检测数据行 sampleNo=%s 是位置标识（测区/部位/序号），不参与样品回填", sample_no)
+            continue
+        seen.add(sample_no)
+        rows.append({"sampleName": "", "sampleNo": sample_no, "sampleLevel": ""})
+    return rows
+
+
+def _sample_rows_from_text(text: str) -> List[Dict[str, str]]:
+    """从原文「样品名称/样品编号/样品等级」标签取值兜底（各取首个有效值，合成 1 条样品）"""
+    if not isinstance(text, str) or not text:
+        return []
+    values: Dict[str, str] = {}
+    for key, pattern in (
+        ("sampleNo", _SAMPLE_NO_HINT_RE),
+        ("sampleName", _SAMPLE_NAME_HINT_RE),
+        ("sampleLevel", _SAMPLE_LEVEL_HINT_RE),
+    ):
+        matched = pattern.search(text)
+        if matched is None:
+            continue
+        value: str = matched.group(1).strip()
+        if value and value not in _PLACEHOLDER_VALUES:
+            values[key] = value
+    if not values:
+        return []
+    return [
+        {
+            "sampleName": values.get("sampleName", ""),
+            "sampleNo": values.get("sampleNo", ""),
+            "sampleLevel": values.get("sampleLevel", ""),
+        }
+    ]
+
+
+def _prune_location_samples(file_data: Dict[str, Any]) -> None:
+    """剔除被误当样品的「测区/部位/序号」行：仅当该行没有任何样品名称与等级时才剔除"""
+    rows: Any = file_data.get("sample")
+    if not isinstance(rows, list):
+        return
+    kept: List[Any] = []
+    for row in rows:
+        if isinstance(row, dict):
+            name: str = str(row.get("sampleName") or "").strip()
+            level: str = str(row.get("sampleLevel") or "").strip()
+            no: str = str(row.get("sampleNo") or "").strip()
+            if not name and not level and no and _NON_SAMPLE_NO_RE.match(no):
+                logger.info("样品行 sampleNo=%s 是位置标识（测区/部位/序号），已剔除", no)
+                continue
+        kept.append(row)
+    file_data["sample"] = kept
+
+
+def _backfill_sample(file_data: Dict[str, Any], text: str) -> str:
+    """样品信息为空时做确定性回填（模型漏抽的表头/结果列样品标识），返回回填来源；未回填返回空串"""
+    if _has_items(file_data.get("sample")):
+        return ""
+    derived: List[Dict[str, str]] = _sample_rows_from_results(file_data)
+    source: str = "检测数据 sampleNo"
+    if not derived:
+        derived = _sample_rows_from_text(text)
+        source = "原文样品标签"
+    if not derived:
+        return ""
+    file_data["sample"] = derived
+    return source
+
+
+def _sample_context_hint(text: str, limit: int = 3) -> str:
+    """摘取原文中「样品/试样/试块」附近片段，供样品信息未抽到时排查定位"""
+    if not isinstance(text, str) or not text:
+        return ""
+    hints: List[str] = []
+    for matched in _SAMPLE_CONTEXT_RE.finditer(text):
+        start: int = max(0, matched.start() - 60)
+        end: int = min(len(text), matched.end() + 120)
+        snippet: str = re.sub(r"\s+", " ", text[start:end]).strip()
+        if snippet and snippet not in hints:
+            hints.append(snippet)
+        if len(hints) >= limit:
+            break
+    return " || ".join(hints)
+
+
 def _judge_file_valid(file_data: Dict[str, Any], model_valid: Any, model_reason: Any) -> Tuple[bool, str]:
     """逐份原始记录有效性判定：模型 valid=false，或检测数据 / 样品信息任一缺失（OR 口径）→ 无效
 
@@ -291,6 +402,20 @@ def aux_structured_extract_node(
         if file_data:
             file_data = _normalize_date_fields(file_data, record.fileIndex)
 
+        # 5.5) 样品信息兜底：模型只填了检测数据、把样品标识留在表头/结果列时，
+        #      用结果行的 sampleNo / 原文样品标签确定性回填，避免整份记录被误判无效
+        if file_data:
+            _prune_location_samples(file_data)
+            backfill_source: str = _backfill_sample(file_data, resolved_text)
+            if backfill_source:
+                logger.warning(
+                    "第 %d 份原始记录模型未返回样品信息，已按%s回填 %d 条：%s",
+                    record.fileIndex,
+                    backfill_source,
+                    len(file_data.get("sample") or []),
+                    [row.get("sampleNo") or row.get("sampleName") for row in file_data.get("sample") or []],
+                )
+
         # 6) 字段存在性三态：对单份文件抽出的全部字段做原文定位，
         #    区分「不存在（absent）」「存在但空白（blank）」「占位符（placeholder）」「有值（value）」，
         #    供内容审核与编号审核判定（空白≠不存在，空白要判不通过）
@@ -314,8 +439,24 @@ def aux_structured_extract_node(
             # 否则回落到固定文案，保证无效原因可追溯到具体文件页
             empty_reason: str = str(model_reason or "").strip()
             file_valid, invalid_reason = False, empty_reason or "未抽取出检测数据与样品信息"
+        sample_rows: Any = file_data.get("sample")
+        result_rows: Any = file_data.get("testResults")
+        logger.info(
+            "第 %d 份原始记录抽取结果：样品 %d 条，检测结果 %d 条，valid=%s%s",
+            record.fileIndex,
+            len(sample_rows) if isinstance(sample_rows, list) else 0,
+            len(result_rows) if isinstance(result_rows, list) else 0,
+            file_valid,
+            f"，原因={invalid_reason}" if not file_valid else "",
+        )
         if not file_valid:
             logger.warning("第 %d 份原始记录判定无效：%s", record.fileIndex, invalid_reason)
+            if "样品" in invalid_reason:
+                logger.warning(
+                    "第 %d 份原始记录样品信息缺失，原文样品相关片段：%s",
+                    record.fileIndex,
+                    _sample_context_hint(resolved_text) or "（原文未出现「样品/试样/试块」字样）",
+                )
 
         items.append(
             OriginBaseDataItem(
