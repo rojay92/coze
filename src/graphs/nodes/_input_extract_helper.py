@@ -17,7 +17,8 @@ import zipfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from PIL import Image
+import requests
+from PIL import Image, ImageOps
 import pymupdf
 import pypdf
 from coze_coding_utils.runtime_ctx.context import Context
@@ -281,10 +282,104 @@ def _fetch_doc(ctx: Context, url: str) -> Dict[str, Any]:
         return {"text": "", "images": []}
 
 
+# ---- 图片 URL → data URI 预处理（规避平台 SDK 对图片 URL 的 HEAD 可达性预检）----
+# 背景：LLMClient.invoke 送多模态请求前会对 image_url 执行 validate_url（默认发 HEAD 预检），
+# 第三方对象存储的临时签名 URL 通常只对 GET 验签，HEAD 会返回 403 且 SDK 不会降级为 GET 复核，
+# 于是出现「URL 实际可下载、却被判不可达」的情况。这里改为先按 GET 下载并转 data URI，
+# SDK 对 data URI 直接放行、不做可达性校验；仅在下载/转码失败时回退为 URL 直传（保持旧行为）。
+IMAGE_FETCH_TIMEOUT: int = 30
+# 单图下载体积上限（20MB），避免异常大图放大内存
+IMAGE_FETCH_MAX_BYTES: int = 20 * 1024 * 1024
+# data URI 字符数上限（base64 后长度），超出则继续降分辨率/质量
+OCR_DATA_URI_MAX_CHARS: int = 4_000_000
+# 压缩阶梯：先按宽度缩放，再逐档降 JPEG 质量
+OCR_RESIZE_WIDTHS: Tuple[int, ...] = (1000, 800, 600)
+OCR_JPEG_QUALITIES: Tuple[int, ...] = (85, 75, 65)
+
+
+def _download_image_bytes(url: str) -> bytes:
+    """按 GET 下载图片字节（与签名 URL 的授权方法一致），并限制单图体积"""
+    chunks: List[bytes] = []
+    total: int = 0
+    with requests.get(url, timeout=IMAGE_FETCH_TIMEOUT, stream=True) as resp:
+        resp.raise_for_status()
+        for chunk in resp.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > IMAGE_FETCH_MAX_BYTES:
+                raise ValueError(f"图片体积超过 {IMAGE_FETCH_MAX_BYTES} 字节限制")
+            chunks.append(chunk)
+    if not chunks:
+        raise ValueError("图片下载内容为空")
+    return b"".join(chunks)
+
+
+def _flatten_to_rgb(image: Image.Image) -> Image.Image:
+    """统一转 RGB：透明底铺白，避免带 alpha 的 PNG 转 JPEG 后出现黑底"""
+    if image.mode in ("RGBA", "LA", "P"):
+        rgba: Image.Image = image.convert("RGBA")
+        background: Image.Image = Image.new("RGB", rgba.size, (255, 255, 255))
+        alpha: Image.Image = rgba.split()[-1]
+        background.paste(rgba, mask=alpha)
+        return background
+    if image.mode != "RGB":
+        return image.convert("RGB")
+    return image
+
+
+def _image_bytes_to_data_uri(raw: bytes) -> str:
+    """图片字节 → 压缩后的 JPEG data URI（按宽度/质量阶梯压到体积上限内）"""
+    with Image.open(io.BytesIO(raw)) as source:
+        source.load()
+        try:
+            transposed: Optional[Image.Image] = ImageOps.exif_transpose(source)
+        except Exception:  # noqa: BLE001
+            transposed = None
+        oriented: Image.Image = transposed if transposed is not None else source
+        rgb: Image.Image = _flatten_to_rgb(oriented)
+        last_uri: str = ""
+        for width in OCR_RESIZE_WIDTHS:
+            current: Image.Image = rgb
+            if rgb.width > width:
+                height: int = max(1, int(rgb.height * width / rgb.width))
+                current = rgb.resize((width, height), Image.Resampling.LANCZOS)
+            for quality in OCR_JPEG_QUALITIES:
+                buffer = io.BytesIO()
+                current.save(buffer, format="JPEG", quality=quality, optimize=True)
+                encoded: str = base64.b64encode(buffer.getvalue()).decode("ascii")
+                last_uri = "data:image/jpeg;base64," + encoded
+                if len(last_uri) <= OCR_DATA_URI_MAX_CHARS:
+                    return last_uri
+        logger.warning(
+            "图片OCR: 压缩后 data URI 仍超上限（%d 字符），按最小版本送模型", len(last_uri)
+        )
+        return last_uri
+
+
 def _ocr_image(ctx: Context, image_url: str) -> str:
-    """使用多模态大模型对图片型/无文字层文件进行OCR，提取全文文字"""
+    """使用多模态大模型对图片型/无文字层文件进行OCR，提取全文文字
+
+    优先把图片按 GET 下载、压缩后转 data URI 再送模型（SDK 对 data URI 不做 URL 可达性校验），
+    避免第三方临时签名 URL 的 HEAD 403 被误判为「URL 不可达」；下载或转码失败时回退 URL 直传。
+    """
     if not image_url or not image_url.strip():
         return ""
+    model_image_url: str = image_url.strip()
+    if not model_image_url.startswith("data:"):
+        try:
+            raw: bytes = _download_image_bytes(model_image_url)
+            model_image_url = _image_bytes_to_data_uri(raw)
+            logger.info(
+                "图片OCR: 已下载并转为 data URI（原图 %d 字节，dataURI %d 字符），跳过 URL 可达性预检",
+                len(raw),
+                len(model_image_url),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "图片OCR: 下载/转码失败，回退 URL 直传（仍可能触发 SDK HEAD 预检）err=%s", e
+            )
+            model_image_url = image_url.strip()
     cfg_file = os.path.join(os.getenv("COZE_WORKSPACE_PATH", ""), OCR_CFG_PATH)
     with open(cfg_file, "r", encoding="utf-8") as fd:
         _cfg = json.load(fd)
@@ -297,7 +392,7 @@ def _ocr_image(ctx: Context, image_url: str) -> str:
         SystemMessage(content=sp),
         HumanMessage(content=[
             {"type": "text", "text": up},
-            {"type": "image_url", "image_url": {"url": image_url}},
+            {"type": "image_url", "image_url": {"url": model_image_url}},
         ]),
     ]
     client = LLMClient(ctx=ctx)
