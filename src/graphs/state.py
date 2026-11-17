@@ -218,7 +218,7 @@ class GlobalState(BaseModel):
     rptDataAudit: str = Field(default="", description="报告结果一致性审核结果（JSON 字符串，label=报告结果一致性审核；字段：status(通过/不通过) + details[index,reviewContent(样品（检测参数）),rptReviewValue(报告结果),originReviewValue(原始记录结果（文件名）),subStatus(通过/不通过),summary(不通过原因)]；details 只保留不通过项、index 从 1 连续，无顶层 summary、无 fileItem 分组；多份原始记录的同一样品+检测参数合并取值；无原始记录时 originReviewValue 留空、重算值写入 summary；结果行抽取不到时按通过）")
     rptContentAudit: str = Field(default="", description='报告文档内容格式审核结果（JSON 字符串：{"label":"报告文档内容格式审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":11类审核项之一（字段缺失/页眉页脚异常/页码异常/章节缺失/章节序号异常/内容不连续/格式异常/错别字/语句不通/逻辑矛盾/其他）,"reviewValue":该审核项下全部具体审核结果（「定位：表现」逐条以「；」连接，不省略不截断）,"subStatus":"通过/不通过","summary":该审核项结论说明（命中=发现N处…需修订后复核；未命中=未发现该类问题）}]}；11 类审核项固定全量列出（未命中 reviewValue=未发现、subStatus=通过），status/subStatus 仅通过、不通过）')
     originContextAudit: str = Field(default="", description='原始记录内容审核结果（JSON 字符串：{"label":"原始记录内容审核","fileName":原始记录文件名称,"status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）')
-    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
+    originDevAudit: str = Field(default="", description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]；以原始记录侧为主侧逐份核对，文件内去重、不跨文件去重；报告有而原始记录没有的仪器不判定、不输出；原始记录侧无仪器时该份通过）")
     rptDevAudit: str = Field(default="", description="仪器有效性审核结果（JSON 字符串：label=仪器有效性审核 + status(通过/不通过) + details[{index,reviewContent(仪器名称（仪器编号）),checkDate(检测日期),validityDate(检定有效期),subStatus(有效/无效/空串，空串=未取得检定结论),summary}]；由仪器获取(LIMS)节点按 LIMS 台账逐台生成，以报告侧 equipmentCodes 为主键逐台生成：仅「无效」计入不通过；LIMS 接口失败、部分或全部设备未返回检定数据、状态非空但无法识别时，该台明细 subStatus 为空字符串（不给结论），summary 为「LIMS 台账未提供检定状态」/「LIMS系统未返回有效检定数据」，空结论不计入不通过（不阻断），失败原因同时记录运行日志）")
     originJudgAudit: str = Field(default="", description="原始记录判定标准一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧判定依据标准文本),originReviewValue(原始记录侧判定依据标准文本),subStatus(一致/不一致),summary}]}]）")
     entrustContextAudit: str = Field(default="", description="委托单基础信息一致性审核结果（5 项：工程名称、委托单位、建设单位、施工单位、监理单位；JSON 字符串：label=委托单基础信息一致性审核 + status(通过/不通过) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致),summary}]）")
@@ -588,7 +588,7 @@ class RptInstrumentAuditInput(BaseModel):
 
 class RptInstrumentAuditOutput(BaseModel):
     """原始记录仪器一致性审核（报告侧）节点输出"""
-    originDevAudit: str = Field(..., description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧「名称（编号）」),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]）")
+    originDevAudit: str = Field(..., description="原始记录仪器一致性审核结果（JSON 字符串：label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[{index,rptReviewValue(报告侧匹配到的「名称（编号）」，未匹配时为空),originReviewValue(原始记录侧「名称（编号）」),subStatus(一致/不一致),summary}]}]；以该份原始记录抽取到的仪器设备为主侧逐台在报告中查找：报告中不存在或名称有差别即不一致，报告有而原始记录没有的仪器不判定、不输出；单份文件内去重、不跨文件去重，逐份独立出结论，各份互不补全；该份原始记录无仪器数据时按通过处理）")
 
 
 class StandardAuditInput(BaseModel):

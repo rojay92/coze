@@ -370,7 +370,11 @@ def test_rpt_instrument_audit_no_origin_is_pass() -> None:
 
 
 def test_rpt_instrument_audit_details_contract() -> None:
-    """新契约：fileItem.details 逐台给 rptReviewValue/originReviewValue/subStatus/summary"""
+    """新契约（记录侧为主侧）：details 只列原始记录侧登记的仪器，报告多出的仪器不出现
+
+    该用例中原始记录登记「混凝土回弹仪（YQ-0012）」，报告同编号名称为「混凝土回弹仪 HT-225」，
+    属于同编号名称有差别 → 1 条不一致；报告的「钢筋保护层测定仪（YQ-0035）」不得出现在明细中。
+    """
     out = rpt_instrument_audit_node(
         RptInstrumentAuditInput(
             reportData={
@@ -405,13 +409,14 @@ def test_rpt_instrument_audit_details_contract() -> None:
     assert "status" not in item
 
     rows = item["details"]
-    assert [row["index"] for row in rows] == [1, 2]
-    assert all(row["subStatus"] == "不一致" for row in rows)
-    assert all(row["summary"] for row in rows)
-    by_report = {row["rptReviewValue"]: row for row in rows}
-    assert "混凝土回弹仪 HT-225（YQ-0012）" in by_report
-    assert by_report["钢筋保护层测定仪（YQ-0035）"]["originReviewValue"] == ""
-    assert "未登记" in by_report["钢筋保护层测定仪（YQ-0035）"]["summary"]
+    assert [row["index"] for row in rows] == [1]
+    row = rows[0]
+    assert row["subStatus"] == "不一致"
+    assert row["originReviewValue"] == "混凝土回弹仪（YQ-0012）"
+    assert row["rptReviewValue"] == "混凝土回弹仪 HT-225（YQ-0012）"
+    assert "名称不一致" in row["summary"]
+    # 报告侧多出的仪器不判定、不输出
+    assert all("YQ-0035" not in str(row.get("rptReviewValue", "")) for row in rows)
 
 
 def test_rpt_instrument_audit_same_devices_is_pass() -> None:
