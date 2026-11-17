@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.runtime import Runtime
@@ -11,6 +11,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import LimsFetchInstrumentInput, LimsFetchInstrumentOutput
 from graphs.nodes._lims_system_helper import fetch_instruments_detail
+from graphs.nodes._equipment_extract_helper import normalize_code, strip_dangling_brackets
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,24 @@ _SUB_EMPTY: str = ""
 _EMPTY_LABEL: str = "未知仪器"
 _SUMMARY_NO_DATA: str = "LIMS 台账未提供检定状态"
 _SUMMARY_UNRECOGNIZED: str = "LIMS系统未返回有效检定数据"
+
+# 报告侧仪器名称的占位符：命中即视为「未提供名称」，由 LIMS 台账名称兜底
+_NAME_PLACEHOLDERS: Tuple[str, ...] = (
+    "-",
+    "--",
+    "—",
+    "无",
+    "无名称",
+    "未提供",
+    "未填写",
+    "空",
+    "未知",
+    "未知仪器",
+    "n/a",
+    "na",
+    "null",
+    "none",
+)
 
 # 判定顺序很重要：「不合格」包含「合格」，「无效」包含「有效」，先判无效再判有效
 _INVALID_WORDS: Tuple[str, ...] = ("无效", "过期", "超期", "停用", "报废", "不合格", "失效")
@@ -98,31 +117,45 @@ def _norm_date(value: Any) -> str:
 
 
 def _review_content(name: str, code: str) -> str:
-    """审核内容：仪器名称（仪器编号），单侧缺失时只保留另一侧"""
-    if name and code:
-        return f"{name}（{code}）"
-    return name or code or _EMPTY_LABEL
+    """审核内容：仪器名称（仪器编号），单侧缺失时只保留另一侧；名称已含编号时不再重复拼接"""
+    name_text: str = _text(name)
+    code_text: str = _text(code)
+    if name_text and code_text:
+        if _code_in_name(name_text, code_text):
+            return name_text
+        return f"{name_text}（{code_text}）"
+    return name_text or code_text or _EMPTY_LABEL
 
 
-def _detail_summary(sub_status: str, validity_date: str, raw_status: str) -> str:
+def _detail_summary(sub_status: str, validity_date: str, raw_status: str, ledger_note: str = "") -> str:
     """单台仪器的确定性说明文案（不调用大模型）
 
     未取得检定数据（LIMS 接口失败 / 该设备未返回 / 返回无 measureStatus）→
     summary 固定为「LIMS 台账未提供检定状态」；
     返回了状态但无法识别（如「已检」）→「LIMS系统未返回有效检定数据」。
+    ledger_note 非空（编号命中台账、但台账名称与报告名称主体不一致）时，
+    在说明末尾追加「；台账名称：XXX」，供审核员看到报告与台账的名称差异。
     """
+    base: str
     if not sub_status:
         if raw_status:
-            return _SUMMARY_UNRECOGNIZED
-        return _SUMMARY_NO_DATA
-    if sub_status == _SUB_VALID:
+            base = _SUMMARY_UNRECOGNIZED
+        else:
+            base = _SUMMARY_NO_DATA
+    elif sub_status == _SUB_VALID:
         if validity_date:
-            return f"该仪器检定有效，检定有效期至 {validity_date}"
-        return "该仪器检定有效（LIMS 台账未提供检定有效期）"
-    raw_note: str = f"；LIMS 台账 measureStatus={raw_status}" if raw_status else ""
-    if validity_date:
-        return f"该仪器检定无效，检定有效期为 {validity_date}{raw_note}"
-    return f"该仪器检定无效（LIMS 台账未提供检定有效期）{raw_note}"
+            base = f"该仪器检定有效，检定有效期至 {validity_date}"
+        else:
+            base = "该仪器检定有效（LIMS 台账未提供检定有效期）"
+    else:
+        raw_note: str = f"；LIMS 台账 measureStatus={raw_status}" if raw_status else ""
+        if validity_date:
+            base = f"该仪器检定无效，检定有效期为 {validity_date}{raw_note}"
+        else:
+            base = f"该仪器检定无效（LIMS 台账未提供检定有效期）{raw_note}"
+    if ledger_note:
+        return f"{base}；台账名称：{ledger_note}"
+    return base
 
 
 def _record_code(record: Dict[str, Any]) -> str:
@@ -153,18 +186,96 @@ def _record_name(record: Dict[str, Any]) -> str:
     )
 
 
-def _detail_row(record: Dict[str, Any], code: str, index: int, check_date: str) -> Dict[str, Any]:
-    """单台设备 → 一条明细；record 为空表示 LIMS 未返回该设备的检定数据"""
+def _code_key(value: Any) -> str:
+    """编号匹配键：去空白后统一大写（报告侧与台账侧同规则）"""
+    return _text(value).strip().upper()
+
+
+def _plain(value: Any) -> str:
+    """比对用的紧凑文本：统一连字符、去空白、全角括号转半角并统一大写"""
+    text: str = normalize_code(_text(value)).upper()
+    return text.replace("（", "(").replace("）", ")")
+
+
+_NAME_PLACEHOLDER_SET: set[str] = {_plain(item) for item in _NAME_PLACEHOLDERS}
+
+
+def _code_in_name(name: str, code: str) -> bool:
+    """名称中是否已包含该编号（避免拼成「名称（编号）（编号）」）"""
+    code_text: str = _plain(code)
+    if not code_text:
+        return False
+    return code_text in _plain(name)
+
+
+_TAIL_CODE_NOTE = re.compile(r"[（(][^（()）]*\d[^（()）]*[）)]\s*$")
+
+
+def _name_core(name: str, code: str) -> str:
+    """名称主体：去掉编号本身、末尾编号括注与所有括号空白，仅用于「报告名称 vs 台账名称」是否一致的比较"""
+    text: str = strip_dangling_brackets(_text(name))
+    code_text: str = normalize_code(_text(code))
+    if text and code_text:
+        text = re.sub(re.escape(code_text), " ", text, flags=re.IGNORECASE)
+    text = _TAIL_CODE_NOTE.sub("", text)
+    # 编号括注被移除后可能残留空括号，统一去掉括号字符再比对
+    return re.sub(r"[()（）]", "", _plain(text))
+
+
+def _ledger_name_note(report_name: str, ledger_name: str, code: str) -> str:
+    """需追加到说明列的台账名称：编号命中同一台账记录、两侧名称都非空且名称主体不一致时返回台账名称
+
+    报告侧无名称（含台账多返回的设备）或名称主体一致时不追加，避免说明列无意义变长。
+    """
+    report_text: str = _text(report_name)
+    ledger_text: str = strip_dangling_brackets(_text(ledger_name))
+    if not report_text or not ledger_text:
+        return ""
+    if _name_core(report_text, code) == _name_core(ledger_text, code):
+        return ""
+    return ledger_text
+
+
+def _report_name_map(items: Any) -> Dict[str, str]:
+    """报告侧 编号→名称 映射（键为去空白大写编号；名称裁首尾孤立括号，占位符视为空）"""
+    mapping: Dict[str, str] = {}
+    if not isinstance(items, list):
+        return mapping
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key: str = _code_key(item.get("no") or item.get("equipmentNo"))
+        if not key:
+            continue
+        name: str = strip_dangling_brackets(_text(item.get("name") or item.get("equipmentName")))
+        if _plain(name) in _NAME_PLACEHOLDER_SET:
+            name = ""
+        if key not in mapping or (not mapping[key] and name):
+            mapping[key] = name
+    return mapping
+
+
+def _detail_row(
+    record: Dict[str, Any], code: str, index: int, check_date: str, report_name: str = ""
+) -> Dict[str, Any]:
+    """单台设备 → 一条明细
+
+    record 为空表示 LIMS 未返回该设备的检定数据：此时名称仍可用报告侧抽取值，
+    reviewContent 不再只剩编号；台账命中时名称按「报告侧名称优先、台账名称兜底」。
+    """
+    report_text: str = _text(report_name)
     if not record:
         return {
             "index": index,
-            "reviewContent": _review_content("", code),
+            "reviewContent": _review_content(report_text, code),
             "checkDate": check_date,
             "validityDate": "",
             "subStatus": _SUB_EMPTY,
             "summary": _SUMMARY_NO_DATA,
         }
-    name: str = _record_name(record)
+    ledger_name: str = _record_name(record)
+    name: str = report_text or ledger_name
+    final_code: str = code or _record_code(record)
     sub_status, raw_status = _norm_measure_status(
         _raw_value(record, ["measureStatus", "measure_status", "calibrationStatus", "检定状态", "状态", "检定是否有效"])
     )
@@ -174,13 +285,14 @@ def _detail_row(record: Dict[str, Any], code: str, index: int, check_date: str) 
             ["measureValidityDate", "measure_validity_date", "validUntil", "检定有效期", "检定有效期至", "有效期"],
         )
     )
+    ledger_note: str = _ledger_name_note(report_text, ledger_name, final_code)
     return {
         "index": index,
-        "reviewContent": _review_content(name, code or _record_code(record)),
+        "reviewContent": _review_content(name, final_code),
         "checkDate": check_date,
         "validityDate": validity_date,
         "subStatus": sub_status,
-        "summary": _detail_summary(sub_status, validity_date, raw_status),
+        "summary": _detail_summary(sub_status, validity_date, raw_status, ledger_note),
     }
 
 
@@ -188,21 +300,25 @@ def _build_details(
     instruments: List[Dict[str, Any]],
     check_date: str,
     equipment_codes: List[str],
+    report_names: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """把 LIMS 仪器台账转换为逐台明细（index 从 1 开始）
 
     遍历主键为**报告侧解析出的设备清单**（equipmentCodes）：
-    - LIMS 命中该设备 → 正常判定；
+    - LIMS 命中该设备 → 正常判定，名称按「报告侧名称优先、台账名称兜底」；
     - LIMS 未返回该设备（接口失败/部分缺失）→ 仍出一行，subStatus 为空结论，
-      summary 为「LIMS 台账未提供检定状态」，保证「部分设备缺数据」可见、不被静默丢弃；
-    之后再追加 LIMS 多返回、不在清单内的设备（保持原有行为）。
+      summary 为「LIMS 台账未提供检定状态」，名称仍可用报告侧抽取值，
+      保证「部分设备缺数据」可见、不被静默丢弃；
+    之后再追加 LIMS 多返回、不在清单内的设备（保持原有行为，名称只能用台账值）。
+    report_names 为报告侧「编号→名称」映射，为空时退化为仅用 LIMS 台账名称（旧行为）。
     """
+    names: Dict[str, str] = report_names if isinstance(report_names, dict) else {}
     code_map: Dict[str, Dict[str, Any]] = {}
     ordered_codes: List[str] = []
     extras: List[Dict[str, Any]] = []
     for record in instruments:
         code: str = _record_code(record)
-        key: str = code.upper()
+        key: str = _code_key(code)
         if not key:
             extras.append(record)
             continue
@@ -211,25 +327,26 @@ def _build_details(
         code_map[key] = record
         ordered_codes.append(key)
 
-    def _norm_key(value: str) -> str:
-        return str(value or "").strip().upper()
-
     details: List[Dict[str, Any]] = []
-    seen_keys: set = set()
+    seen_keys: set[str] = set()
     for code in equipment_codes:
-        key: str = _norm_key(code)
+        key: str = _code_key(code)
         if not key or key in seen_keys:
             continue
         seen_keys.add(key)
         record: Dict[str, Any] = code_map.get(key, {})
-        details.append(_detail_row(record, str(code).strip(), len(details) + 1, check_date))
+        details.append(
+            _detail_row(record, str(code).strip(), len(details) + 1, check_date, names.get(key, ""))
+        )
     for key in ordered_codes:
         if key in seen_keys:
             continue
         seen_keys.add(key)
-        details.append(_detail_row(code_map[key], _record_code(code_map[key]), len(details) + 1, check_date))
+        details.append(
+            _detail_row(code_map[key], _record_code(code_map[key]), len(details) + 1, check_date, "")
+        )
     for record in extras:
-        details.append(_detail_row(record, _record_code(record), len(details) + 1, check_date))
+        details.append(_detail_row(record, _record_code(record), len(details) + 1, check_date, ""))
     return details
 
 
@@ -276,9 +393,10 @@ def _build_payload(
     check_date: str,
     instruments: List[Dict[str, Any]],
     equipment_codes: List[str],
+    report_names: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """把 LIMS 取数结果组装为 rptDevAudit（仅 label + status + details，一项设备一条明细）"""
-    details: List[Dict[str, Any]] = _build_details(instruments, check_date, equipment_codes)
+    details: List[Dict[str, Any]] = _build_details(instruments, check_date, equipment_codes, report_names)
     return {
         "label": _LABEL,
         "status": _overall_status(details),
@@ -293,13 +411,17 @@ def lims_fetch_instrument_node(
 ) -> LimsFetchInstrumentOutput:
     """
     title: 仪器获取(LIMS)
-    desc: 入参为 {checkDate, equipmentCodes}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串，仅含三个字段：label=仪器有效性审核 + status(通过/不通过) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效/空字符串),summary]）。明细以报告侧设备清单 equipmentCodes 为主键逐台出行：LIMS 未返回该设备（接口失败或部分设备缺数据）时仍出一行，subStatus 为空字符串（不给判定结论）、summary 为「LIMS 台账未提供检定状态」；返回了状态但无法识别时 subStatus 为空字符串、summary 为「LIMS系统未返回有效检定数据」；只有命中明确无效词才判「无效」。status 只要有任一设备检定无效即为不通过，空结论不计入不通过（不阻断）；失败原因仅记录运行日志、不写入产物。
+    desc: 入参为 {checkDate, equipmentCodes, equipmentList}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串，仅含三个字段：label=仪器有效性审核 + status(通过/不通过) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效/空字符串),summary]）。**reviewContent 的名称取「报告侧 equipmentList 的仪器名称优先、LIMS 台账名称兜底」**（报告名称为空/占位符时才用台账名称；名称已含编号则不再重复拼接），编号仍为报告编号优先、台账编号兜底，因此 LIMS 未返回该设备时也能显示「名称（编号）」而非只有编号。明细以报告侧设备清单 equipmentCodes 为主键逐台出行：LIMS 未返回该设备（接口失败或部分设备缺数据）时仍出一行，subStatus 为空字符串（不给判定结论）、summary 为「LIMS 台账未提供检定状态」；返回了状态但无法识别时 subStatus 为空字符串、summary 为「LIMS系统未返回有效检定数据」；**台账命中且台账名称与报告名称主体不一致时，summary 末尾追加「；台账名称：XXX」供审核员比对差异**；只有命中明确无效词才判「无效」。status 只要有任一设备检定无效即为不通过，空结论不计入不通过（不阻断）；失败原因仅记录运行日志、不写入产物。
     integrations: Coze工作流
     """
     check_date: str = (state.checkDate or "").strip()
     equipment_codes: List[str] = [str(c).strip() for c in (state.equipmentCodes or []) if str(c).strip()]
+    report_names: Dict[str, str] = _report_name_map(state.equipmentList)
 
-    logger.info(f"仪器获取(LIMS)，检测日期: {check_date}, 仪器编号: {equipment_codes}")
+    logger.info(
+        f"仪器获取(LIMS)，检测日期: {check_date}, 仪器编号: {equipment_codes}, "
+        f"报告侧仪器名称: {report_names}"
+    )
 
     detail: Dict[str, Any] = fetch_instruments_detail(
         check_date=check_date, equipment_codes=equipment_codes, lims_env=state.limsEnv
@@ -314,7 +436,10 @@ def lims_fetch_instrument_node(
     message: str = str(detail.get("message") or "")
 
     payload: Dict[str, Any] = _build_payload(
-        check_date=check_date, instruments=instruments, equipment_codes=equipment_codes
+        check_date=check_date,
+        instruments=instruments,
+        equipment_codes=equipment_codes,
+        report_names=report_names,
     )
     raw_details: Any = payload.get("details")
     payload_details: List[Dict[str, Any]] = (
