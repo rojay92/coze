@@ -23,12 +23,38 @@ def normalize_code(code: str) -> str:
     return out.strip()
 
 
+def strip_dangling_brackets(raw: str) -> str:
+    """去掉名称首尾不成对的括号，成对的括注保留
+
+    原文「电脑全自动水泥抗折抗压试验机（ZDJC-4376）」按编号切段后，名称尾部会残留
+    一个孤立的左括号「（」；该字符若被当作名称的一部分，下游拼「名称（编号）」时会出现
+    「…试验机（（ZDJC-4376）」并被一致性比对判成名称不同（误报）。此处只处理孤立括号，
+    「压力试验机（数显）」这类成对括注不受影响。
+    """
+    text: str = str(raw or "").strip()
+    while text:
+        left: int = text.count("（") + text.count("(")
+        right: int = text.count("）") + text.count(")")
+        # 尾部孤立左括号 / 尾部多余右括号
+        if text[-1] in ("（", "(") or (text[-1] in ("）", ")") and right > left):
+            text = text[:-1].rstrip()
+            continue
+        # 首部孤立右括号 / 首部多余左括号
+        if text[0] in ("）", ")") or (text[0] in ("（", "(") and left > right):
+            text = text[1:].lstrip()
+            continue
+        break
+    return text
+
+
 def clean_name(raw: str) -> str:
-    """清理仪器名称：去除分隔符、前置非中文字符与尾部字段标签（如"编号"）"""
+    """清理仪器名称：去除分隔符、前置非中文字符、尾部字段标签（如"编号"）与孤立括号"""
     name = raw.strip(" :：|-")
     name = re.sub(r"^[^\u4e00-\u9fa5]+", "", name)
     # 去掉名称尾部残留的字段标签（"混凝土回弹仪 编号" → "混凝土回弹仪"）
     name = re.sub(r"\s*(?:仪器编号|设备编号|仪器名称|设备名称|型号|编号|名称)\s*$", "", name)
+    # 去掉按编号切段后残留在名称首尾的孤立括号（"试验机（" → "试验机"）
+    name = strip_dangling_brackets(name)
     return name.strip(" :：|-")
 
 
@@ -112,7 +138,7 @@ def merge_equipment(
         if not isinstance(raw, dict):
             return
         code = normalize_code(_pick(raw, ("no", "equipmentNo", "instrument_id", "编号")))
-        name = _pick(raw, ("name", "equipmentName", "instrument_name", "名称"))
+        name = strip_dangling_brackets(_pick(raw, ("name", "equipmentName", "instrument_name", "名称")))
         if not code and not name:
             return
         key = f"no:{code}" if code else f"name:{_norm_name(name)}"

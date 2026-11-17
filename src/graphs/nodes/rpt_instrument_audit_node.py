@@ -1,6 +1,7 @@
 """审核节点：原始记录仪器一致性审核（报告侧，按文件逐份审核）"""
 import json
 import logging
+import re
 from typing import Any, Dict, List
 
 from langchain_core.runnables import RunnableConfig
@@ -9,6 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import OriginBaseDataItem, RptInstrumentAuditInput, RptInstrumentAuditOutput
 from graphs.nodes._llm_helper import call_review_llm
+from graphs.nodes._equipment_extract_helper import strip_dangling_brackets
 from graphs.nodes._file_item import build_grouped_result
 
 logger = logging.getLogger(__name__)
@@ -35,8 +37,10 @@ def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
 
 
 def _norm(value: str) -> str:
-    """归一化仪器编号/名称，便于一致性比对"""
-    text = str(value or "").strip().upper()
+    """归一化仪器编号/名称，便于一致性比对（先裁掉首尾孤立括号并折叠重复括号，避免误报）"""
+    text = strip_dangling_brackets(str(value or "")).strip().upper()
+    text = re.sub(r"[（(]{2,}", "（", text)
+    text = re.sub(r"[）)]{2,}", "）", text)
     text = text.replace("（", "(").replace("）", ")")
     return "".join(ch for ch in text if not ch.isspace())
 
@@ -56,6 +60,8 @@ def _device_list(items: Any) -> List[Dict[str, str]]:
         name = _first_value(
             raw, ["equipmentName", "name", "instrumentName", "instrument_name", "名称"]
         )
+        # 名称首尾孤立括号在此统一裁掉（历史抽取数据可能残留「（」），展示与比对都用清洗后的值
+        name = strip_dangling_brackets(name)
         if not code and not name:
             continue
         key = f"{_norm(code)}|{_norm(name)}"
@@ -82,7 +88,7 @@ def _device_text(devices: List[Dict[str, str]]) -> str:
 def _device_label(device: Dict[str, str]) -> str:
     """把单台仪器拼为「名称（编号）」，缺失一侧时只保留另一侧"""
     code: str = str(device.get("instrument_id", "") or "").strip()
-    name: str = str(device.get("instrument_name", "") or "").strip()
+    name: str = strip_dangling_brackets(str(device.get("instrument_name", "") or "").strip())
     if name and code:
         return f"{name}（{code}）"
     return name or code

@@ -1,9 +1,11 @@
 """原始记录仪器清单抽取辅助单测：正则先验、去重与清单合并"""
 from graphs.nodes._equipment_extract_helper import (
+    clean_name,
     dedup_pairs,
     merge_equipment,
     prior_text,
     regex_extract,
+    strip_dangling_brackets,
     to_equipment_codes,
     to_equipment_list,
 )
@@ -67,3 +69,30 @@ def test_prior_text_empty_and_non_empty() -> None:
     text = prior_text([{"name": "回弹仪", "no": "ZDJC-1999"}])
     assert "ZDJC-1999" in text
     assert "回弹仪" in text
+
+
+def test_regex_extract_strips_dangling_bracket_before_code() -> None:
+    """「名称（编号）」形态下名称尾部不得残留孤立左括号"""
+    text = "主要仪器设备名称及编号\n电脑全自动水泥抗折抗压试验机（ZDJC-4376）、标准恒温恒湿养护箱（ZDJC-4377）"
+    items = dedup_pairs(regex_extract(text))
+    assert [it["name"] for it in items] == ["电脑全自动水泥抗折抗压试验机", "标准恒温恒湿养护箱"]
+    assert [it["no"] for it in items] == ["ZDJC-4376", "ZDJC-4377"]
+
+
+def test_clean_name_and_merge_drop_dangling_bracket() -> None:
+    assert clean_name("电脑全自动水泥抗折抗压试验机（") == "电脑全自动水泥抗折抗压试验机"
+    # 成对括注不受影响
+    assert clean_name("压力试验机（数显）") == "压力试验机（数显）"
+    # 模型侧同样清洗：
+    merged = merge_equipment([], [{"name": "养护箱（", "no": "ZDJC-4377"}])
+    assert merged == [{"name": "养护箱", "no": "ZDJC-4377"}]
+
+
+def test_strip_dangling_brackets_rules() -> None:
+    assert strip_dangling_brackets("试验机（") == "试验机"
+    assert strip_dangling_brackets("（试验机") == "试验机"
+    assert strip_dangling_brackets("试验机）") == "试验机"
+    assert strip_dangling_brackets("（（试验机（") == "试验机"
+    assert strip_dangling_brackets("压力试验机（数显）") == "压力试验机（数显）"
+    assert strip_dangling_brackets("（压力试验机）") == "（压力试验机）"
+    assert strip_dangling_brackets("") == ""
