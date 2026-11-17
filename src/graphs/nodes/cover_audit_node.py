@@ -12,8 +12,9 @@
                   "summary": "说明"}]}
 
 判定口径：
+0. **无封面直接短路**：hasCover 非「是」时不做任何比对，rptCoverAudit 输出空字符串；
 1. details **只列 coverData 实际抽取到的字段**（按标准字段顺序编号，结论是一致/不一致/空字符串均不过滤）；
-   coverData 未抽到的字段不作为审核项；
+   coverData 未抽到的字段不作为审核项（无封面时 coverData 为空字典，因此不会出现任何封面字段）；
 2. LIMS 侧未取到该字段（limsCoverData 为空或缺该键 / LIMS 不提供该字段）→ 该项 subStatus 为空字符串；
 3. 两侧均有值 → 归一化后相等为「一致」，否则「不一致」；
 4. 整体结论：limsCoverData 为空（LIMS 未取到数据）或无明细行 → ""（未完成比对）；
@@ -29,6 +30,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import CoverAuditInput, CoverAuditOutput
+from graphs.nodes._cover_flag import cover_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -220,11 +222,16 @@ def cover_audit_node(
 ) -> CoverAuditOutput:
     """
     title: 报告封面内容审核
-    desc: 纯代码节点（不调用大模型）：把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 只列出 coverData 实际抽取到的字段（不论一致/不一致/空结论都列出，reviewContent 为字段中文名），未抽到的字段不作为审核项；reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可映射比对，其余字段 LIMS 未提供；两侧均有值且相等判「一致」、不等判「不一致」，LIMS 侧无值时该项结论为空字符串；limsCoverData 为空（含声明无封面、接口失败）或无明细行时整体结论为空字符串，存在不一致判「不通过」，否则「通过」。
+    desc: 纯代码节点（不调用大模型）：**先判断 hasCover，为「否」时直接短路，不比对、不输出审核项，rptCoverAudit 为空字符串**；为「是」时把报告封面抽取结果 coverData 与 LIMS 封面数据 limsCoverData 逐字段比对。details 只列出 coverData 实际抽取到的字段（不论一致/不一致/空结论都列出，reviewContent 为字段中文名），未抽到的字段不作为审核项；reportNo↔reportCode、engName↔engNameNew、entrustUnit、sampleName、archivesName(检测项目)、issueDate 可映射比对，其余字段 LIMS 未提供；两侧均有值且相等判「一致」、不等判「不一致」，LIMS 侧无值时该项结论为空字符串；limsCoverData 为空（接口失败/无数据）或无明细行时整体结论为空字符串，存在不一致判「不通过」，否则「通过」。
     integrations: 无
     """
     ctx = runtime.context
     del ctx, config
+
+    # 无封面：不调用 LIMS（上游已按 hasCover 跳过），也不做任何封面字段审核
+    if not cover_enabled(state.hasCover):
+        logger.info("无封面（hasCover=%s），跳过封面内容审核，输出空字符串", state.hasCover)
+        return CoverAuditOutput(rptCoverAudit="")
 
     cover_data: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
     lims_data: Dict[str, Any] = state.limsCoverData if isinstance(state.limsCoverData, dict) else {}

@@ -308,28 +308,30 @@ def test_cover_extract_judges_cover_itself() -> None:
     # 提示词不再接收 hasCover，判定完全靠文本
     assert res.payloads and set(res.payloads[0].keys()) == {"reportText"}
 
-    # 2) 模型判定无封面 → hasCover=否
+    # 2) 模型判定无封面 → hasCover=否，且 coverData 为空字典（不抽取任何字段）
     res = _run_cover_extract("目录\n1 检测依据 ...... 1", {"isCover": False, "coverMessage": "目录页"})
     assert res.out.hasCover == "否"
-    assert res.out.coverData.get("isCover") is False
+    assert res.out.coverData == {}
     assert res.out.coverStatus.get("status") == "no_cover"
 
-    # 3) 模型自述「不确定」→ 保守按有封面处理
+    # 3) 模型自述「不确定」且无候选页可复核 → 按无封面处理，不抽取字段
     res = _run_cover_extract(head_text, {"isCover": False, "coverMessage": "不确定：片段可能被截断"})
-    assert res.out.hasCover == "是"
-    assert res.out.coverData.get("isCover") is True
-    assert res.out.coverStatus.get("status") == "ok"
+    assert res.out.hasCover == "否"
+    assert res.out.coverData == {}
+    assert res.out.coverStatus.get("status") == "no_cover"
     assert res.out.coverStatus.get("hasCoverSource") == "model_uncertain"
 
-    # 4) 模型异常 → 保守按有封面处理，不阻断
+    # 4) 模型异常 → 按无封面处理，不抽取字段
     res = _run_cover_extract(head_text, RuntimeError("boom"))
-    assert res.out.hasCover == "是"
+    assert res.out.hasCover == "否"
+    assert res.out.coverData == {}
     assert res.out.coverStatus.get("status") == "error"
     assert res.out.coverStatus.get("hasCoverSource") == "fallback"
 
-    # 5) 报告文本为空 → 不调用模型，保守按有封面处理
+    # 5) 报告文本为空 → 不调用模型，按无封面处理
     res = _run_cover_extract("", {"isCover": True})
-    assert res.out.hasCover == "是"
+    assert res.out.hasCover == "否"
+    assert res.out.coverData == {}
     assert res.out.coverStatus.get("status") == "skipped"
     assert res.payloads == []
 

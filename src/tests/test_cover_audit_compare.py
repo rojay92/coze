@@ -29,7 +29,7 @@ def _payload(raw: str) -> Dict[str, Any]:
 
 def _audit(cover_data: Dict[str, Any], lims_data: Dict[str, Any]) -> Dict[str, Any]:
     out = cover_audit_node(
-        CoverAuditInput(coverData=cover_data, limsCoverData=lims_data),
+        CoverAuditInput(hasCover="是", coverData=cover_data, limsCoverData=lims_data),
         None,
         _DummyRuntime(),
     )

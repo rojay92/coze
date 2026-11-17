@@ -102,9 +102,9 @@ def test_decide_verdict_triggers_recheck_on_conflict() -> None:
     assert decide_verdict(True, 0, "uncertain", 1, True)["action"] == "recheck"
 
 
-def test_decide_verdict_rule_confirm_when_no_alternative() -> None:
-    """无更多候选页时：规则证据强（≥6 分）按有封面保守处理，弱证据才接受「无封面」"""
-    assert decide_verdict(False, 0, VERDICT_COVER, 7, False)["action"] == "rule_confirm"
+def test_decide_verdict_accepts_no_cover_without_alternative() -> None:
+    """无更多候选页时：规则证据再强也不再翻转结论，一律接受「无封面」"""
+    assert decide_verdict(False, 0, VERDICT_COVER, 7, False)["action"] == "accept_no"
     assert decide_verdict(False, 0, VERDICT_COVER, 4, False)["action"] == "accept_no"
 
 

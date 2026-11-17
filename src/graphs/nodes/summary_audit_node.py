@@ -1530,6 +1530,10 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         ("合规性审核", DIM_STANDARD, std_dim),
         ("资质审核", DIM_QUALIFICATION, _qualification_dim(state.rptQualificationAudit)),
     ]
+    # 无封面（封面审核输出空字符串）：整块不生成「封面内容审核」子维度，
+    # 避免汇总里出现「未执行」的空占位（该维度为无封面时的正常业务结果）
+    if not str(state.rptCoverAudit or "").strip():
+        dim_specs = [spec for spec in dim_specs if spec[1] != DIM_COVER]
 
     # 按类别聚合（三态：通过 / 需确认 / 不通过）
     cat_summaries: Dict[str, Any] = {}

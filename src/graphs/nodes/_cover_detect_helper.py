@@ -13,7 +13,8 @@
 - 分值只用于**择优与互校**；字段以模型抽取为主，模型漏抽时用文首「标题块」规则回填
   （`extract_head_fields`，避免「判有封面但零字段」导致封面审核空转）；
 - 「判为无封面」要求**正面证据**（能指出首页是哪类页：目录/声明/正文/签表），
-  否则记为不确定，由调用方按「有封面」保守处理，宁可多审不漏审。
+  否则记为不确定：有候选页则触发复核，复核仍无法确认为封面则按「无封面」处理，
+  **不再按有封面保守翻转**（判定与抽取互斥，见 cover_extract_node）。
 """
 import re
 from typing import Any, Dict, List, Tuple
@@ -83,10 +84,6 @@ VERDICT_COVER = "cover"
 VERDICT_NOT_COVER = "not_cover"
 VERDICT_UNCERTAIN = "uncertain"
 
-# 规则证据「强烈指向封面」的分值线：模型判无封面但规则达到该分值时按有封面保守处理
-# 与 rule_verdict 的 cover 条件保持一致（score>=5 且 ≥3 条正向证据），
-# 避免「规则已判 cover（5 分）却被阈值 6 卡住」导致真实封面被漏掉。
-STRONG_COVER_SCORE = 5
 
 # 文首标题块结束标志（遇到「一、工程概况」「1. 检测项目」等正文章节即停）
 _HEAD_BLOCK_END_RE = re.compile(
@@ -394,6 +391,9 @@ def decide_verdict(
     - 两方一致 → 直接采纳；
     - 模型判有封面但规则明确判无封面（或字段几乎为空）→ 复核（可能是正文页冒充封面）；
     - 模型判无封面但规则明确判有封面（或分值偏高）→ 复核（可能是目录/声明页挡在封面之前）。
+
+    注意：复核只用于「把漏掉的封面找回来」，**不再因规则证据把无封面结论翻转为有封面**；
+    复核仍无法确认时一律 accept_no，由调用方清空 coverData 并置 hasCover=否。
     """
     if model_is_cover:
         if verdict == VERDICT_NOT_COVER and has_alternative:
@@ -401,19 +401,14 @@ def decide_verdict(
         if field_count == 0 and verdict != VERDICT_COVER and has_alternative:
             return {"action": "recheck", "reason": "模型判有封面但未抽到任何字段且规则未确认，触发复核"}
         if verdict == VERDICT_NOT_COVER:
-            return {"action": "accept_yes", "reason": "模型判有封面（规则指向正文页，但无更多候选页可复核），保留保守结论"}
+            return {"action": "accept_yes", "reason": "模型判有封面（规则指向正文页，但无更多候选页可复核），保留结论"}
         return {"action": "accept_yes", "reason": "模型判有封面，规则未反对"}
 
     if verdict == VERDICT_COVER and has_alternative:
         return {"action": "recheck", "reason": "模型判无封面，但该页规则证据强烈指向封面，触发复核"}
-    if verdict == VERDICT_COVER and score >= STRONG_COVER_SCORE:
-        return {
-            "action": "rule_confirm",
-            "reason": "模型判无封面，但文首字段块命中标题/编号/机构等多项封面证据，按有封面保守处理",
-        }
     if verdict == VERDICT_UNCERTAIN and score >= 3 and has_alternative:
         return {"action": "recheck", "reason": "模型判无封面，但该页规则分值偏高，触发复核"}
-    return {"action": "accept_no", "reason": "模型判无封面，规则未反对"}
+    return {"action": "accept_no", "reason": "模型判无封面，按无封面处理（不抽取封面字段）"}
 
 
 def head_block(text: str, max_lines: int = 40) -> str:

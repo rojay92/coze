@@ -58,7 +58,7 @@ def test_env_audit_without_env_source_is_empty() -> None:
 def test_cover_audit_lims_error_is_empty_status() -> None:
     """LIMS 封面取数失败（limsCoverData 为空）：整体结论为空字符串，details 为空（未提取到可对比数据）"""
     out = cover_audit_node(
-        CoverAuditInput(coverData={"isCover": True}, limsCoverData={}),
+        CoverAuditInput(hasCover="是", coverData={"isCover": True}, limsCoverData={}),
         None,
         _DummyRuntime(),
     )
@@ -68,16 +68,14 @@ def test_cover_audit_lims_error_is_empty_status() -> None:
     assert payload["details"] == []
 
 
-def test_cover_audit_no_cover_is_empty_status() -> None:
-    """入参声明无封面（coverData 为空）：整体结论为空字符串，details 为空"""
+def test_cover_audit_no_cover_outputs_empty_string() -> None:
+    """hasCover=否：节点直接短路，rptCoverAudit 为空字符串（不输出任何审核项）"""
     out = cover_audit_node(
-        CoverAuditInput(coverData={}, limsCoverData={}),
+        CoverAuditInput(hasCover="否", coverData={}, limsCoverData={}),
         None,
         _DummyRuntime(),
     )
-    payload = _payload(out.rptCoverAudit)
-    assert payload["status"] == ""
-    assert payload["details"] == []
+    assert out.rptCoverAudit == ""
 
 
 def test_rpt_instrument_assemble_from_report_data() -> None:

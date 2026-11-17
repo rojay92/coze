@@ -184,8 +184,8 @@ class GlobalState(BaseModel):
     originDateAudit: str = Field(default="", description="原始记录日期逻辑性审核结果（JSON 字符串：label=原始记录日期逻辑性审核 + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details:[{index,reviewContent,reviewValue,subStatus,summary}]}]；details 全量含通过项，subStatus 仅 通过/不通过，reviewValue/summary 不标注日期来源；无原始记录时为空字符串）")
     # ---- 合规性审核 ----
     # ---- 封面抽取 ----
-    coverData: dict = Field(default={}, description="报告封面抽取结果（isCover、coverMessage 及各封面字段）")
-    coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数）")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（判定为封面时含 isCover/coverMessage 及各封面字段；无封面时为空字典，封面字段不参与任何审核）")
+    coverStatus: dict = Field(default={}, description="报告封面抽取状态（ok/no_cover/skipped/error、字段数、判定来源与规则证据）")
     # ---- LIMS 封面取数 ----
     limsCoverData: dict = Field(default={}, description="LIMS 系统返回的封面数据（经 lims_http_request_test_v1 / lims_http_request_prod_v1（按 LIMS_ENV 选择） type=3 获取并字段化）")
     coverLimsStatus: dict = Field(default={}, description="LIMS 封面取数状态（ok/empty/error、错误信息、耗时）")
@@ -403,9 +403,9 @@ class CoverExtractInput(BaseModel):
 
 class CoverExtractOutput(BaseModel):
     """报告封面抽取节点输出"""
-    coverData: dict = Field(..., description="封面抽取结果：isCover（本节点自行判定的封面结论）/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段")
-    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_uncertain|model_recheck|rule_confirmed|fallback), recheckUsed(是否二次复核), candidatePages(候选页号), pageCount(总页数), judge{candidatePage/ruleScore/ruleVerdict/positives/negatives/reason/recheck/ruleFillFields(文首标题块规则回填的字段)}}")
-    hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点按页择优送模自行判定（目录/声明/正文页被规则反向证据压低，冲突时二次复核），覆写全局状态 hasCover，供下游 LIMS 封面取数/文档分片/格式审核使用")
+    coverData: dict = Field(..., description="封面抽取结果：**判定为封面才有内容**（isCover/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段）；判定为非封面时为空字典 {}（不抽取任何字段，含报告编号）")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_recheck|model_uncertain|fallback), recheckUsed(是否二次复核), candidatePages(候选页号), pageCount(总页数), judge{candidatePage/ruleScore/ruleVerdict/positives/negatives/reason/recheck/ruleFillFields(文首标题块规则回填的字段)}}")
+    hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点按页择优送模自行判定（目录/声明/正文页被规则反向证据压低，冲突时二次复核）；为否时 coverData 为空且下游 LIMS 封面取数/封面审核整块跳过，供下游文档分片/格式审核使用")
 
 
 class CoverLimsFetchInput(BaseModel):
@@ -448,7 +448,8 @@ class AuxStructuredExtractOutput(BaseModel):
 
 class CoverAuditInput(BaseModel):
     """封面内容审核节点输入"""
-    coverData: dict = Field(default={}, description="报告封面抽取结果（details 明细行的来源：仅取实际抽到的字段）")
+    hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：为否（或空）时本节点直接短路，不比对任何字段、输出空字符串")
+    coverData: dict = Field(default={}, description="报告封面抽取结果（details 明细行的来源：仅取实际抽到的字段；无封面时为空字典）")
     limsCoverData: dict = Field(default={}, description="LIMS 响应 data 对象（扁平 6 字段）；为空表示 LIMS 未取到封面数据，整体结论输出空字符串")
 
 
