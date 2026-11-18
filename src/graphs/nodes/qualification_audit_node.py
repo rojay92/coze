@@ -42,13 +42,15 @@ _STD_KEYS: Tuple[str, ...] = (
     "testBasis", "test_basis", "检测依据", "检测标准", "依据标准",
     "standard", "standards", "std_no", "std_name",
 )
-_PARAM_KEYS: Tuple[str, ...] = ("paramName", "param_name", "testParams", "params", "checkItems", "检测参数", "检测项目")
+_PARAM_KEYS: Tuple[str, ...] = ("paramName", "param_name", "testParams", "params", "checkItems", "检测参数")
 _TEST_ITEM_KEYS: Tuple[str, ...] = ("archivesName", "testItems", "test_items", "detectionItems", "items", "检测参数", "检测项目", "parameters")
 _STD_PATTERN = re.compile(r"[A-Z]{2,6}(?:/T)?\s*\d+(?:[-—.]\d+)*(?::\d{4})?", re.IGNORECASE)
 
 # 统一输出结构（label / status / details）
 _LABEL = "资质范围审核"
 _NO_SEAL_VALUE = "LIMS未返回报告印章"
+_UNKNOWN_DOMAIN = "未知领域"
+_UNKNOWN_TEST_NAME = "未提供检测名称"
 _UNKNOWN_ITEM = "未标注检测项目"
 _UNKNOWN_PARAM = "检测参数未抽取"
 _FAIL_STATUS = "超资质"
@@ -70,8 +72,8 @@ def qualification_audit_node(
 ) -> QualificationAuditOutput:
     """
     title: 资质范围审核
-    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「领域/检测项目/检测参数」，值为 LIMS 报告印章值，子项结论仅「通过/不通过」；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、待确认、规则未定义等因数据缺失无法判定的场景一律判定通过并说明原因
-    integrations: 无（读取 qualifScopeData 与 limsSealData，数据由 qualification_search_v1 / lyName_mapping_v1 / LIMS 报告印章接口提供）
+    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「开始节点入参 lyName/入参 testName/报告检测参数」，值为 LIMS 报告印章值，子项结论仅「通过/不通过」。reviewContent 前两段固定取入参（仅展示，不参与资质判定；领域与检测项目允许重复），第三段仅取报告抽取的检测参数且已去重（不做检测项目类字段兜底）；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、待确认、规则未定义等因数据缺失无法判定的场景一律判定通过并说明原因
+    integrations: 无（读取 reportData 与 qualifScopeData、limsSealData，资质数据由 qualification_search_v1 / lyName_mapping_v1 / LIMS 报告印章接口提供）
     """
     _ = config
     _ = runtime
@@ -97,9 +99,12 @@ def qualification_audit_node(
     domains: List[str] = _resolve_domains(scope_data, domain_rows, state.lyName)
     seal_ctx: Dict[str, Any] = _seal_context(scope_data, domains)
     combo: str = str(seal_ctx.get("comboRule") or "M27")
-    params: List[str] = _collect_params(report_data, origin_data, entrust_data)
+    params: List[str] = _collect_report_params(report_data)
     item_hint: str = _item_hint(report_data, cover_data, origin_data, entrust_data)
     seal_value: str = _seal_text_of(seal_texts)
+    # 展示段固定取开始节点入参：领域名称 lyName、检测项目 testName；判定仍按印章映射领域执行
+    display_domain: str = first_str(state.lyName) or _UNKNOWN_DOMAIN
+    display_item: str = first_str(state.testName) or _UNKNOWN_TEST_NAME
 
     # 数据缺失/无法判定：不再产生“待确认”，按业务口径一律判通过，并在说明中留痕
     blocker: str = ""
@@ -116,14 +121,14 @@ def qualification_audit_node(
         scope_reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
         blocker = f"{scope_reason}，无法核验检测参数是否超出资质范围，按通过处理，建议人工复核"
     elif not params:
-        blocker = "报告与原始记录均未抽取到检测参数，无法核验资质范围，按通过处理，建议人工复核"
+        blocker = "报告未抽取到检测参数，无法核验资质范围，按通过处理，建议人工复核"
 
     if blocker:
         logger.warning(f"资质范围审核按通过处理：{blocker}")
         details: List[Dict[str, Any]] = _blocked_details(
-            domains, params, item_hint, seal_ctx, seal_texts, blocker
+            domains, params, seal_ctx, seal_texts, blocker, display_domain, display_item
         )
-        return _build_output(details, domains, seal_value)
+        return _build_output(details, seal_value, display_domain, display_item)
 
     standards: List[Dict[str, str]] = _collect_standards(report_data, origin_data)
     test_date: Optional[date] = _pick_date(report_data, origin_data, _TEST_DATE_KEYS)
@@ -138,10 +143,13 @@ def qualification_audit_node(
             params, standards, test_date, issue_date, item_hint, checks,
         )
 
-    details = [_detail_from_check(check, seal_ctx, seal_texts, item_hint) for check in checks]
+    details = [
+        _detail_from_check(check, seal_ctx, seal_texts, display_domain, display_item)
+        for check in checks
+    ]
     fail_count: int = len([item for item in details if item.get("subStatus") == "不通过"])
     logger.info(f"资质范围审核完成: combo={combo} params={len(params)} details={len(details)} 不通过={fail_count}")
-    return _build_output(details, domains, seal_value)
+    return _build_output(details, seal_value, display_domain, display_item)
 
 def _seal_context(scope_data: Dict[str, Any], domains: List[str]) -> Dict[str, Any]:
     """读取印章组合；缺失时从领域与 sealSource 兜底推导"""
@@ -517,17 +525,21 @@ def _seal_value_of(domain: str, seal_ctx: Dict[str, Any], seal_texts: List[str])
     return _seal_text_of(seal_texts)
 
 
-def _blocked_details(domains: List[str], params: List[str], item_hint: str,
+def _blocked_details(domains: List[str], params: List[str],
                      seal_ctx: Dict[str, Any], seal_texts: List[str],
-                     reason: str) -> List[Dict[str, Any]]:
-    """数据缺失场景：逐参数输出明细，子项结论按通过处理并留痕"""
-    domain_list: List[str] = _business_domains(domains) or domains or ["未知领域"]
+                     reason: str, display_domain: str,
+                     display_item: str) -> List[Dict[str, Any]]:
+    """数据缺失场景：逐参数输出明细，子项结论按通过处理并留痕
+
+    reviewContent 前两段固定取开始节点入参（lyName / testName），第三段为报告检测参数。
+    """
+    domain_list: List[str] = _business_domains(domains) or domains or [_UNKNOWN_DOMAIN]
     param_list: List[str] = params or [_UNKNOWN_PARAM]
     details: List[Dict[str, Any]] = []
     for domain in domain_list:
         for param in param_list:
             details.append({
-                "reviewContent": "/".join([domain, item_hint or _UNKNOWN_ITEM, param]),
+                "reviewContent": "/".join([display_domain, display_item, param]),
                 "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
                 "subStatus": "通过",
                 "summary": reason,
@@ -536,14 +548,18 @@ def _blocked_details(domains: List[str], params: List[str], item_hint: str,
 
 
 def _detail_from_check(check: Dict[str, Any], seal_ctx: Dict[str, Any],
-                       seal_texts: List[str], item_hint: str) -> Dict[str, Any]:
-    """参数级判定 → 统一明细结构（仅超资质判不通过）"""
-    domain: str = first_str(check.get("领域名称")) or "未知领域"
+                       seal_texts: List[str], display_domain: str,
+                       display_item: str) -> Dict[str, Any]:
+    """参数级判定 → 统一明细结构（仅超资质判不通过）
+
+    reviewContent 前两段固定取开始节点入参（lyName / testName），第三段为报告检测参数；
+    内部判定领域/检测项目仅用于 summary 留痕，不进入 reviewContent。
+    """
+    domain: str = first_str(check.get("领域名称")) or _UNKNOWN_DOMAIN
     param: str = first_str(check.get("检测参数")) or _UNKNOWN_PARAM
-    item: str = first_str(check.get("检测项目")) or item_hint or _UNKNOWN_ITEM
     sub_status: str = "不通过" if first_str(check.get("判定")) == _FAIL_STATUS else "通过"
     return {
-        "reviewContent": "/".join([domain, item, param]),
+        "reviewContent": "/".join([display_domain, display_item, param]),
         "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
         "subStatus": sub_status,
         "summary": _check_summary(check, sub_status),
@@ -644,8 +660,8 @@ def _make_check(domain: str, param: str, relation: str, coverage: str, std: str,
     }
 
 
-def _build_output(details: List[Dict[str, Any]], domains: List[str],
-                  seal_value: str) -> QualificationAuditOutput:
+def _build_output(details: List[Dict[str, Any]], seal_value: str,
+                  display_domain: str, display_item: str) -> QualificationAuditOutput:
     """生成最终输出 {label, status, details}；任一子项不通过即整体不通过"""
     rows: List[Dict[str, Any]] = []
     for index, item in enumerate(details, start=1):
@@ -660,7 +676,7 @@ def _build_output(details: List[Dict[str, Any]], domains: List[str],
     if not rows:
         rows = [{
             "index": 1,
-            "reviewContent": "/".join(["、".join(domains) or "未知领域", _UNKNOWN_ITEM, _UNKNOWN_PARAM]),
+            "reviewContent": "/".join([display_domain, display_item, _UNKNOWN_PARAM]),
             "reviewValue": seal_value,
             "subStatus": "通过",
             "summary": "未抽取到可审核的检测参数，无法核验资质范围，按通过处理，建议人工复核",
@@ -761,27 +777,25 @@ def _collect_text(source: Dict[str, Any], keys: Tuple[str, ...]) -> str:
     return " ".join(values)
 
 
-def _collect_params(report_data: Dict[str, Any], origin_data: Dict[str, Any],
-                    entrust_data: Dict[str, Any]) -> List[str]:
-    """收集检测参数：报告 → 原始记录 → 委托单，兜底用报告/原始记录检测项目"""
+def _collect_report_params(report_data: Dict[str, Any]) -> List[str]:
+    """收集报告侧检测参数：仅读 reportData，原文与归一化两级去重（保序）
+
+    - 只取报告抽取的检测参数（paramName 等），不再读原始记录/委托单；
+    - 不使用 archivesName 等检测项目类字段兜底：抽不到即为空，由调用方按通过处理并留痕；
+    - 去重保留首次出现的原文，不改写参数文本。
+    """
     params: List[str] = []
-    seen: set = set()
-    for source in (report_data, origin_data, entrust_data):
-        for key in _PARAM_KEYS:
-            for item in _split_params(source.get(key)):
-                name = first_str(item)
-                if name and name not in seen:
-                    seen.add(name)
-                    params.append(name)
-    if params:
-        return params
-    for source in (report_data, origin_data):
-        for key in _TEST_ITEM_KEYS:
-            for item in _split_params(source.get(key)):
-                name = first_str(item)
-                if name and name not in seen:
-                    seen.add(name)
-                    params.append(name)
+    seen: set[str] = set()
+    for key in _PARAM_KEYS:
+        for item in _split_params(report_data.get(key)):
+            name: str = first_str(item)
+            if not name:
+                continue
+            token: str = norm(name) or name
+            if token in seen:
+                continue
+            seen.add(token)
+            params.append(name)
     return params
 
 
