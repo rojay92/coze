@@ -666,15 +666,15 @@ class QualificationAuditInput(BaseModel):
     qualifScopeStatus: dict = Field(default={}, description="资质范围获取状态")
     limsSealStatus: dict = Field(default={}, description="LIMS 印章取数状态：{status: ok|empty|error, message}；error/empty 时无法判定印章组合，按通过处理并在说明中留痕")
     limsSealData: List[str] = Field(default=[], description="报告印章文本列表（LIMS 获取，形如 [\"CNAS检验\",\"湘SJC材乙2019-002\",\"CMA\"]），作为审核内容的值 reviewValue")
-    reportData: dict = Field(default={}, description="报告结构化数据；其检测参数（paramName/检测参数等）是 reviewContent 第三段唯一来源，检测项目类字段（archivesName 等）不再参与展示")
-    coverData: dict = Field(default={}, description="报告封面抽取结果（检测项目/检测类别兜底取值）")
+    reportData: dict = Field(default={}, description="报告结构化数据；reviewContent 第三段按「检测参数(paramName) → 检测内容(contentName) → 检测项目/鉴定项目(archivesName)」三级兜底取值，逐级取第一个非空，同级内合并后去重，原文不改写；三级皆空则按通过处理并留痕，不再读原始记录/委托单")
+    coverData: dict = Field(default={}, description="报告封面抽取结果；除检测项目/检测类别外，其 contentName（检测内容）与 archivesName（检测项目/鉴定项目）参与 reviewContent 第三段的二、三级兜底")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，检测依据/检测日期兜底取值取首个非空）")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
 
 
 class QualificationAuditOutput(BaseModel):
     """资质范围审核节点输出"""
-    rptQualificationAudit: dict = Field(..., description="资质范围审核结果（{label: 审核项名称, status: 通过/不通过, details: [{index, reviewContent: 入参lyName/入参testName/报告检测参数（参数已去重）, reviewValue: LIMS 报告印章值, subStatus: 通过/不通过, summary: 说明}]}）；reviewContent 前两段固定取开始节点入参 lyName/testName（不参与资质判定），第三段仅取报告抽取的检测参数；领域与检测项目允许重复，检测参数已去重；仅通过/不通过两态，任一子项不通过即整体不通过；因数据缺失无法判定（印章取数失败/M27 无有效印章/资质范围无数据/参数未抽取/待确认/规则未定义）按通过处理并在说明中留痕")
+    rptQualificationAudit: dict = Field(..., description="资质范围审核结果（{label: 审核项名称, status: 通过/不通过, details: [{index, reviewContent: 入参lyName/入参testName/报告检测参数（三级兜底+去重）, reviewValue: LIMS 报告印章值, subStatus: 通过/不通过, summary: 说明}]}）；reviewContent 前两段固定取开始节点入参 lyName/testName（不参与资质判定），第三段按「检测参数(paramName) → 检测内容(contentName) → 检测项目/鉴定项目(archivesName，含封面)」逐级兜底并去重，兜底值照常参与超资质判定；领域与检测项目允许重复，检测参数已去重；仅通过/不通过两态，任一子项不通过即整体不通过；因数据缺失无法判定（印章取数失败/M27 无有效印章/资质范围无数据/参数三级皆未抽取/待确认/规则未定义）按通过处理并在说明中留痕")
 
 
 class StageBasicSplitInput(BaseModel):

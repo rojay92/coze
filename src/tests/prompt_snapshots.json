@@ -9,7 +9,7 @@
   "coding_audit_llm_cfg.json:up": "5e29c5940ba541a5301067b737b976e04e54e04f445783441ab6720784a979da",
   "context_audit_llm_cfg.json:sp": "bc42b6353310545f8f5b79f584b04c08cf027d2dfb7ad8482cfcf396f086727e",
   "context_audit_llm_cfg.json:up": "4811a637194b33f29668650cd33be14e11bbb0159403002ede7d715fb53de049",
-  "cover_extract_llm_cfg.json:sp": "f5fe5218306265f39409db8bd64a1042435e477f17f002bbc85fa0b6bfd8a89d",
+  "cover_extract_llm_cfg.json:sp": "c86712a6b758c0c923a4c48dd1df7a023b90b1cdedb04897acc88bc5f1bcba11",
   "cover_extract_llm_cfg.json:up": "40d27d59aa9b0d48f9a9a88e86bbe1fb895ee11592002025410e9c76b0b27bc8",
   "entrust_basic_extract_llm_cfg.json:sp": "63baf7339c6698fb49cd6290b6e7bb98b3322bee1c1f47cef62ed1d99afddefb",
   "entrust_basic_extract_llm_cfg.json:up": "fab451181d184f5f387554af69fb52d4ca30e8871be0b4a156b27eb98249d1d9",
@@ -31,6 +31,6 @@
   "rpt_instrument_audit_llm_cfg.json:up": "19642435d90713f1d5cfa7a700d621a0bbb5e0f44ee71b9971fef4482faf6c4e",
   "slot_vision_cfg.json:sp": "594529e594c2daf57f2d2e916095bce83911fee68567524cb27cbe65a86e4507",
   "slot_vision_cfg.json:up": "1117ec5ddc50cd57f836596c7826fe9dc3a66ac3b23a686701cd2f55425c777b",
-  "structured_extract_llm_cfg.json:sp": "82eee023f4aaba1a26a6c9b9b1d0438c20f8171f2c4f681a951885c11c02c734",
+  "structured_extract_llm_cfg.json:sp": "a083003e3447d98067208af22a993934d16459361823b4fce4be489f13bdff00",
   "structured_extract_llm_cfg.json:up": "609201b855e751d52fa00828c8db0fd58e27e81872c8cafdfc93bd79bf9b59ba"
 }

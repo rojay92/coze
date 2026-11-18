@@ -43,6 +43,17 @@ _STD_KEYS: Tuple[str, ...] = (
     "standard", "standards", "std_no", "std_name",
 )
 _PARAM_KEYS: Tuple[str, ...] = ("paramName", "param_name", "testParams", "params", "checkItems", "检测参数")
+# 参数三级取值兜底链：检测参数 → 检测内容 → 检测项目/鉴定项目（逐级取第一个非空，同级内合并去重）
+_CONTENT_PARAM_KEYS: Tuple[str, ...] = (
+    "contentName", "content_name", "检测内容", "检验内容", "测试内容", "试验内容",
+)
+_ITEM_PARAM_KEYS: Tuple[str, ...] = (
+    "archivesName", "检测项目", "检测项目名称", "鉴定项目", "排查内容", "排查项目",
+)
+_PARAM_LEVEL_PARAM = "检测参数"
+_PARAM_LEVEL_CONTENT = "检测内容"
+_PARAM_LEVEL_ITEM = "检测项目"
+_PARAM_LEVEL_NONE = "无"
 _TEST_ITEM_KEYS: Tuple[str, ...] = ("archivesName", "testItems", "test_items", "detectionItems", "items", "检测参数", "检测项目", "parameters")
 _STD_PATTERN = re.compile(r"[A-Z]{2,6}(?:/T)?\s*\d+(?:[-—.]\d+)*(?::\d{4})?", re.IGNORECASE)
 
@@ -99,7 +110,9 @@ def qualification_audit_node(
     domains: List[str] = _resolve_domains(scope_data, domain_rows, state.lyName)
     seal_ctx: Dict[str, Any] = _seal_context(scope_data, domains)
     combo: str = str(seal_ctx.get("comboRule") or "M27")
-    params: List[str] = _collect_report_params(report_data)
+    param_result: Tuple[List[str], str] = _collect_param_candidates(report_data, cover_data)
+    params: List[str] = param_result[0]
+    param_source: str = param_result[1]
     item_hint: str = _item_hint(report_data, cover_data, origin_data, entrust_data)
     seal_value: str = _seal_text_of(seal_texts)
     # 展示段固定取开始节点入参：领域名称 lyName、检测项目 testName；判定仍按印章映射领域执行
@@ -121,7 +134,8 @@ def qualification_audit_node(
         scope_reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
         blocker = f"{scope_reason}，无法核验检测参数是否超出资质范围，按通过处理，建议人工复核"
     elif not params:
-        blocker = "报告未抽取到检测参数，无法核验资质范围，按通过处理，建议人工复核"
+        blocker = ("报告未抽取到检测参数，检测内容与检测项目/鉴定项目亦未抽取到，"
+                   "无法核验资质范围，按通过处理，建议人工复核")
 
     if blocker:
         logger.warning(f"资质范围审核按通过处理：{blocker}")
@@ -148,7 +162,10 @@ def qualification_audit_node(
         for check in checks
     ]
     fail_count: int = len([item for item in details if item.get("subStatus") == "不通过"])
-    logger.info(f"资质范围审核完成: combo={combo} params={len(params)} details={len(details)} 不通过={fail_count}")
+    logger.info(
+        f"资质范围审核完成: combo={combo} 参数来源={param_source} params={len(params)} "
+        f"details={len(details)} 不通过={fail_count}"
+    )
     return _build_output(details, seal_value, display_domain, display_item)
 
 def _seal_context(scope_data: Dict[str, Any], domains: List[str]) -> Dict[str, Any]:
@@ -777,26 +794,48 @@ def _collect_text(source: Dict[str, Any], keys: Tuple[str, ...]) -> str:
     return " ".join(values)
 
 
-def _collect_report_params(report_data: Dict[str, Any]) -> List[str]:
-    """收集报告侧检测参数：仅读 reportData，原文与归一化两级去重（保序）
-
-    - 只取报告抽取的检测参数（paramName 等），不再读原始记录/委托单；
-    - 不使用 archivesName 等检测项目类字段兜底：抽不到即为空，由调用方按通过处理并留痕；
-    - 去重保留首次出现的原文，不改写参数文本。
-    """
+def _dedupe_params(values: List[str]) -> List[str]:
+    """参数去重：原文精确 + 归一化两级去重，保留首次出现的原文并保序"""
     params: List[str] = []
     seen: set[str] = set()
-    for key in _PARAM_KEYS:
-        for item in _split_params(report_data.get(key)):
-            name: str = first_str(item)
-            if not name:
-                continue
-            token: str = norm(name) or name
-            if token in seen:
-                continue
-            seen.add(token)
-            params.append(name)
+    for item in values:
+        name: str = first_str(item)
+        if not name:
+            continue
+        token: str = norm(name) or name
+        if token in seen:
+            continue
+        seen.add(token)
+        params.append(name)
     return params
+
+
+def _collect_param_candidates(report_data: Dict[str, Any],
+                              cover_data: Dict[str, Any]) -> Tuple[List[str], str]:
+    """按三级兜底收集检测参数，返回 (参数列表, 命中层级)
+
+    取值顺序（逐级取第一个非空，不跨级合并；同级内正文与封面合并后去重）：
+    1) 检测参数（paramName 等）→ 2) 检测内容（contentName 等）→ 3) 检测项目/鉴定项目（archivesName 等）
+    三级都为空时返回 ([], 无)，由调用方按通过处理并留痕。
+    """
+    levels: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+        (_PARAM_LEVEL_PARAM, _PARAM_KEYS),
+        (_PARAM_LEVEL_CONTENT, _CONTENT_PARAM_KEYS),
+        (_PARAM_LEVEL_ITEM, _ITEM_PARAM_KEYS),
+    )
+    for level, keys in levels:
+        raw_values: List[str] = []
+        for source in (report_data, cover_data):
+            if not isinstance(source, dict):
+                continue
+            for key in keys:
+                raw_values.extend(_split_params(source.get(key)))
+        params: List[str] = _dedupe_params(raw_values)
+        if params:
+            if level != _PARAM_LEVEL_PARAM:
+                logger.info("资质范围审核：检测参数缺失，参数取自「%s」兜底（共 %d 条）", level, len(params))
+            return params, level
+    return [], _PARAM_LEVEL_NONE
 
 
 def _item_hint(report_data: Dict[str, Any], cover_data: Dict[str, Any],

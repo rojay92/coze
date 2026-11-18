@@ -46,6 +46,7 @@ _COVER_FIELDS: tuple = (
     "testDate",
     "detectionDate",
     "archivesName",
+    "contentName",
     "issueDate",
     "testUnit",
     "testCategory",
