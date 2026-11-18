@@ -32,7 +32,7 @@ def rpt_instrument_assemble_node(
 ) -> RptInstrumentAssembleOutput:
     """
     title: 报告仪器数据组装
-    desc: 从报告结构化数据（reportData）中组装 LIMS 仪器台账查询入参：checkDate 取报告检测日期（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期，归一为 YYYY-MM-DD，解析不出为空串）；equipmentCodes 取报告仪器清单中的仪器编号（兼容 no/equipmentNo/instrument_id，按出现顺序去重，无编号项忽略）；equipmentList 同时保留每台仪器的编号与名称（[{name,no}]，按编号去重保序、仅含有编号项），供仪器获取(LIMS)节点做「报告侧名称优先、LIMS 台账名称兜底」的名称来源。本节点不调用大模型、不访问 LIMS，仅做纯数据组装；checkDate 与并行的「报告标准数据组装」同源同规则，全局状态该字段声明了非空优先 reducer，并行写入不冲突。
+    desc: 从报告结构化数据（reportData）中组装 LIMS 仪器台账查询入参：checkDate 取报告检测日期（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期，归一为 YYYY-MM-DD，解析不出为空串）；equipmentCodes 取报告仪器清单中的仪器编号（兼容 no/equipmentNo/instrument_id，按出现顺序去重，无编号项忽略）；equipmentList 同时保留每台仪器的编号与名称（[{name,no}]，有编号项按编号去重保序，无编号项按名称去重后保留、no 为空串），供仪器获取(LIMS)节点做「报告侧名称优先、LIMS 台账名称兜底」的名称来源。本节点不调用大模型、不访问 LIMS，仅做纯数据组装；checkDate 与并行的「报告标准数据组装」同源同规则，全局状态该字段声明了非空优先 reducer，并行写入不冲突。
     """
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
     check_date: str = pick_check_date(report_data)

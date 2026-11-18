@@ -31,7 +31,7 @@ def _monkey_lims(monkeypatch: Any, records: List[Dict[str, Any]], status: str = 
 
 
 def test_assemble_outputs_equipment_list_with_name(monkeypatch: Any) -> None:
-    """报告仪器数据组装：除编号外同时输出 equipmentList（编号+名称，去重保序、无编号项忽略）"""
+    """报告仪器数据组装：equipmentList 含编号+名称，有编号项按编号去重，无编号项按名称保留"""
     out = rpt_instrument_assemble_node(
         RptInstrumentAssembleInput(
             reportData={
@@ -51,7 +51,44 @@ def test_assemble_outputs_equipment_list_with_name(monkeypatch: Any) -> None:
     assert out.equipmentList == [
         {"name": "微机控制电液伺服万能试验机", "no": "ZDJC-3690"},
         {"name": "数显游标卡尺", "no": "ZJDC-3738"},
+        {"name": "无编号仪器", "no": ""},
     ]
+
+
+def test_no_code_equipment_row_shown_without_affecting_status(monkeypatch: Any) -> None:
+    """无编号仪器（如地质锤）：出一行提示明细，subStatus 空、不计入不通过"""
+    _monkey_lims(
+        monkeypatch,
+        [
+            {"equipmentCode": "ZDJC-2957", "equipmentName": "地质雷达", "measureStatus": "有效"},
+            {"equipmentCode": "ZDJC-F064", "equipmentName": "地质罗盘", "measureStatus": "有效"},
+        ],
+    )
+    out = lims_fetch_instrument_node(
+        LimsFetchInstrumentInput(
+            checkDate="2026-11-06",
+            equipmentCodes=["ZDJC-2957", "ZDJC-F064"],
+            equipmentList=[
+                {"name": "地质雷达", "no": "ZDJC-2957"},
+                {"name": "地质罗盘", "no": "ZDJC-F064"},
+                {"name": "地质锤", "no": ""},
+            ],
+        ),
+        None,
+        _DummyRuntime(),
+    )
+    payload = _payload(out.rptDevAudit)
+    rows = payload["details"]
+    assert payload["status"] == "通过"
+    assert [row["reviewContent"] for row in rows] == [
+        "地质雷达（ZDJC-2957）",
+        "地质罗盘（ZDJC-F064）",
+        "地质锤（报告未提供唯一性编号）",
+    ]
+    no_code_row = rows[-1]
+    assert no_code_row["subStatus"] == ""
+    assert no_code_row["index"] == 3
+    assert "无法查询 LIMS 台账" in no_code_row["summary"]
 
 
 def test_report_name_wins_and_ledger_name_noted(monkeypatch: Any) -> None:

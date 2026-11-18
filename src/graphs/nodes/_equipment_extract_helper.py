@@ -176,14 +176,41 @@ def to_equipment_codes(items: List[Dict[str, str]]) -> List[str]:
     return codes
 
 
+_NAME_PLACEHOLDER_RE = re.compile(r"^(?:无|未提供|暂无|不详|—|-|/|／|\\)+$")
+
+
+def _is_placeholder_name(name: str) -> bool:
+    """名称是占位符（无 / 未提供 / 横线等）时不作为仪器名称保留"""
+    text = (name or "").strip()
+    return bool(_NAME_PLACEHOLDER_RE.match(text))
+
+
 def to_equipment_list(items: List[Dict[str, str]]) -> List[Dict[str, str]]:
-    """整理为下游汇聚节点使用的仪器清单明细（仅保留有编号项）"""
+    """整理为下游汇聚节点使用的仪器清单明细
+
+    有编号项按编号去重保序；无编号项（如「地质锤」编号为 `/`）按名称去重后保留，
+    no 置空串，供仪器有效性审核出「无编号」提示行；LIMS 查询编号仍由
+    to_equipment_codes 过滤，不受影响。
+    """
     out: List[Dict[str, str]] = []
+    seen_codes: set[str] = set()
+    seen_names: set[str] = set()
     for item in items:
-        code = normalize_code(str(item.get("no") or ""))
-        if not code:
+        name: str = str(item.get("name") or "").strip()
+        code: str = normalize_code(str(item.get("no") or ""))
+        if code:
+            if code in seen_codes:
+                continue
+            seen_codes.add(code)
+            out.append({"name": name, "no": code})
             continue
-        out.append({"name": str(item.get("name") or ""), "no": code})
+        if not name or _is_placeholder_name(name):
+            continue
+        name_key: str = _norm_name(name)
+        if not name_key or name_key in seen_names:
+            continue
+        seen_names.add(name_key)
+        out.append({"name": name, "no": ""})
     return out
 
 

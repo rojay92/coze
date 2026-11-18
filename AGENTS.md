@@ -1543,7 +1543,7 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 
 - **问题现象**：报告「五、探测设备 / 表5-1 仪器设备投入一览表」的地质雷达（ZDJC-2957）、地质罗盘（ZDJC-F064）、地质锤（无编号）未进入 `reportData.equipment`，下游 LIMS 入参 `equipmentCodes=[]`。生产日志定位：`表格结构化：网格字段 0 个（来源=none）` + `候选表 385 字符`（无 `[equipment]` 行）+ `原文 14116 → 片段 6458`，即「网格候选」和「锚点片段」两条通道同时失手。
 - **实现 1（表格网格回退）**：`_layout_extract_helper._fields_from_pdf_grid` 改为**逐页**先跑 `find_tables(strategy="lines")`，该页无有效网格时回退 `strategy="text"`；新增 `_iter_page_grids(page, strategy)` 与 `_usable_text_grid(rows)`（≥2 行、≥2 列，且首行表头命中 `_TEXT_TABLE_LABEL_HINTS` 中的标签词才采纳），避免无框线 PDF 整篇 `tables=[]`，同时抑制 text 策略把正文段落误判成表格。日志新增「表格识别策略：lines 命中 N 页，text 回退命中 M 页」。
-- **实现 2（锚点扩页）**：`_anchor_helper` 新增锚点类别 `equipment_table`（`仪器设备投入一览表` / `探测设备` / `表N-M 仪器设备` / `唯一性编号`），命中后按 `line_pages` **整页扩窗**（当前页 + 紧邻且非新章节开头的下一页）；`instrument` 锚点补充 `(仪器|设备)(投入|配备|使用)` 与「唯一性编号」。片段预算裁剪改为**优先保留 `equipment_table` 页块**（先占 `anchor_chars*0.6`，其余锚点按页轮转分剩余预算），避免设备页被其他锚点挤掉。
+- **实现 2（锚点扩页）**：`_anchor_helper` 新增锚点类别 `equipment_table`（`仪器设备投入一览表` / `探测设备` / `表N-M 仪器设备` / `唯一性编号`），命中后按 `line_pages` **整页扩窗**（当前页 + 紧邻且非新章节开头的下一页）；`instrument` 锚点补充 `(仪器|设备)(投入|配备|清单)` 与「唯一性编号」。片段预算裁剪改为**优先保留 `equipment_table` 页块**（先占 `anchor_chars*0.6`，其余锚点按页轮转分剩余预算），避免设备页被其他锚点挤掉。
 - **实现 3（equipment 兜底与表格行入模）**：
   1. `_field_assembler._build_equipment_from_text()`：在「仪器设备/设备名称/唯一性编号」表头区域内，按「序号行 → 名称行 → … → 编号行」顺序还原仪器行，兼容单元格逐行（PDF 文本层）与 `a | b | c` 同行两种形态；无编号仪器（唯一性编号为 `/`、`—`、`无`）也产出候选（`no` 为空）；`build_candidates` 用 `_merge_equipment` 与网格结果按编号/名称去重合并（网格优先）。表头进入条件收紧为「仪器设备/设备名称/投入一览表」等明确信号，`唯一性编号` 单独成行时须前 4 行内有仪器/型号上下文（`_has_equipment_context`），避免把人员表的「唯一性编号」列当成仪器表。
   2. `_equipment_extract_helper.normalize_code` 把 `/`、`／`、`\\`、`—`、`无` 统一归一为空串（不再被当作仪器编号进入 LIMS 查询）。
@@ -1552,3 +1552,10 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
   5. `apply_evidence` 对数组字段（`STRUCTURED_ARRAY_FIELDS`）的候选编号只做存在性校验、不参与字段回填，消除 `equipment 引用的 E5,E6,E7 不存在` 误告警。
 - **测试**：新增 `src/tests/test_equipment_text_fallback.py`（单元格逐行 → 3 台仪器含无编号地质锤；1.4w 字中段表格 → 片段含 `ZDJC-2957`；`_usable_text_grid` 采纳/拒绝；`lines` 空 → `text` 回退调用；表头误配收口）。`pytest src/tests` **833 项全通过**；节点级实跑（真实提示词 + 真实模型）输出 `[{"name":"地质雷达","no":"ZDJC-2957"},{"name":"地质罗盘","no":"ZDJC-F064"},{"name":"地质锤","no":""}]`，`to_equipment_codes` 得 `["ZDJC-2957","ZDJC-F064"]`（地质锤按口径不进 LIMS）；`test_run`（`assets/mock/test_report.pdf`）全链路跑通，`InvalidRpt=正常`、报告侧审核正常产出，新增 `reportTableRows` 入参与模板变量未破坏编排。
 - **未完成/限制**：BTL-SDX002-260048 原始 PDF 的签名下载链接已过期、库中 `report_text` 未留存，无法原样重放；改用「与截图完全一致的表格版式」做同构回归 + 真实模型节点级验证。建议下次生产跑该报告时复核对账。
+
+### 无编号仪器进入「仪器有效性审核」明细（口径调整）
+- **背景**：`to_equipment_list` 原口径「仅保留有编号项」，导致地质锤（唯一性编号 `/`）虽已进入 `reportData.equipment`，但 `equipmentList/equipmentCodes` 均无它，`rptDevAudit.details` 以编号为主键逐台出行，因此审核结果里始终看不到该仪器。
+- **实现 1**：`_equipment_extract_helper.to_equipment_list` 改为「有编号项按编号去重保序 + 无编号项按名称去重后保留（`no=""`）」，并过滤占位符名称（`无/未提供/暂无/—` 等，`_is_placeholder_name`）；`to_equipment_codes` 仍只输出有编号项，LIMS 查询入参不受影响。
+- **实现 2**：`lims_fetch_instrument_node` 新增 `_detail_row_no_code`，`_build_details/_build_payload` 增加 `equipment_items` 入参并按 `equipmentList` 顺序逐台出行：无编号项出一行 `reviewContent="名称（报告未提供唯一性编号）"`、`subStatus=""`、`summary="报告未提供唯一性编号，无法查询 LIMS 台账，建议人工核实"`；`_overall_status` 不把空结论计为不通过；`_log_summary` 追加「其中无编号仪器 N 台（未参与有效性判定）」。
+- **实现 3**：`state.py` 中 `equipmentList` 三处字段描述、`rpt_instrument_assemble_node` 节点说明同步更新为「含无编号项（no 为空串）」。`summary_audit_node._parse_dev_audit` 只采集 `subStatus=无效` 的行，提示行不影响汇总结论。
+- **测试**：`test_instrument_name_priority.py` 更新组装期望（`equipmentList` 含 `{"name":"无编号仪器","no":""}`），新增 `test_no_code_equipment_row_shown_without_affecting_status`（地质雷达/罗盘/地质锤 → 3 行明细、status=通过、地质锤行 subStatus 为空且 summary 含「无法查询 LIMS 台账」）。`pytest src/tests` **834 项全通过**。

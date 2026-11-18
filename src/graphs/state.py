@@ -137,7 +137,7 @@ class GlobalState(BaseModel):
 
     checkDate: Annotated[str, _prefer_non_empty_text] = Field(default="", description="检测日期（规范化 YYYY-MM-DD）：报告仪器数据组装与报告标准数据组装并行按「detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期」取值链从 reportData 归一写入（通道声明 reducer，非空优先、可安全并行），原始记录侧抽取汇聚节点写入的值可作兜底；仪器获取(LIMS)与标准数据获取(LIMS)节点共用")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（由报告仪器数据组装节点从 reportData.equipment 提取，按出现顺序去重），仪器获取(LIMS)节点输入")
-    equipmentList: List[Dict[str, str]] = Field(default=[], description="报告侧仪器清单（由报告仪器数据组装节点产出，每项 {name 仪器名称, no 仪器编号}，按编号去重保序、仅含有编号项）：供仪器获取(LIMS)节点把「仪器名称（仪器编号）」中的名称改为「报告侧名称优先、LIMS 台账名称兜底」，为空时该节点退化为「仅用 LIMS 台账名称」（与旧行为一致）")
+    equipmentList: List[Dict[str, str]] = Field(default=[], description="报告侧仪器清单（由报告仪器数据组装节点产出，每项 {name 仪器名称, no 仪器编号}，有编号项按编号去重保序，无编号项 no 为空串按名称去重保留）：供仪器获取(LIMS)节点把「仪器名称（仪器编号）」中的名称改为「报告侧名称优先、LIMS 台账名称兜底」，并为无编号项出提示行；为空时该节点退化为「仅用 LIMS 台账名称」（与旧行为一致）")
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段 → 候选值/页码/来源 + 预装配的人员、仪器、标准数组 + 覆盖率），供结构化抽取做「映射式」抽取")
@@ -582,7 +582,7 @@ class RptInstrumentAssembleOutput(BaseModel):
     """报告仪器数据组装节点输出"""
     checkDate: str = Field(default="", description="检测日期（取值链 detectionDate 检测日期 → detectionStartDate 检测开始日期 → testDate 试验日期，归一为 YYYY-MM-DD，无法解析为空串），供仪器获取(LIMS)查询台账；GlobalState.checkDate 声明了 reducer（非空优先），与报告标准数据组装并行写入不冲突")
     equipmentCodes: List[str] = Field(default=[], description="仪器编号列表（报告仪器清单按出现顺序去重，无编号项忽略），供仪器获取(LIMS)查询台账")
-    equipmentList: List[Dict[str, str]] = Field(default=[], description="报告侧仪器清单（每项 {name 仪器名称, no 仪器编号}，按编号去重保序、仅含有编号项，名称已裁掉首尾孤立括号），供仪器获取(LIMS)节点做「仪器名称（仪器编号）」的名称来源：报告名称优先、LIMS 台账名称兜底")
+    equipmentList: List[Dict[str, str]] = Field(default=[], description="报告侧仪器清单（每项 {name 仪器名称, no 仪器编号}，有编号项按编号去重保序，无编号项 no 为空串按名称去重保留，名称已裁掉首尾孤立括号），供仪器获取(LIMS)节点做「仪器名称（仪器编号）」的名称来源：报告名称优先、LIMS 台账名称兜底；无编号项单独出提示行、不参与有效性判定")
 
 
 class RptInstrumentAuditInput(BaseModel):

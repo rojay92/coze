@@ -296,11 +296,24 @@ def _detail_row(
     }
 
 
+def _detail_row_no_code(name: str, index: int, check_date: str) -> Dict[str, Any]:
+    """无唯一性编号的设备 → 一条提示明细（不参与有效性判定）"""
+    return {
+        "index": index,
+        "reviewContent": f"{name}（报告未提供唯一性编号）",
+        "checkDate": check_date,
+        "validityDate": "",
+        "subStatus": _SUB_EMPTY,
+        "summary": "报告未提供唯一性编号，无法查询 LIMS 台账，建议人工核实",
+    }
+
+
 def _build_details(
     instruments: List[Dict[str, Any]],
     check_date: str,
     equipment_codes: List[str],
     report_names: Optional[Dict[str, str]] = None,
+    equipment_items: Optional[List[Dict[str, str]]] = None,
 ) -> List[Dict[str, Any]]:
     """把 LIMS 仪器台账转换为逐台明细（index 从 1 开始）
 
@@ -311,6 +324,8 @@ def _build_details(
       保证「部分设备缺数据」可见、不被静默丢弃；
     之后再追加 LIMS 多返回、不在清单内的设备（保持原有行为，名称只能用台账值）。
     report_names 为报告侧「编号→名称」映射，为空时退化为仅用 LIMS 台账名称（旧行为）。
+    equipment_items 为报告侧完整仪器清单（含无编号项）：无编号项单独出一行提示明细，
+    subStatus 为空结论、不计入不通过，保证「有名称但无编号」的仪器在审核结果中可见。
     """
     names: Dict[str, str] = report_names if isinstance(report_names, dict) else {}
     code_map: Dict[str, Dict[str, Any]] = {}
@@ -327,17 +342,37 @@ def _build_details(
         code_map[key] = record
         ordered_codes.append(key)
 
+    ordered_items: List[Dict[str, str]] = []
+    if isinstance(equipment_items, list) and equipment_items:
+        for item in equipment_items:
+            if isinstance(item, dict):
+                ordered_items.append(
+                    {"name": str(item.get("name") or ""), "no": str(item.get("no") or "")}
+                )
+    else:
+        ordered_items = [{"name": "", "no": str(code)} for code in equipment_codes]
+
     details: List[Dict[str, Any]] = []
     seen_keys: set[str] = set()
-    for code in equipment_codes:
+    seen_names: set[str] = set()
+    for item in ordered_items:
+        code: str = str(item.get("no") or "").strip()
         key: str = _code_key(code)
-        if not key or key in seen_keys:
+        if key:
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            record: Dict[str, Any] = code_map.get(key, {})
+            details.append(_detail_row(record, code, len(details) + 1, check_date, names.get(key, "")))
             continue
-        seen_keys.add(key)
-        record: Dict[str, Any] = code_map.get(key, {})
-        details.append(
-            _detail_row(record, str(code).strip(), len(details) + 1, check_date, names.get(key, ""))
-        )
+        name: str = strip_dangling_brackets(_text(item.get("name") or ""))
+        if not name or _plain(name) in _NAME_PLACEHOLDER_SET:
+            continue
+        name_key: str = _plain(name)
+        if name_key in seen_names:
+            continue
+        seen_names.add(name_key)
+        details.append(_detail_row_no_code(name, len(details) + 1, check_date))
     for key in ordered_codes:
         if key in seen_keys:
             continue
@@ -372,6 +407,11 @@ def _log_summary(
             f"共核对 {len(details)} 台仪器，有效 {valid_count} 台、无效 {invalid_count} 台、"
             f"未取得检定状态 {empty_count} 台"
         )
+        no_code_count: int = sum(
+            1 for row in details if "报告未提供唯一性编号" in str(row.get("summary", "") or "")
+        )
+        if no_code_count:
+            summary = f"{summary}；其中无编号仪器 {no_code_count} 台（未参与有效性判定）"
         if invalid_count:
             labels: List[str] = [
                 str(row.get("reviewContent", "") or "").strip()
@@ -394,9 +434,12 @@ def _build_payload(
     instruments: List[Dict[str, Any]],
     equipment_codes: List[str],
     report_names: Optional[Dict[str, str]] = None,
+    equipment_items: Optional[List[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     """把 LIMS 取数结果组装为 rptDevAudit（仅 label + status + details，一项设备一条明细）"""
-    details: List[Dict[str, Any]] = _build_details(instruments, check_date, equipment_codes, report_names)
+    details: List[Dict[str, Any]] = _build_details(
+        instruments, check_date, equipment_codes, report_names, equipment_items
+    )
     return {
         "label": _LABEL,
         "status": _overall_status(details),
@@ -435,11 +478,15 @@ def lims_fetch_instrument_node(
     lims_status: str = str(detail.get("status") or "empty")
     message: str = str(detail.get("message") or "")
 
+    equipment_items: List[Dict[str, str]] = [
+        item for item in (state.equipmentList or []) if isinstance(item, dict)
+    ]
     payload: Dict[str, Any] = _build_payload(
         check_date=check_date,
         instruments=instruments,
         equipment_codes=equipment_codes,
         report_names=report_names,
+        equipment_items=equipment_items,
     )
     raw_details: Any = payload.get("details")
     payload_details: List[Dict[str, Any]] = (
