@@ -104,6 +104,35 @@ def _fill_authoritative_numbers(report_data: dict, numbers: Dict[str, str]) -> d
     return merged
 
 
+def _merge_numbers_by_priority(state: ReportExtractGroupInput) -> "tuple[Dict[str, str], Dict[str, str]]":
+    """按「编号抽取 > 封面 > 报告基础数据」优先级合并四类编号
+
+    编号抽取节点为空时用封面 coverData 兜底（封面「标签:值」正则能抽到、编号抽取链路漏抽的场景），
+    封面也没有时用报告基础数据抽取（正文）的同名字段兜底；只填空、不覆盖，冲突留痕不阻断流程。
+    返回 (合并后的四类编号, 每个编号的实际来源)。
+    """
+    cover: Dict[str, Any] = state.coverData if isinstance(state.coverData, dict) else {}
+    cover_usable: bool = bool(cover.get("isCover"))
+    report: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
+    merged: Dict[str, str] = {}
+    sources: Dict[str, str] = {}
+    for key in _NUMBER_KEYS:
+        primary: str = str(getattr(state, key, "") or "").strip()
+        cover_value: str = str(cover.get(key) or "").strip() if cover_usable else ""
+        report_value: str = str(report.get(key) or "").strip()
+        if primary:
+            merged[key], sources[key] = primary, "编号抽取"
+        elif cover_value:
+            merged[key], sources[key] = cover_value, "封面"
+            logger.warning("编号抽取为空，按优先级用封面兜底 %s=%s", key, cover_value)
+        elif report_value:
+            merged[key], sources[key] = report_value, "报告基础数据"
+            logger.warning("编号抽取与封面均未取到，按优先级用报告基础数据兜底 %s=%s", key, report_value)
+        else:
+            merged[key], sources[key] = "", "无"
+    return merged, sources
+
+
 def _merge_cover_into_report(report_data: dict, cover_data: dict) -> dict:
     """把封面中明确存在、且报告侧为空的字段回填到报告结构化数据"""
     merged: Dict[str, Any] = dict(report_data) if isinstance(report_data, dict) else {}
@@ -131,20 +160,33 @@ def report_extract_group_node(
 ) -> ReportExtractGroupOutput:
     """
     title: 报告侧抽取汇聚
-    desc: 报告侧三条并行分支（报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取）的汇聚节点。先把编号抽取产出的统一变量（报告编号/委托编号/任务编号/样品编号）权威回填覆盖报告结构化数据中的暂定值并重建 numberDetail，再把封面抽取结果中报告侧缺失的基础字段（工程名称、委托单位、样品信息、检测类别、签发日期、检测单位等）回填；最后与原始记录侧汇聚节点一起进入委托单获取节点。封面抽取失败或无封面时原样透传，不阻断流程。
+    desc: 报告侧三条并行分支（报告编号抽取 ∥ 报告基础数据抽取 ∥ 报告封面抽取）的汇聚节点。先按「编号抽取 > 封面 > 报告基础数据」优先级合并四类编号（报告编号/委托编号/任务编号/样品编号）：编号抽取为空时用封面兜底、封面也没有时用报告基础数据兜底，并把合并结果统一回写 reportNo/entrustNo/taskNo/sampleNo 与 reportNoData，避免「封面抽到了编号、编号抽取与合规审核却为空」的链路断层；随后用合并后的编号权威回填覆盖报告结构化数据中的暂定值并重建 numberDetail，再把封面抽取结果中报告侧缺失的基础字段（工程名称、委托单位、样品信息、检测类别、签发日期、检测单位等）回填；最后与原始记录侧汇聚节点一起进入委托单获取节点。封面抽取失败或无封面时原样透传，不阻断流程。
     """
-    numbers: Dict[str, str] = {
-        "reportNo": state.reportNo,
-        "entrustNo": state.entrustNo,
-        "taskNo": state.taskNo,
-        "sampleNo": state.sampleNo,
+    merged_numbers: Dict[str, str] = {}
+    number_sources: Dict[str, str] = {}
+    merged_numbers, number_sources = _merge_numbers_by_priority(state)
+    # reportData 的编号权威回填仍只用「编号抽取节点」的值（保持既有契约：编号抽取为空时不重建 numberDetail）；
+    # 封面/正文兜底值只用于对外的四类编号与 reportNoData，避免改动报告结构化数据的既有口径。
+    primary_numbers: Dict[str, str] = {
+        key: str(getattr(state, key, "") or "").strip() for key in _NUMBER_KEYS
     }
-    authoritative_merged: Dict[str, Any] = _fill_authoritative_numbers(state.reportData, numbers)
+    authoritative_merged: Dict[str, Any] = _fill_authoritative_numbers(state.reportData, primary_numbers)
     merged_report: Dict[str, Any] = _merge_cover_into_report(authoritative_merged, state.coverData)
+    # 编号来源留痕：仅记录非「编号抽取」的兜底来源，便于排查「编号到底取自哪里」
+    fallback_sources: Dict[str, str] = {
+        key: source for key, source in number_sources.items() if source in ("封面", "报告基础数据")
+    }
+    if fallback_sources:
+        merged_report["numberSources"] = fallback_sources
     invalid_rpt: str = _judge_invalid_rpt(state.reportText, merged_report, bool(state.reportfiles))
     return ReportExtractGroupOutput(
         reportData=merged_report,
         coverData=state.coverData if isinstance(state.coverData, dict) else {},
+        reportNo=merged_numbers.get("reportNo", ""),
+        entrustNo=merged_numbers.get("entrustNo", ""),
+        taskNo=merged_numbers.get("taskNo", ""),
+        sampleNo=merged_numbers.get("sampleNo", ""),
+        reportNoData=dict(merged_numbers),
         ok=True,
         InvalidRpt=invalid_rpt,
     )

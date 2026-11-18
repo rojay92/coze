@@ -12,6 +12,7 @@ from graphs.state import NumberExtractInput, NumberExtractOutput
 from graphs.nodes._llm_helper import call_review_llm, safe_call_review_llm
 from graphs.nodes._audit_utils import clip_for_llm
 from graphs.nodes._anchor_helper import MAX_ANCHOR_CHARS, MIN_ANCHOR_CHARS, anchor_stats, build_anchor_text
+from graphs.nodes._cover_detect_helper import head_block
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,15 @@ _NUMBER_LABEL_PATTERNS: Dict[str, tuple] = {
     # 「原文未标注」，从而整段编号抽取直接跳过模型（0 token），永远抽不到任务单号
     "taskNo": ("任务编号", "任务书编号", "检测任务编号", "任务单号", "任务单编号", "任务号"),
     "sampleNo": ("样品编号", "样品编码", "样品号"),
+}
+# 文首标题块（封面区）规则兜底：封面抽取节点用「标签:值」正则能从文首块取到报告编号，
+# 编号抽取侧此前只有「候选表 + 锚点窗口模型」两路，遇到封面标签与值分行/跨列时会整条漏抽。
+# 这里复用封面节点的文首块截取口径（head_block），补一层确定性兜底：候选表 > 文首块 > 模型。
+_HEAD_NUMBER_RES: Dict[str, "re.Pattern[str]"] = {
+    "reportNo": re.compile(r"(?:报告编号|报告编码|检测报告编号|检验报告编号)\s*[:：]\s*([^\s，,；;]{2,40})"),
+    "entrustNo": re.compile(r"(?:委托单号|委托编号|委托单编号|委托书编号|委托方编号)\s*[:：]\s*([^\s，,；;]{2,40})"),
+    "taskNo": re.compile(r"(?:任务单号|任务编号|任务单编号|任务书编号|检测任务编号)\s*[:：]\s*([^\s，,；;]{2,40})"),
+    "sampleNo": re.compile(r"(?:样品编号|样品编码|样品号)\s*[:：]\s*([^\s，,；;]{2,40})"),
 }
 _REPORT_NO_PREFIX_RE = re.compile(
     r"^(报告编号|报告号|报告\s*no\.?|证书编号|检测报告编号|编号)\s*[:：]?\s*",
@@ -156,6 +166,26 @@ def _number_label_present(text: str, key: str) -> bool:
     return any(label in text for label in _NUMBER_LABEL_PATTERNS.get(key, ()))
 
 
+def _head_number_values(report_text: str) -> Dict[str, str]:
+    """从文首标题块（封面区）按「标签:值」规则抽取四类编号，作为候选表之外的确定性兜底
+
+    与封面抽取节点同源口径（复用 head_block 的文首块截取规则），只认「标签:值」结构，
+    不做任何字符替换；取不到就不返回，交由模型兜底，避免编造。
+    """
+    block: str = head_block(report_text if isinstance(report_text, str) else "")
+    if not block:
+        return {}
+    values: Dict[str, str] = {}
+    for key, pattern in _HEAD_NUMBER_RES.items():
+        matched = pattern.search(block)
+        if not matched:
+            continue
+        value: str = (matched.group(1) or "").strip()
+        if value and len(value) <= MAX_NUMBER_VALUE_LEN:
+            values[key] = value
+    return values
+
+
 def _candidates_to_number_data(candidate_numbers: Dict[str, List[str]]) -> dict:
     """把候选表编号转换为统一的编号数据结构（context 标注来源，便于回溯）"""
     return {
@@ -189,7 +219,7 @@ def number_extract_node(
 ) -> NumberExtractOutput:
     """
     title: 报告编号抽取
-    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号；对报告编号做归一化去重，若存在多个不同值则置 reportNoConflict=True 并输出候选列表（不中断流程，供汇总阶段提示人工确认）；否则输出首个报告编号，找不到返回空字符串，禁止编造
+    desc: 从报告全文中抽取报告编号、委托编号、任务编号、样品编号四类编号；取值顺序为「上游候选表确定性解析 → 文首标题块（封面区）规则兜底 → 锚点窗口大模型兜底」，候选表与文首块已命中的类别不再送模型（0 token）；对报告编号做归一化去重，若存在多个不同值则置 reportNoConflict=True 并输出候选列表（不中断流程，供汇总阶段提示人工确认）；否则输出首个报告编号，找不到返回空字符串，禁止编造
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -206,6 +236,19 @@ def number_extract_node(
     candidate_numbers: Dict[str, List[str]] = {
         key: _candidate_number_values(candidates, key) for key in NUMBER_KEYS
     }
+    # 候补顺序（方案2）：编号抽取自身候选表 > 文首标题块（封面区）规则 > 模型锚点兜底。
+    # 候选表命中优先；候选表没解析到该类编号时，用文首块「标签:值」正则补（与封面节点同源），
+    # 仍没有才交给模型——避免「封面能抽到、编号抽取为空」的链路断层。
+    head_numbers: Dict[str, str] = _head_number_values(report_text)
+    deterministic_numbers: Dict[str, List[str]] = {}
+    for key in NUMBER_KEYS:
+        key_values: List[str] = list(candidate_numbers.get(key) or [])
+        head_value: str = head_numbers.get(key, "")
+        if not key_values and head_value:
+            key_values = [head_value]
+            logger.info("编号抽取文首块兜底命中 %s=%s（候选表未解析到）", key, head_value)
+        deterministic_numbers[key] = key_values
+    candidate_numbers = deterministic_numbers
     covered_keys: List[str] = [key for key in NUMBER_KEYS if candidate_numbers.get(key)]
     # 已定论类别：候选表已命中，或原文根本不存在该类编号的标签（真实未标注，无需请模型猜）
     label_keys: List[str] = [key for key in NUMBER_KEYS if _number_label_present(report_text, key)]

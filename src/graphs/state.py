@@ -824,6 +824,11 @@ class ReportExtractGroupOutput(BaseModel):
     """报告侧抽取汇聚节点输出"""
     reportData: dict = Field(default={}, description="编号权威回填 + 封面缺失字段回填后的报告结构化数据")
     coverData: dict = Field(default={}, description="报告封面抽取结果（透传）")
+    reportNo: str = Field(default="", description="合并后的报告编号：优先级「编号抽取 > 封面 > 报告基础数据」，供编号合规审核/印章取数/LIMS 封面取数统一使用")
+    entrustNo: str = Field(default="", description="合并后的委托编号（优先级同上）")
+    taskNo: str = Field(default="", description="合并后的任务编号（优先级同上）")
+    sampleNo: str = Field(default="", description="合并后的样品编号（优先级同上）")
+    reportNoData: dict = Field(default={}, description="合并后的报告侧编号对象（reportNo/entrustNo/taskNo/sampleNo，覆盖编号抽取节点的空值，来源为编号抽取/封面/报告基础数据）")
     numberConflict: dict = Field(default={}, description="编号口径冲突：{reportNo: {cover, text, message}}，封面与正文报告编号归一化后不一致时置位，供汇总阶段提示人工确认")
     ok: bool = Field(default=True, description="汇聚通过标记")
     InvalidRpt: str = Field(default="", description="报告有效性标记（JSON 字符串，status：0=正常 / 1=未获取到报告文件 / 2=报告文件无效）：{\"status\":\"0\",\"message\":\"正常\"} 报告正常；{\"status\":\"1\",\"message\":\"未获取到报告文件\"} 未传报告文件；{\"status\":\"2\",\"message\":\"报告文件无效\"} 无可读正文 / 内容不足。由报告侧抽取汇聚节点统一产出，为唯一权威判定")
