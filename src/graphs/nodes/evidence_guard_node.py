@@ -44,6 +44,19 @@ SOURCES: Tuple[Tuple[str, str], ...] = (
     ("rptDataAudit", "报告结果一致性审核"),
 )
 
+# 参与全文聚类复核（R5/R6）的「一致性类」维度白名单。
+# 聚类复核解决的是「同一字段全文应一致、却被误报不一致」的假阳性，只属于一致性维度的工具；
+# 报告编号/原始记录编号（rptNoAudit/originNoAudit）判的是编码规则（长度/位数/段位），
+# 编号在全文/页眉必然只有一个取值，「唯一簇」不能反证结论不成立，因此默认不参与聚类
+# （线上实例：报告编号长度不合规被聚类规则误驳回）。默认拒绝 + 显式白名单，新增维度不会被动继承。
+CLUSTER_SOURCES: Tuple[str, ...] = (
+    "rptContentAudit",
+    "rptContextAudit",
+    "rptCoverAudit",
+    "originContextAudit",
+    "rptDataAudit",
+)
+
 # 聚类字段上限（全文切页成本随字段数线性增长，限制在 4 个以内）
 MAX_CLUSTER_FIELDS = 4
 
@@ -95,9 +108,15 @@ def _load_payload(raw: Any) -> Dict[str, Any]:
 
 
 def _collect_cluster_fields(raw_list: List[Tuple[str, str, str]]) -> List[str]:
-    """从审核条目中收集「应全文一致」的字段（页眉/页脚/编号类）"""
+    """从审核条目中收集「应全文一致」的字段（页眉/页脚/编号类）
+
+    只统计白名单维度（CLUSTER_SOURCES）：编码规则维度（报告编号/原始记录编号）的字段名
+    虽含「编号」，但其结论是长度/段位类，不应进入聚类复核，也不应占用聚类字段配额。
+    """
     fields: List[str] = []
-    for _, _, raw in raw_list:
+    for field_name, _, raw in raw_list:
+        if field_name not in CLUSTER_SOURCES:
+            continue
         payload = _load_payload(raw)
         if not payload:
             continue
@@ -182,7 +201,11 @@ def evidence_guard_node(
     for default_field in ("页眉", "页脚"):
         if default_field not in cluster_fields and len(cluster_fields) < MAX_CLUSTER_FIELDS:
             cluster_fields.append(default_field)
-    clusters = build_clusters(report_text, cluster_fields)
+    # 没有一致性类维度需要复核聚类时，直接跳过全文切页（编码规则维度不消费聚类）
+    need_cluster: bool = any(field_name in CLUSTER_SOURCES for field_name, _, _ in raw_list)
+    clusters: Dict[str, Dict[str, Any]] = (
+        build_clusters(report_text, cluster_fields) if need_cluster else {}
+    )
 
     actions: List[Dict[str, Any]] = []
     total_stats = {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
@@ -192,7 +215,12 @@ def evidence_guard_node(
     origin_texts: List[str] = [text for _, text in read_origin_texts(state.originTexts)]
 
     def _guard_payload(field_name: str, label: str, raw: str) -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
-        """单份/分组两种形态统一复核：分组形态逐份复核后重组 fileItem"""
+        """单份/分组两种形态统一复核：分组形态逐份复核后重组 fileItem
+
+        维度级闸门：只有一致性类维度（CLUSTER_SOURCES）参与全文聚类复核，
+        编码规则维度（报告编号/原始记录编号）不参与，避免「唯一簇」误驳回编码不合规结论。
+        """
+        use_cluster: bool = field_name in CLUSTER_SOURCES
         if field_name == "rptDataAudit":
             # 该输出变量已是「扁平 details」契约，无需按文件分组重排
             return guard_result_audit_json(raw, report_text, origin_texts)
@@ -200,7 +228,7 @@ def evidence_guard_node(
             # 封面无「不一致」条目（含 LIMS 空结论场景）：原样透传，不改写一致/空结论明细
             return raw, [], {"total": 0, "kept": 0, "downgraded": 0, "rejected": 0}
         if not is_grouped_payload(raw):
-            return guard_audit_json(raw, label, clusters, report_text)
+            return guard_audit_json(raw, label, clusters, report_text, use_cluster=use_cluster)
 
         try:
             data: Dict[str, Any] = json.loads(raw)
@@ -214,7 +242,7 @@ def evidence_guard_node(
             }
             sub_raw_global: str = json.dumps(sub_payload_global, ensure_ascii=False)
             patched_global, acts_global, stats_global = guard_audit_json(
-                sub_raw_global, label, clusters, report_text
+                sub_raw_global, label, clusters, report_text, use_cluster=use_cluster
             )
             parsed_global: Dict[str, Any] = dict(sub_payload_global)
             try:
@@ -241,7 +269,9 @@ def evidence_guard_node(
                 if key not in ("fileIndex", "fileName", "itemStatus")
             }
             sub_raw: str = json.dumps(sub_payload, ensure_ascii=False)
-            patched, sub_actions, sub_stats = guard_audit_json(sub_raw, label, clusters, report_text)
+            patched, sub_actions, sub_stats = guard_audit_json(
+                sub_raw, label, clusters, report_text, use_cluster=use_cluster
+            )
             patched_data: Dict[str, Any] = {}
             try:
                 parsed: Any = json.loads(patched) if patched else {}

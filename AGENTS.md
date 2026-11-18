@@ -776,6 +776,8 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 
 ## 审核结论复核闸门（evidence_guard）——最小改动三项
 
+> **[适用范围铁律]** R5/R6「全文聚类」只适用于**一致性类维度**（`evidence_guard_node.CLUSTER_SOURCES` 白名单：`rptCoverAudit`/`rptContentAudit`/`rptContextAudit`/`originContextAudit`/`rptDataAudit`）。`rptNoAudit`/`originNoAudit` 等**编码规则维度**（判据是长度/段位/固定字符）不得参与聚类复核，否则「同一编号全文只有一个取值」必然把「编码不合规」误判成「假阳性」而驳回该条明细；条目级再用 `CODING_RULE_CLAIM_MARKERS` 做兜底闸门。详见「改动 3.1」。
+
 > 背景：线上审核结果出现 4 类「结论与依据断裂」的假阳性——① 两侧文本完全相同却判「错别字/不通过」；② 把「PDF 文本层读不到」当成「字段为空」；③ 把抽取串行噪声（`d层=0.12mm`、`竖向 3条，层`）判成原文语病；④ 摘要自述「与其他页一致、无格式错误」却判「不通过」。落地最小改动三件，不改动任何审核节点的抽取逻辑。
 
 ### 结构
@@ -816,6 +818,29 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - `extract_field_values(pages, field)`：报告编号类走 `报告编号[:：]值` 正则并做全文去重统计，页眉/页脚类按页首尾行取值；
 - `cluster_values()` 以**值 → 页列表**做频次聚类：**单簇 → `consistent=True`**，证明全文一致，直接驳回该字段上的「不一致/错别字」类条目并附「N 页一致」证据；**多簇 → 最大簇为主流值**，输出 `majority/outlier_pages`，把「主流值 vs 离群值」写进条款摘要作为 diff 证据；
 - 收益：不依赖外部标准值，天然免疫「基准值配错 / 变量同源渲染」导致的假阳性。
+
+#### 改动 3.1：聚类复核的适用范围收敛（编码规则维度不参与，2026-11-18）
+
+> 线上 case（run_id `4339b17a…`，报告 `BSLB545-GCS020-260001`）：编号抽取 4 个编号全中、`coding_audit` 也已判「报告编号长度不合规（21 位 vs 18/19 位）」，但页面上报告编号那一行消失、`guardStats` 出现 `驳回=1`。根因：R5/R6 全文聚类只做「字段名包含匹配」，把**编码格式类**结论当成「同一字段前后不一致」复核——报告编号在页眉逐页出现且只有 1 个取值簇，于是被判「不存在不一致」整条驳回。若某次只有报告编号不合规，会把维度结论从「不通过」误改为「通过」。
+
+修法（两层，互补）：
+
+| 层 | 位置 | 规则 |
+|---|---|---|
+| 维度级（主干） | `evidence_guard_node.CLUSTER_SOURCES` | **显式一致性维度白名单**（`rptCoverAudit`/`rptContentAudit`/`rptContextAudit`/`originContextAudit`/`rptDataAudit`）才参与 R5/R6；`rptNoAudit`/`originNoAudit` 等编码规则维度默认不参与（默认拒绝 + 显式白名单，新增维度漏配也不会复发）。同时 `_collect_cluster_fields` 只从白名单维度收集聚类字段，聚类字段数相应减少 |
+| 条目级（兜底） | `_evidence_guard_helper.CODING_RULE_CLAIM_MARKERS` | 条目 `field+summary` 命中 `位数/段位/应为数字/应为字母/固定字符/字符数/编码规则/长度应为/长度不合规/位应为` → 返回 `keep` + `RULE_CLUSTER_SKIP` 留痕，跳过聚类（白名单漏配时的第二道保险；刻意不用裸「长度」，避免误放行「长度不一致」这类一致性结论） |
+
+实现要点：`guard_item/guard_payload/guard_audit_json` 增加 `use_cluster: bool = True` 形参并逐层透传；`use_cluster=False` 时整段 R5/R6 不进入。
+
+回归口径（新增 `src/tests/test_evidence_guard_coding_cluster.py`，5 例）：
+
+| 场景 | 期望 |
+|---|---|
+| 线上 case：`rptNoAudit` 4 条（报告编号长度不合规 + 任务/样品段位不符 + 委托通过）+ 报告编号单簇 | `use_cluster=False` 后 4 条全保留、`rejected=0`，报告编号行仍在 |
+| 一致性维度（页眉报告编号被误报不一致）+ 单簇 | 仍 reject（白名单维度保留原能力） |
+| 编码类条目（「第23-24位应为数字」）走 `use_cluster=True` | 条目级闸门 keep + `RULE_CLUSTER_SKIP` 留痕，不被聚类驳回 |
+| 一致性语义条目（「与封面不一致」，无编码关键词） | 不属于编码类闸门，仍可被聚类复核 |
+| `use_cluster=True` + 多簇离群 | 保持原「主流值 vs 离群页」逻辑，不回归 |
 
 ### 改动 4：源头抑制（`format_audit_node._drop_unverifiable_language_items`）
 

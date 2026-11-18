@@ -51,6 +51,25 @@ RULE_EXTRACTION_NOISE = "R9_抽取串行失真"
 RULE_REWRITE_UNTRACEABLE = "R10_改写建议原文无依据"
 RULE_SIGNATURE_SLOT = "R11_签章栏位文本层不可判"
 RULE_FIELD_PLACEHOLDER = "R12_取值占位符不判缺失"
+RULE_CLUSTER_SKIP = "R5_编码规则类跳过聚类"
+
+# 「编码规则（长度/位数/段位/固定字符）」类结论的关键词：
+# 这类结论判的是编号本身是否符合编码规则，与「同一字段全文是否一致」无关。
+# 若套用全文聚类（R5/R6），「编号全文只有一个取值」必然命中「唯一簇」从而被误驳回
+# （线上实例：报告编号 BSLB545-GCS020-260001 长度不合规，因全文仅 1 个取值簇被驳回）。
+# 仅收录强特征词，避免把「编号长度不一致」这类一致性结论错误放过。
+CODING_RULE_CLAIM_MARKERS: Tuple[str, ...] = (
+    "位数",
+    "段位",
+    "位应为",
+    "应为数字",
+    "应为字母",
+    "固定字符",
+    "字符数",
+    "编码规则",
+    "长度应为",
+    "长度不合规",
+)
 
 # 签章类栏位关键词：内容为手写或图片，文本层为空不代表漏填/未签，
 # 据此产出的「字段缺失」条目一律不成立（连「待确认」都不保留）。
@@ -789,10 +808,21 @@ def _slim_action(item: Dict[str, Any], action: str, rule: str, reason: str, evid
     return record
 
 
+def _is_coding_rule_claim(item: Dict[str, Any], summary: str) -> bool:
+    """是否为「编码规则（长度/位数/段位/固定字符）」类结论
+
+    这类结论不能用全文聚类（R5/R6）做证据复核：同一编号在全文/页眉里必然只有一个取值，
+    「唯一簇」不等于「结论不成立」。作为维度白名单之外的条目级兜底闸门。
+    """
+    text: str = f"{item.get('field', '') or ''}{item.get('type', '') or ''}{summary}"
+    return any(marker in text for marker in CODING_RULE_CLAIM_MARKERS)
+
+
 def guard_item(
     item: Dict[str, Any],
     clusters: Dict[str, Dict[str, Any]],
     report_text: str = "",
+    use_cluster: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
     """复核单条审核结论
 
@@ -909,7 +939,23 @@ def guard_item(
         )
 
     # ---- R5/R6：全文聚类（唯一簇 → 通过；多簇 → 补离群证据）----
-    cluster_name, cluster = _match_cluster(item, clusters)
+    # 两道闸门，避免「编码规则类」结论被聚类误驳回：
+    # 闸门1（维度级，use_cluster）：调用方按维度白名单决定是否启用，编码规则维度直接不参与；
+    # 闸门2（条目级兜底）：结论语义属于长度/位数/段位/固定字符时，跳过聚类。
+    if not use_cluster:
+        cluster_name = ""
+        cluster: Dict[str, Any] = {}
+    elif _is_coding_rule_claim(item, summary):
+        # 保留条目，但留痕说明本轮跳过聚类（否则"编号全文只有 1 个取值"必然误判为假阳性）
+        return item, _slim_action(
+            item,
+            "keep",
+            RULE_CLUSTER_SKIP,
+            "编码规则类结论（长度/位数/段位/固定字符）不做全文聚类复核，避免「唯一簇即不存在不一致」误驳回",
+            {"summary": summary[:200]},
+        )
+    else:
+        cluster_name, cluster = _match_cluster(item, clusters)
     if cluster_name and not cluster.get("empty"):
         if cluster.get("consistent") is True:
             return {}, _slim_action(
@@ -1075,6 +1121,7 @@ def guard_payload(
     payload: Any,
     clusters: Dict[str, Dict[str, Any]],
     report_text: str = "",
+    use_cluster: bool = True,
 ) -> Tuple[Any, List[Dict[str, Any]], Dict[str, int]]:
     """复核单个审核结果对象，返回 (修正后对象, 留痕列表, 统计)
 
@@ -1090,7 +1137,9 @@ def guard_payload(
         if not dict_items:
             return payload, actions, stats
         wrapper: Dict[str, Any] = {"non_compliant_items": dict_items}
-        patched_wrapper, actions, stats = guard_payload(wrapper, clusters, report_text)
+        patched_wrapper, actions, stats = guard_payload(
+            wrapper, clusters, report_text, use_cluster=use_cluster
+        )
         return patched_wrapper.get("non_compliant_items", []), actions, stats
     if not isinstance(payload, dict):
         return payload, actions, stats
@@ -1112,7 +1161,7 @@ def guard_payload(
                 stats["kept"] += 1
                 kept.append(item)
                 continue
-            patched, action = guard_item(item, clusters, report_text)
+            patched, action = guard_item(item, clusters, report_text, use_cluster=use_cluster)
             if action:
                 actions.append(action)
                 if action.get("action") == "reject":
@@ -1150,6 +1199,7 @@ def guard_audit_json(
     source: str,
     clusters: Dict[str, Dict[str, Any]],
     report_text: str = "",
+    use_cluster: bool = True,
 ) -> Tuple[str, List[Dict[str, Any]], Dict[str, int]]:
     """复核 JSON 字符串形式的审核结果
 
@@ -1165,7 +1215,7 @@ def guard_audit_json(
     if not isinstance(payload, (dict, list)):
         return raw, [], stats
 
-    patched, actions, stats = guard_payload(payload, clusters, report_text)
+    patched, actions, stats = guard_payload(payload, clusters, report_text, use_cluster=use_cluster)
     # 未产生任何动作且结构未变 → 原样返回，避免无谓的重新序列化
     if not actions and patched == payload:
         return raw, [], stats
