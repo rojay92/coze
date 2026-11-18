@@ -14,6 +14,7 @@ from graphs.nodes._doc_text_cache import read_doc_text, read_doc_texts
 from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._anchor_helper import value_occurrence_excerpt
 from graphs.nodes._issue_merge_helper import merge_language_items
+from graphs.nodes._row_binding_guard import drop_cross_row_binding_items
 from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
@@ -537,6 +538,9 @@ def context_audit_node(
     items = _adjudicate_sequence_gap_items(items, quality, report_text)
     items = _downgrade_table_layout_items(items, quality, report_text, drop=True)
     items = _drop_page_rule_items(items, quality)
+    # 跨行错配守卫：表格相邻行/单元格的值（如「细度 ≥5.0」与「安定性 ≤5.0」）被模型当成
+    # 同一字段两处取值时，按「数值相同、仅比较符不同即非取值不一致」剔除，避免跨行误报
+    items = drop_cross_row_binding_items(items, report_text)
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")

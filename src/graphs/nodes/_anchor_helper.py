@@ -292,6 +292,24 @@ VALUE_EXCERPT_MAX_CHARS = 16000
 VALUE_MIN_LEN = 3
 # 单次参与检索的字段值数量上限
 VALUE_MAX_COUNT = 60
+# 整行扩展的长度闸门：单行超过该字符数时不做整行扩展（避免把整篇挤进一个窗口）
+LINE_EXPAND_MAX_CHARS = 600
+
+
+def _expand_span_to_lines(text: str, begin: int, end: int) -> Tuple[int, int]:
+    """把上下文窗口对齐到整行边界（行首 → 行尾）
+
+    表格类文本里「标签 + 值」常被换行/单元格分隔符拆开，若窗口从行中间切入，
+    模型会看到光秃秃的数值而看不到所属行标签，进而把相邻两行的值当成同一字段。
+    因此窗口向前回退到行首、向后延伸到行尾；单行过长时保持原窗口（成本闸门）。
+    """
+    line_begin: int = text.rfind("\n", 0, begin) + 1
+    line_end: int = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end
+    if line_end - line_begin > LINE_EXPAND_MAX_CHARS:
+        return begin, end
+    # 含行尾换行符，保证片段里保留行边界
+    return line_begin, min(len(text), line_end + 1)
 
 
 def value_occurrence_excerpt(
@@ -334,7 +352,9 @@ def value_occurrence_excerpt(
             pos: int = text.find(value, start)
             if pos < 0:
                 break
-            spans.append((max(0, pos - window), min(len(text), pos + len(value) + window)))
+            begin: int = max(0, pos - window)
+            end: int = min(len(text), pos + len(value) + window)
+            spans.append(_expand_span_to_lines(text, begin, end))
             start = pos + len(value)
     if not spans:
         return ""
@@ -359,8 +379,16 @@ def value_occurrence_excerpt(
             break
         if len(piece) > remain:
             piece = piece[:remain]
-        parts.append(f"[@{begin}]\n{piece}")
+        start_line: int = text.count("\n", 0, begin) + 1
+        end_line: int = text.count("\n", 0, end) + 1
+        parts.append(f"[行 {start_line}-{end_line}] [@{begin}]\n{piece}")
         used += len(piece)
     if not parts:
         return ""
-    return "===== 字段值出现窗口（同一字段取值是否一致请比对这些位置） =====\n" + "\n\n".join(parts)
+    return (
+        "===== 字段值出现窗口（同一字段取值是否一致请比对这些位置） =====\n"
+        "说明：窗口按整行截取，同一行内多个单元格以换行或竖线分隔；"
+        "标注了[行 N]的是原文行号。不同行的取值分属不同单元格/检测项目，"
+        "即使数值同形或仅比较符不同，也不得视为同一字段的两处取值。\n"
+        + "\n\n".join(parts)
+    )
