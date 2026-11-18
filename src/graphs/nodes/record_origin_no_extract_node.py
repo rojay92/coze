@@ -33,8 +33,8 @@ NUMBER_KEYS = ("originNo", "reportNo", "entrustNo", "taskNo", "sampleNo")
 NUMBER_LABELS: Dict[str, tuple] = {
     "originNo": ("原始记录编号", "记录编号"),
     "reportNo": ("报告编号",),
-    "entrustNo": ("委托编号", "委托单编号"),
-    "taskNo": ("任务编号",),
+    "entrustNo": ("委托编号", "委托单编号", "委托单号"),
+    "taskNo": ("任务编号", "任务单号", "任务单编号"),
     "sampleNo": ("样品编号",),
 }
 
