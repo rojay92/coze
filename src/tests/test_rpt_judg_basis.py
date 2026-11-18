@@ -119,8 +119,8 @@ def test_judg_same_basis_passes() -> None:
     rows = payload["details"]
     assert len(rows) == 1
     assert rows[0]["subStatus"] == "一致"
-    assert rows[0]["rptReviewValue"] == RPT_JUDG
-    assert rows[0]["originReviewValue"] == ORG_JUDG
+    assert "GB/T 50107-2010" in rows[0]["rptReviewValue"]
+    assert "GB/T 50107-2010" in rows[0]["originReviewValue"]
     assert rows[0]["summary"]
 
 
@@ -129,7 +129,7 @@ def test_judg_different_basis_fails() -> None:
     assert payload["itemStatus"] == "不通过"
     rows = payload["details"]
     assert all(row["subStatus"] == "不一致" for row in rows)
-    assert any("未引用" in row["summary"] for row in rows)
+    assert any("未标注" in row["summary"] for row in rows)
 
 
 def test_judg_version_diff_is_inconsistent() -> None:
@@ -139,14 +139,16 @@ def test_judg_version_diff_is_inconsistent() -> None:
 
 
 def test_judg_multi_values_expand_to_details() -> None:
-    """两侧多个判定依据逐条生成 details 明细"""
+    """以原始记录为主侧：原始记录缺的标准逐条列，报告多出的标准不判定"""
     payload = _judg_payload("GB 50026-2020；GB/T 50107-2010", "GB/T 50107-2010；GB 50204-2015")
     rows = payload["details"]
-    assert len(rows) == 3
-    assert [row["index"] for row in rows] == [1, 2, 3]
-    sub_status = sorted(row["subStatus"] for row in rows)
-    assert sub_status == ["一致", "不一致", "不一致"]
+    assert len(rows) == 1
+    assert rows[0]["subStatus"] == "不一致"
+    assert "GB 50204-2015" in rows[0]["originReviewValue"]
+    assert "未标注" in rows[0]["summary"]
     assert payload["itemStatus"] == "不通过"
+    # 报告侧多出的 GB 50026-2020 不进入明细、不影响结论
+    assert all("GB 50026-2020" not in row["rptReviewValue"] for row in rows)
 
 
 def test_judg_report_label_empty_counts_as_present() -> None:
@@ -155,7 +157,7 @@ def test_judg_report_label_empty_counts_as_present() -> None:
     assert payload["itemStatus"] == "不通过"
     rows = payload["details"]
     assert rows[0]["subStatus"] == "不一致"
-    assert rows[0]["originReviewValue"] == ORG_JUDG
+    assert "GB/T 50107-2010" in rows[0]["originReviewValue"]
     assert rows[0]["rptReviewValue"] == ""
     assert "报告「判定依据」栏存在但未填写" in rows[0]["summary"]
 
@@ -168,12 +170,12 @@ def test_judg_origin_label_empty_is_inconsistent() -> None:
     assert "该份原始记录「判定依据」栏存在但未填写" in payload["details"][0]["summary"]
 
 
-def test_judg_report_label_absent_skips_compare() -> None:
-    """报告没有「判定依据」栏 → 视为没有 → 不进行一致性比对（通过）"""
+def test_judg_report_label_absent_is_inconsistent() -> None:
+    """报告没有「判定依据」栏、原始记录有值 → 判不一致（2026-05 口径：报告不存在即不一致）"""
     payload = _judg_payload("", ORG_JUDG, JUDG_STATE_ABSENT, JUDG_STATE_VALUE)
-    assert payload["itemStatus"] == "通过"
-    assert payload["details"][0]["subStatus"] == "一致"
-    assert "不进行一致性比对" in payload["details"][0]["summary"]
+    assert payload["itemStatus"] == "不通过"
+    assert payload["details"][0]["subStatus"] == "不一致"
+    assert "报告未标注「判定依据」栏" in payload["details"][0]["summary"]
 
 
 def test_judg_both_missing_is_consistent() -> None:
@@ -185,7 +187,7 @@ def test_judg_both_missing_is_consistent() -> None:
 
     payload2 = _judg_payload("", "", JUDG_STATE_EMPTY, JUDG_STATE_ABSENT)
     assert payload2["itemStatus"] == "通过"
-    assert "亦没有判定依据内容" in payload2["details"][0]["summary"]
+    assert "均没有判定依据内容" in payload2["details"][0]["summary"]
 
 
 # ---------------- 汇总节点：透传 + 计入问题数 ----------------
@@ -194,18 +196,17 @@ def test_summary_passthrough_and_counts_issue() -> None:
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=judg), None, SimpleNamespace(context=None))
     # 汇总节点输出前会补齐全输出变量的 label 属性（其余字段原样透传）
     assert json.loads(out.originJudgAudit) == {**json.loads(judg), "label": "原始记录判定标准一致性审核"}
-    assert "共 2 类问题" in out.totalResult
+    assert "共 1 类问题" in out.totalResult
     detail: Dict[str, Any] = json.loads(out.originJudgAudit)
     assert detail["itemStatus"] == "不通过"
     assert detail["label"] == "原始记录判定标准一致性审核"
 
 
-def test_summary_no_pending_when_side_missing() -> None:
-    """报告无「判定依据」栏 → 不比对、不计问题；报告有栏但空 → 计入问题"""
+def test_summary_counts_issue_when_report_side_missing() -> None:
+    """报告无「判定依据」栏、原始记录有值 → 判不一致并计入问题数；报告有栏但空 → 同样计入"""
     skipped = _dump(_judg_payload("", ORG_JUDG, JUDG_STATE_ABSENT, JUDG_STATE_VALUE))
     out = summary_audit_node(SummaryAuditInput(originJudgAudit=skipped), None, SimpleNamespace(context=None))
-    assert "待确认" not in out.totalResult
-    assert "共 0 类问题" in out.totalResult
+    assert "共 1 类问题" in out.totalResult
 
     empty = _dump(_judg_payload("", ORG_JUDG, JUDG_STATE_EMPTY, JUDG_STATE_VALUE))
     out2 = summary_audit_node(SummaryAuditInput(originJudgAudit=empty), None, SimpleNamespace(context=None))

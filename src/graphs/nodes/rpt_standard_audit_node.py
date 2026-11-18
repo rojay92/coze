@@ -1,15 +1,20 @@
-"""原始记录标准一致性审核节点：逐份比对报告与每一份原始记录的标准是否一致，输出 originStdAudit / originJudgAudit JSON（按文件分组）
+"""原始记录标准一致性审核节点：以每份原始记录文件为主侧，逐份核对检测依据 / 判定依据。
 
-设计约束（业务口径）：
-- 只消费报告结构化数据（合并视图）与 originBaseData 中各份原始记录的结构化数据；
-- 每一份原始记录单独与报告比对，结论不跨文件合并，按文件分组（fileItem）输出；
-- 只要能拿到两侧标准即只做「一致性比对」，不做标准废止/版本新旧/适配性判断；
-- 输出统一为 details 契约，结论二值化：status/itemStatus 只有 通过/不通过，subStatus 只有 一致/不一致，
-  原「待确认/无法判定」统一归一为 通过/一致；不再输出 reason/matched/orgStd/rptStd/orgJudg/rptJudg；
-- 多个标准值逐条生成 details 行，每行给出 rptReviewValue（报告侧「标准名称（标准号）」）与
-  originReviewValue（原始记录侧「标准名称（标准号）」），summary 说明一致或不一致的原因。
+口径（与「原始记录仪器一致性审核」对齐）：
+- 主侧是原始记录：逐份文件独立审核；单份文件内去重（标准号优先，无编号退回名称，同号多名称进别名表），
+  不跨文件汇总、不跨文件补全；
+- 每份文件的每条依据都到同一份报告清单里检索：
+  编号命中且名称一致 -> 一致；同编号名称不同 -> 不一致；
+  同基础号但年代号不同 -> 不一致（版本不同）；
+  编号未命中但报告有同名标准 -> 不一致（标准号不一致）；
+  全部未命中 -> 不一致（报告未标注该依据）；
+- 报告侧有、本份文件没有的依据：不判定、不计数、不输出明细；
+- 判定依据：报告侧无「判定依据」栏或栏内为占位符、而本份文件有值 -> 判不一致；
+  本份文件无该栏 / 占位符 -> 该份不比对（通过）；本份有栏但空白、报告有值 -> 判不一致；
+- 无效文件（valid=False）跳过，不产出 fileItem；
+- 纯确定性逻辑，不调用大模型；
+- 输出沿用 details 契约：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details[]}]。
 """
-import json
 import logging
 import re
 from typing import Any, Dict, List, Tuple
@@ -19,10 +24,27 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.nodes._doc_text_cache import read_doc_text
+from graphs.nodes._field_state import STATE_VALUE, read_state, state_map
 from graphs.nodes._file_item import build_grouped_result
-from graphs.nodes._llm_helper import call_review_llm
-from graphs.state import OriginBaseDataItem, OriginRecordText, RptStandardAuditInput, RptStandardAuditOutput
-from tools.std_basis import basis_equal, extract_std_codes, judg_basis, normalize_basis_text, normalize_code
+from graphs.state import (
+    OriginBaseDataItem,
+    OriginRecordText,
+    RptStandardAuditInput,
+    RptStandardAuditOutput,
+)
+from tools.std_basis import (
+    CODE_KEYS,
+    JUDG_STATE_ABSENT,
+    JUDG_STATE_EMPTY,
+    JUDG_STATE_VALUE,
+    NAME_KEYS,
+    STD_CODE_RE,
+    display_code,
+    extract_std_codes,
+    judg_basis_state,
+    normalize_basis_text,
+    normalize_code,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,418 +56,455 @@ _SUB_DIFF: str = "不一致"
 _LABEL_STD: str = "原始记录检测标准一致性审核"
 _LABEL_JUDG: str = "原始记录判定标准一致性审核"
 
-# 结构化标准数组里可能出现的编号 / 名称字段别名
-_CODE_KEYS: List[str] = ["code", "codeNo", "stdCode", "standard_code", "编号", "标准编号"]
-_NAME_KEYS: List[str] = ["name", "stdName", "standardName", "标准名称", "name_cn", "title"]
-
-# 判定依据文本的多值分隔符（judg_basis 以「；」连接多标准，正文可能出现「、」「,」等）
-_SPLIT_RE = re.compile(r"[；;、\n\r]+")
-
-# 「判定依据」栏位状态：决定该字段能否参与一致性比对（业务口径）
-_JUDG_STATE_VALUE: str = "value"  # 栏位存在且有值
-_JUDG_STATE_EMPTY: str = "empty"  # 栏位存在但值为空（空白）：视为「有」，判不一致
-_JUDG_STATE_ABSENT: str = "absent"  # 无该栏位或栏值为占位符：视为「没有」，不比对
-_JUDG_PLACEHOLDERS: Tuple[str, ...] = ("/", "\\", "／", "＼")
-_JUDG_LABEL_RE = re.compile(
-    r"(判定依据|评定依据|验评依据|验收依据|判定标准|评定标准|合格标准|评价标准)\s*[:：]?\s*(.*)$"
-)
-_JUDG_CUT_RE = re.compile(
-    r"(检测依据|检测类别|检测项目|检测参数|样品编号|报告编号|委托编号|检测日期|"
-    r"记录编号|页码|备注|一、|二、|三、)"
-)
+# 依据条目：{"code","name","norm_code","key","label","aliases":[归一化名称]}
+_Basis = Dict[str, Any]
+# 比对明细行：{"index","rptReviewValue","originReviewValue","subStatus","summary"}
+_Row = Dict[str, Any]
+# 报告侧索引：(by_code, by_base, by_name)
+_Index = Tuple[Dict[str, List[_Basis]], Dict[str, List[_Basis]], Dict[str, List[_Basis]]]
 
 
-def _judg_state(data: Dict[str, Any], text: str) -> Tuple[List[str], str]:
-    """判定依据取值 + 栏位状态，用于「没有该栏 → 不比对 / 有栏但为空 → 判不一致」的口径。
-
-    返回 (判定依据条目, 状态)：
-    - value：栏位存在且有值；
-    - empty：正文有「判定依据」栏但值为空白（业务口径视为「有」）；
-    - absent：无该栏位，或栏值为「/」「\\」等占位符（业务口径视为「没有」）。
-    """
-    values: List[str] = [
-        value for value in _split_basis(judg_basis(data, text)) if value.strip() and value.strip() not in _JUDG_PLACEHOLDERS
-    ]
-    if values:
-        return values, _JUDG_STATE_VALUE
-
-    source: str = str(text or "")
-    if not source:
-        return [], _JUDG_STATE_ABSENT
-
-    seen_empty: bool = False
-    for raw_line in source.splitlines():
-        matched = _JUDG_LABEL_RE.search(raw_line)
-        if not matched:
-            continue
-        value: str = (matched.group(2) or "").strip(" ：:;；,，、|")
-        cut = _JUDG_CUT_RE.search(value)
-        if cut:
-            value = value[: cut.start()].strip()
-        if not value:
-            seen_empty = True
-            continue
-        if value in _JUDG_PLACEHOLDERS:
-            continue
-    if seen_empty:
-        return [], _JUDG_STATE_EMPTY
-    return [], _JUDG_STATE_ABSENT
-
-
-def _first_text(item: Dict[str, Any], keys: List[str]) -> str:
-    """从字典里按别名顺序取第一个非空字符串"""
+def _first_text(data: Dict[str, Any], keys: Tuple[str, ...]) -> str:
+    """从字典中按候选键取第一个非空字符串"""
     for key in keys:
-        candidate: Any = item.get(key)
-        if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip()
+        value = data.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
     return ""
 
 
+def _strip_codes(text: str) -> str:
+    """去掉文本中的标准编号与书名号，得到纯名称部分"""
+    cleaned: str = STD_CODE_RE.sub(" ", str(text or ""))
+    cleaned = cleaned.replace("《", "").replace("》", "")
+    cleaned = cleaned.strip(" ：:;；,，、|（）()")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _join_name_code(name: str, code: str) -> str:
-    """标准名称与标准号拼接为「名称（标准号）」，缺失一侧时只保留另一侧"""
+    """拼接「标准名称（标准号）」，缺失一侧时只留另一侧"""
     name_text: str = str(name or "").strip()
     code_text: str = str(code or "").strip()
     if name_text and code_text:
         if normalize_code(code_text) in normalize_code(name_text):
             return name_text
         return f"{name_text}（{code_text}）"
-    return name_text or code_text
+    if name_text:
+        return name_text
+    return code_text
 
 
-def _label_key(label: str) -> str:
-    """标准文本的去重/对齐键：优先取标准号，取不到时退回文本归一"""
-    codes: List[str] = extract_std_codes(label)
+def _basis_item(code: str, name: str) -> _Basis:
+    """构造一条依据条目（标准号已展示化、名称去掉编号）"""
+    raw_code: str = str(code or "").strip()
+    raw_name: str = _strip_codes(name)
+    if not raw_code:
+        codes: List[str] = extract_std_codes(str(name or ""))
+        raw_code = codes[0] if codes else ""
+    shown_code: str = display_code(raw_code) if raw_code else ""
+    norm_code: str = normalize_code(raw_code)
+    norm_name: str = normalize_basis_text(raw_name)
+    key: str = f"no:{norm_code}" if norm_code else f"name:{norm_name}"
+    return {
+        "code": shown_code,
+        "name": raw_name,
+        "norm_code": norm_code,
+        "key": key,
+        "label": _join_name_code(raw_name, shown_code),
+        "aliases": [norm_name] if norm_name else [],
+    }
+
+
+def _basis_from_text(text: str) -> List[_Basis]:
+    """把一条依据文本转成依据条目（一条文本含多个编号时逐个成条）"""
+    content: str = str(text or "").strip()
+    if not content:
+        return []
+    codes: List[str] = extract_std_codes(content)
+    name: str = _strip_codes(content)
     if codes:
-        return codes[0]
-    return normalize_basis_text(label)
+        return [_basis_item(code, name) for code in codes]
+    return [_basis_item("", content)]
 
 
-def _dedup_labels(labels: List[str]) -> List[str]:
-    """按对齐键去重、保留首次出现顺序"""
-    seen: Dict[str, str] = {}
-    for label in labels:
-        text: str = str(label or "").strip()
-        if not text:
-            continue
-        key: str = _label_key(text) or text
-        if key not in seen:
-            seen[key] = text
-    return list(seen.values())
-
-
-def _std_labels(value: Any) -> List[str]:
-    """检测依据标准化为「标准名称（标准号）」文本列表（兼容字符串数组与对象数组）"""
-    labels: List[str] = []
-    if not isinstance(value, list):
-        return labels
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            text: str = item.strip()
-            if "（" not in text and "(" not in text:
-                codes: List[str] = extract_std_codes(text)
-                if codes and normalize_code(codes[0]) == normalize_code(text):
-                    text = _join_name_code("", text)
-            labels.append(text)
-        elif isinstance(item, dict):
-            label: str = _join_name_code(_first_text(item, _NAME_KEYS), _first_text(item, _CODE_KEYS))
-            if label:
-                labels.append(label)
-    return _dedup_labels(labels)
+def _basis_list(value: Any) -> List[_Basis]:
+    """结构化依据（list[str] / list[dict] / str）统一转成依据条目列表"""
+    items: List[_Basis] = []
+    if isinstance(value, list):
+        for raw in value:
+            if isinstance(raw, str):
+                items.extend(_basis_from_text(raw))
+                continue
+            if isinstance(raw, dict):
+                code: str = _first_text(raw, CODE_KEYS)
+                name: str = _first_text(raw, NAME_KEYS)
+                if code or name:
+                    items.append(_basis_item(code, name))
+        return items
+    if isinstance(value, str):
+        items.extend(_basis_from_text(value))
+    return items
 
 
 def _std_list(value: Any) -> List[str]:
-    """兼容旧调用的编号列表（保留供外部/测试复用）"""
+    """结构化标准数组转标准编号列表（去重保序，供报告侧标准清单解析复用）"""
     codes: List[str] = []
-    if not isinstance(value, list):
-        return codes
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            codes.append(item.strip())
-        elif isinstance(item, dict):
-            code: str = _first_text(item, _CODE_KEYS)
-            if code:
-                codes.append(code)
-    result: List[str] = []
-    seen: set[str] = set()
-    for code in codes:
-        key: str = normalize_code(code)
-        if key and key not in seen:
-            seen.add(key)
-            result.append(code)
-    return result
+    for item in _basis_list(value):
+        code: str = str(item.get("code") or "")
+        if code and code not in codes:
+            codes.append(code)
+    return codes
 
 
-def _report_standards(report_data: Dict[str, Any]) -> List[str]:
-    """报告侧检测依据标准编号列表（供外部/测试复用）"""
+def _report_standards(report_data: Any) -> List[str]:
+    """报告侧检测依据标准清单（detectionStandards 结构化数组）"""
     if not isinstance(report_data, dict):
         return []
     return _std_list(report_data.get("detectionStandards"))
 
 
-def _standards_of(data: Any) -> List[str]:
-    """某一份数据的检测依据标准「名称（标准号）」文本列表"""
-    if not isinstance(data, dict):
-        return []
-    return _std_labels(data.get("detectionStandards"))
-
-
 def _split_basis(text: str) -> List[str]:
-    """把判定依据文本拆成多值（保留原文，去空白/去重）"""
+    """按常见分隔符拆分多值依据文本"""
+    source: str = str(text or "").strip()
+    if not source:
+        return []
+    parts: List[str] = re.split(r"[；;、\n\r]+", source)
+    result: List[str] = []
+    for part in parts:
+        cleaned: str = part.strip(" ：:;,，、|（）()")
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
+def _judg_state(data: Any, text: str = "") -> Tuple[List[str], str]:
+    """判定依据取值 + 栏位状态（结构化优先，正文标签行兜底）"""
+    return judg_basis_state(data, text)
+
+
+def _dedupe_in_file(items: List[_Basis]) -> List[_Basis]:
+    """单份文件内去重：同标准号合并为一条，多名称进别名表（不跨文件）"""
+    merged: Dict[str, _Basis] = {}
+    order: List[str] = []
+    for item in items:
+        key: str = str(item.get("key") or "")
+        if not key or key in ("no:", "name:"):
+            continue
+        if key not in merged:
+            entry: _Basis = dict(item)
+            entry["aliases"] = list(item.get("aliases") or [])
+            merged[key] = entry
+            order.append(key)
+            continue
+        entry = merged[key]
+        norm_name: str = normalize_basis_text(str(item.get("name") or ""))
+        aliases: List[str] = entry.get("aliases") or []
+        if norm_name and norm_name not in aliases:
+            aliases.append(norm_name)
+        entry["aliases"] = aliases
+        if not entry.get("name") and item.get("name"):
+            entry["name"] = item.get("name")
+            entry["label"] = item.get("label") or entry.get("label")
+    return [merged[key] for key in order if key in merged]
+
+
+def _report_index(items: List[_Basis]) -> _Index:
+    """报告侧只读索引：按标准号、按基础号（去年代号）、按名称"""
+    by_code: Dict[str, List[_Basis]] = {}
+    by_base: Dict[str, List[_Basis]] = {}
+    by_name: Dict[str, List[_Basis]] = {}
+    for item in items:
+        code: str = str(item.get("norm_code") or "")
+        name: str = normalize_basis_text(str(item.get("name") or ""))
+        if code:
+            by_code.setdefault(code, []).append(item)
+            base: str = code.split("-")[0]
+            if base and base != code:
+                by_base.setdefault(base, []).append(item)
+        if name:
+            by_name.setdefault(name, []).append(item)
+    return by_code, by_base, by_name
+
+
+def _name_hits(by_name: Dict[str, List[_Basis]], aliases: List[str]) -> List[_Basis]:
+    """按名称别名表检索报告侧同名标准（去重保序）"""
+    hits: List[_Basis] = []
+    seen: List[str] = []
+    for alias in aliases:
+        for item in by_name.get(alias, []):
+            label: str = str(item.get("label") or "")
+            if not label or label in seen:
+                continue
+            seen.append(label)
+            hits.append(item)
+    return hits
+
+
+def _labels_of(items: List[_Basis]) -> str:
+    """依据条目列表转展示文本（去重保序）"""
     labels: List[str] = []
-    raw: str = str(text or "")
-    for part in _SPLIT_RE.split(raw):
-        value: str = re.sub(r"\s+", " ", part.strip()).strip("。;；、,，")
-        if value.startswith("《") and value.endswith("》") and len(value) > 2:
-            value = value[1:-1].strip()
-        if value:
-            labels.append(value)
-    return _dedup_labels(labels)
+    for item in items:
+        label: str = str(item.get("label") or "")
+        if label and label not in labels:
+            labels.append(label)
+    return "、".join(labels)
 
 
-def _detail_rows(rpt_values: List[str], origin_values: List[str]) -> List[Dict[str, str]]:
-    """按标准号（取不到时按文本）逐条对齐两侧标准，生成 details 行"""
-    rpt_map: Dict[str, str] = {}
-    rpt_order: List[str] = []
-    for value in rpt_values:
-        key: str = _label_key(value) or value
-        if key not in rpt_map:
-            rpt_map[key] = value
-            rpt_order.append(key)
-    org_map: Dict[str, str] = {}
-    org_order: List[str] = []
-    for value in origin_values:
-        key = _label_key(value) or value
-        if key not in org_map:
-            org_map[key] = value
-            org_order.append(key)
-
-    rows: List[Dict[str, str]] = []
-    for key in rpt_order + [item for item in org_order if item not in rpt_map]:
-        rpt_label: str = rpt_map.get(key, "")
-        org_label: str = org_map.get(key, "")
-        if rpt_label and org_label:
-            if rpt_label == org_label:
-                summary: str = f"报告与原始记录均引用「{rpt_label}」，标准名称与标准号一致"
-            else:
-                summary = (
-                    f"报告与原始记录引用同一标准号 {key}，报告写作「{rpt_label}」，"
-                    f"原始记录写作「{org_label}」，判定为一致"
-                )
-            rows.append(
-                {
-                    "rptReviewValue": rpt_label,
-                    "originReviewValue": org_label,
-                    "subStatus": _SUB_SAME,
-                    "summary": summary,
-                }
-            )
-        elif rpt_label:
-            rows.append(
-                {
-                    "rptReviewValue": rpt_label,
-                    "originReviewValue": "",
-                    "subStatus": _SUB_DIFF,
-                    "summary": f"报告引用了「{rpt_label}」，该份原始记录未引用该标准",
-                }
-            )
-        else:
-            rows.append(
-                {
-                    "rptReviewValue": "",
-                    "originReviewValue": org_label,
-                    "subStatus": _SUB_DIFF,
-                    "summary": f"该份原始记录引用了「{org_label}」，报告未引用该标准",
-                }
-            )
-    return rows
+def _diff_row(rpt_value: str, origin_value: str, summary: str) -> _Row:
+    """构造一条不一致明细（index 由 _with_index 统一补）"""
+    return {
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": _SUB_DIFF,
+        "summary": summary,
+    }
 
 
-def _with_index(rows: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-    """补齐 details 的 index 序号（从 1 开始）"""
-    items: List[Dict[str, Any]] = []
-    for offset, row in enumerate(rows, start=1):
-        items.append(
-            {
-                "index": offset,
-                "rptReviewValue": str(row.get("rptReviewValue", "") or ""),
-                "originReviewValue": str(row.get("originReviewValue", "") or ""),
-                "subStatus": str(row.get("subStatus", "") or _SUB_SAME),
-                "summary": str(row.get("summary", "") or ""),
-            }
-        )
-    return items
+def _same_row(rpt_value: str, origin_value: str, summary: str) -> _Row:
+    """构造一条一致明细（用于汇总说明/无数据说明）"""
+    return {
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": _SUB_SAME,
+        "summary": summary,
+    }
 
 
-def _item_status(details: List[Dict[str, Any]]) -> str:
-    """由 details 汇总文件项结论：存在不一致 → 不通过"""
+def _with_index(rows: List[_Row]) -> List[_Row]:
+    """补 1 起始的序号"""
+    indexed: List[_Row] = []
+    for position, row in enumerate(rows, 1):
+        entry: _Row = {"index": position}
+        entry.update(row)
+        indexed.append(entry)
+    return indexed
+
+
+def _item_status(details: List[_Row]) -> str:
+    """明细里只要有一条不一致，该份文件即不通过"""
     for row in details:
-        if str(row.get("subStatus", "") or "").strip() == _SUB_DIFF:
+        if row.get("subStatus") == _SUB_DIFF:
             return _STATUS_FAIL
     return _STATUS_PASS
 
 
-def _item(rows: List[Dict[str, str]]) -> Dict[str, Any]:
-    """组装单份原始记录的审核结果（delta 明细 + 文件项结论）"""
-    details: List[Dict[str, Any]] = _with_index(rows)
+def _file_item(details: List[_Row]) -> _Row:
+    """单份文件的审核结论（fileIndex/fileName 由主循环补）"""
     return {"itemStatus": _item_status(details), "details": details}
 
 
-def _covered_item(summary: str, rpt_value: str = "", origin_value: str = "") -> Dict[str, Any]:
-    """无法比对场景：输出一条「按一致处理」的明细，原因写入 summary"""
-    return _item(
+def _audit_rows(org_items: List[_Basis], index: _Index, unit: str) -> List[_Row]:
+    """以原始记录条目为主侧，逐条到报告索引中检索，返回不一致明细"""
+    by_code, by_base, by_name = index
+    rows: List[_Row] = []
+    for item in org_items:
+        code: str = str(item.get("norm_code") or "")
+        label: str = str(item.get("label") or "")
+        aliases: List[str] = [alias for alias in (item.get("aliases") or []) if alias]
+        if code:
+            exact: List[_Basis] = by_code.get(code) or []
+            if exact:
+                rpt_names = {normalize_basis_text(str(hit.get("name") or "")) for hit in exact}
+                rpt_names.discard("")
+                # 任一侧没有名称时只核标准号；两侧都有名称则必须名称也一致
+                if not rpt_names or not aliases:
+                    continue
+                if any(alias in rpt_names for alias in aliases):
+                    continue
+                rows.append(
+                    _diff_row(
+                        _labels_of(exact),
+                        label,
+                        f"同一标准号名称不一致：原始记录为「{label}」，报告为「{_labels_of(exact)}」，"
+                        f"请核对是名称简写还是实质性差异",
+                    )
+                )
+                continue
+            base_hits: List[_Basis] = by_base.get(code.split("-")[0]) or []
+            if base_hits:
+                rows.append(
+                    _diff_row(
+                        _labels_of(base_hits),
+                        label,
+                        f"同一标准号版本不同：原始记录引用「{label}」，报告引用「{_labels_of(base_hits)}」",
+                    )
+                )
+                continue
+            name_hits: List[_Basis] = _name_hits(by_name, aliases)
+            if name_hits:
+                rows.append(
+                    _diff_row(
+                        _labels_of(name_hits),
+                        label,
+                        f"原始记录引用「{label}」，报告中同名标准为「{_labels_of(name_hits)}」，标准号不一致",
+                    )
+                )
+                continue
+            rows.append(
+                _diff_row("", label, f"原始记录引用了「{label}」，报告中未标注该{unit}")
+            )
+            continue
+        # 无标准号：只按名称比对
+        if _name_hits(by_name, aliases):
+            continue
+        rows.append(
+            _diff_row("", label, f"原始记录引用了「{label}」（未写标准号），报告中未登记该标准")
+        )
+    return rows
+
+
+def _compare_details(
+    org_items: List[_Basis], rpt_items: List[_Basis], unit: str
+) -> List[_Row]:
+    """单份文件的依据比对明细：有差异逐条列，全一致汇总一条"""
+    rows: List[_Row] = _audit_rows(org_items, _report_index(rpt_items), unit)
+    if rows:
+        return _with_index(rows)
+    labels: str = _labels_of(org_items)
+    return _with_index(
         [
-            {
-                "rptReviewValue": rpt_value,
-                "originReviewValue": origin_value,
-                "subStatus": _SUB_SAME,
-                "summary": summary,
-            }
+            _same_row(
+                labels,
+                labels,
+                f"该份原始记录引用的 {len(org_items)} 条{unit}均与报告一致：{labels}",
+            )
         ]
     )
 
 
-def _ask_model(
-    ctx: Context,
-    config: RunnableConfig,
-    rpt_labels: List[str],
-    org_labels: List[str],
-    rpt_judg: str,
-    org_judg: str,
-) -> str:
-    """调用大模型补充「一致/不一致」的文字说明（失败返回空串，不改变确定性结论）"""
-    up_params: Dict[str, Any] = {
-        "rptStdData": "、".join(rpt_labels),
-        "orgStdData": "、".join(org_labels),
-        "rptJudgData": rpt_judg or "无",
-        "orgJudgData": org_judg or "无",
-    }
-    try:
-        raw: Any = call_review_llm(ctx, config, up_params)
-    except Exception:  # noqa: BLE001 - 说明缺失时使用代码生成的说明，结论不依赖模型
-        logger.exception("标准一致性审核调用大模型失败，使用代码生成的判定说明")
-        return ""
-    if isinstance(raw, dict):
-        return str(raw.get("summary", "") or "").strip()
-    return ""
+def _note_details(summary: str, rpt_value: str = "") -> List[_Row]:
+    """本份文件无可比对依据时的说明行（按通过处理）"""
+    return _with_index([_same_row(rpt_value, "", summary)])
 
 
-def _attach_model_note(rows: List[Dict[str, str]], note: str) -> List[Dict[str, str]]:
-    """把模型补充说明挂到最后一条明细上（已有说明时以「补充说明」追加）"""
-    text: str = str(note or "").strip()
-    if not rows or not text:
-        return rows
-    tail: Dict[str, str] = rows[-1]
-    existing: str = str(tail.get("summary", "") or "").strip()
-    if text in existing:
-        return rows
-    tail["summary"] = f"{existing}；补充说明：{text[:120]}" if existing else text[:160]
-    return rows
+def _field_state(file_data: Dict[str, Any], key: str) -> str:
+    """读取该份文件指定字段的抽取状态（value/blank/absent/placeholder，缺失返回空串）"""
+    return read_state(state_map(file_data.get("fieldState")), key)
 
 
-def _std_payload_single(
-    ctx: Context,
-    config: RunnableConfig,
-    rpt_std: List[str],
-    rpt_judg: str,
-    file_data: Dict[str, Any],
-) -> Dict[str, Any]:
-    """对单份原始记录做检测依据标准一致性比对，输出 fileItem 内容"""
-    org_std: List[str] = _standards_of(file_data)
-    org_judg: str = judg_basis(file_data, "")
-
-    if not rpt_std and not org_std:
-        return _covered_item("报告与该份原始记录均未解析出检测依据标准文本，未完成比对，按一致处理")
-    if not rpt_std:
-        # 报告未标注检测依据、原始记录有：属真实缺失，逐条判不一致
-        return _item(_detail_rows([], org_std))
-    if not org_std:
-        return _covered_item(
-            "该份原始记录未解析出检测依据标准文本，未完成比对，按一致处理",
-            rpt_value="、".join(rpt_std),
+def _std_payload(rpt_items: List[_Basis], file_data: Dict[str, Any]) -> _Row:
+    """单份文件的检测依据审核：以本份文件（文件内去重）为主侧，逐条检索报告"""
+    org_items: List[_Basis] = _dedupe_in_file(_basis_list(file_data.get("detectionStandards")))
+    if not org_items:
+        if not rpt_items:
+            return _file_item(
+                _note_details("报告与该份原始记录均未解析出检测依据标准文本，未完成比对，按一致处理")
+            )
+        if _field_state(file_data, "detectionStandards") == STATE_VALUE:
+            return _file_item(
+                _note_details(
+                    "该份原始记录原文含检测依据栏位但未抽取到标准，未完成比对，按通过处理，建议人工复核",
+                    _labels_of(rpt_items),
+                )
+            )
+        return _file_item(
+            _note_details(
+                "该份原始记录未标注检测依据，未进行检测依据一致性比对，按通过处理",
+                _labels_of(rpt_items),
+            )
         )
-
-    rows: List[Dict[str, str]] = _detail_rows(rpt_std, org_std)
-    note: str = _ask_model(ctx, config, rpt_std, org_std, rpt_judg, org_judg)
-    return _item(_attach_model_note(rows, note))
+    return _file_item(_compare_details(org_items, rpt_items, "检测依据"))
 
 
-def _origin_text_of(texts: List[OriginRecordText], file_index: int) -> str:
-    """按 fileIndex 取某份原始记录的全文（支持 cache:// 引用），用于识别「判定依据」栏位状态"""
-    for text in texts or []:
-        if int(text.fileIndex) == int(file_index):
-            return read_doc_text(text.fileText)
-    return ""
+def _judg_compare(
+    rpt_items: List[_Basis],
+    rpt_state: str,
+    org_items: List[_Basis],
+    org_state: str,
+) -> _Row:
+    """单份文件的判定依据审核核心（含栏位三态）"""
+    if org_items:
+        if rpt_state == JUDG_STATE_ABSENT:
+            rows: List[_Row] = [
+                _diff_row(
+                    "",
+                    str(item.get("label") or ""),
+                    f"该份原始记录引用判定依据「{item.get('label') or ''}」，"
+                    f"报告未标注「判定依据」栏（或栏内为占位符），判为不一致",
+                )
+                for item in org_items
+            ]
+            return _file_item(_with_index(rows))
+        if rpt_state == JUDG_STATE_EMPTY:
+            rows = [
+                _diff_row(
+                    "",
+                    str(item.get("label") or ""),
+                    f"报告「判定依据」栏存在但未填写，该份原始记录引用「{item.get('label') or ''}」，判为不一致",
+                )
+                for item in org_items
+            ]
+            return _file_item(_with_index(rows))
+        return _file_item(_compare_details(org_items, rpt_items, "判定依据"))
+
+    if org_state == JUDG_STATE_EMPTY and rpt_items:
+        rows = [
+            _diff_row(
+                str(item.get("label") or ""),
+                "",
+                f"该份原始记录「判定依据」栏存在但未填写，报告引用「{item.get('label') or ''}」，判为不一致",
+            )
+            for item in rpt_items
+        ]
+        return _file_item(_with_index(rows))
+
+    if not rpt_items:
+        return _file_item(
+            _note_details("报告与该份原始记录均没有判定依据内容，未完成比对，按一致处理")
+        )
+    if org_state == JUDG_STATE_ABSENT:
+        return _file_item(
+            _note_details(
+                "该份原始记录未标注「判定依据」（或栏内为占位符），视为没有判定依据，不进行一致性比对",
+                _labels_of(rpt_items),
+            )
+        )
+    return _file_item(_note_details("该份原始记录未填写判定依据，按通过处理", _labels_of(rpt_items)))
 
 
 def _judg_payload(
     rpt_judg: str,
     org_judg: str,
-    rpt_state: str = _JUDG_STATE_VALUE,
-    org_state: str = _JUDG_STATE_VALUE,
-) -> Dict[str, Any]:
-    """判定依据标准一致性（业务口径）
+    rpt_state: str = JUDG_STATE_VALUE,
+    org_state: str = JUDG_STATE_VALUE,
+) -> _Row:
+    """判定依据文本入口（供单测/复用）：以原始记录为主体逐条检索报告"""
+    rpt_items: List[_Basis] = _dedupe_in_file(_basis_list(_split_basis(rpt_judg)))
+    org_items: List[_Basis] = _dedupe_in_file(_basis_list(_split_basis(org_judg)))
+    if rpt_items:
+        rpt_state = JUDG_STATE_VALUE
+    if org_items:
+        org_state = JUDG_STATE_VALUE
+    return _judg_compare(rpt_items, rpt_state, org_items, org_state)
 
-    - 报告侧没有「判定依据」栏，或栏值为「/」「\\」占位符 → 视为没有 → 不进行一致性判断（通过）；
-    - 报告侧有「判定依据」栏但值为空 → 视为有 → 判不一致；
-    - 两侧都有值 → 逐条比对，缺一条 / 不同 / 版本不同均判不一致；
-    - 两侧都没有 → 通过。
-    """
-    rpt_vals: List[str] = _split_basis(rpt_judg)
-    org_vals: List[str] = _split_basis(org_judg)
 
-    if rpt_state == _JUDG_STATE_ABSENT:
-        return _covered_item(
-            "报告未标注「判定依据」栏（或栏内为「/」「\\」占位符），视为没有判定依据，不进行一致性比对"
-        )
-    if rpt_state == _JUDG_STATE_EMPTY:
-        # 报告有「判定依据」栏但值为空：对侧有判定依据 → 视为「有」并判不一致；两侧都没有内容 → 通过
-        if org_state != _JUDG_STATE_VALUE or not org_vals:
-            return _covered_item(
-                "报告「判定依据」栏为空白，该份原始记录亦没有判定依据内容，未完成比对，按一致处理"
-            )
-        empty_rpt_rows: List[Dict[str, str]] = [
-            {
-                "rptReviewValue": "",
-                "originReviewValue": value,
-                "subStatus": _SUB_DIFF,
-                "summary": f"报告「判定依据」栏存在但未填写，该份原始记录引用「{value}」，判为不一致",
-            }
-            for value in org_vals
-        ]
-        return _item(empty_rpt_rows)
-    if org_state == _JUDG_STATE_ABSENT:
-        return _covered_item(
-            "该份原始记录未标注「判定依据」栏（或栏内为「/」「\\」占位符），视为没有判定依据，不进行一致性比对",
-            rpt_value="、".join(rpt_vals),
-        )
-    if org_state == _JUDG_STATE_EMPTY:
-        # 原始记录有「判定依据」栏但值为空：报告有判定依据 → 判不一致
-        if not rpt_vals:
-            return _covered_item("该份原始记录「判定依据」栏为空白，报告亦没有判定依据内容，未完成比对，按一致处理")
-        empty_org_rows: List[Dict[str, str]] = [
-            {
-                "rptReviewValue": value,
-                "originReviewValue": "",
-                "subStatus": _SUB_DIFF,
-                "summary": f"该份原始记录「判定依据」栏存在但未填写，报告引用「{value}」，判为不一致",
-            }
-            for value in rpt_vals
-        ]
-        return _item(empty_org_rows)
+def _judg_single(
+    rpt_items: List[_Basis],
+    rpt_state: str,
+    file_data: Dict[str, Any],
+    file_text: str,
+) -> _Row:
+    """单份文件的判定依据审核入口"""
+    values: List[str]
+    org_state: str
+    values, org_state = _judg_state(file_data, file_text)
+    org_items: List[_Basis] = _dedupe_in_file(_basis_list(values))
+    return _judg_compare(rpt_items, rpt_state, org_items, org_state)
 
-    if not rpt_vals and not org_vals:
-        return _covered_item("报告与该份原始记录均没有判定依据内容，未完成比对，按一致处理")
 
-    rows: List[Dict[str, str]] = _detail_rows(rpt_vals, org_vals)
-    same: bool
-    note: str
-    same, note = basis_equal(org_judg, rpt_judg)
-    # 两侧都有判定依据时，逐条明细按标准号对齐后的差异（仅一侧引用）就是真实缺失，
-    # 绝不能用「整体一致」收敛成一条一致明细，否则「原始记录 2 条 / 报告 1 条」会被漏审。
-    # 仅当逐条明细本身只有 1 条且一致时，用整体比对说明补充 summary。
-    if same and note and len(rows) == 1 and str(rows[0].get("subStatus", "")) == _SUB_SAME:
-        rows[0]["summary"] = str(note)
-    return _item(rows)
+def _origin_text_of(texts: Any, file_index: int) -> str:
+    """按 fileIndex 取该份原始记录的全文（cache:// 引用按需还原）"""
+    if not isinstance(texts, list):
+        return ""
+    for entry in texts:
+        if not isinstance(entry, OriginRecordText):
+            continue
+        if entry.fileIndex == file_index:
+            return read_doc_text(entry.fileText)
+    return ""
 
 
 def rpt_standard_audit_node(
@@ -455,53 +514,61 @@ def rpt_standard_audit_node(
 ) -> RptStandardAuditOutput:
     """
     title: 原始记录标准一致性审核
-    desc: 对 originBaseData 中每一份原始记录分别与报告比对检测依据标准（detectionStandards）与判定依据标准（judgStandards），结果不跨文件合并、按文件分组输出：originStdAudit（label=原始记录检测标准一致性审核）、originJudgAudit（label=原始记录判定标准一致性审核）；两者结构均为 label + status(通过/不通过) + fileItem[{fileIndex,fileName,itemStatus(通过/不通过),details[index,rptReviewValue,originReviewValue,subStatus(一致/不一致),summary]}]，两侧有多个标准时逐条生成 details 行，summary 说明一致或不一致的原因；结论二值化：原「待确认/无法判定」归一为 通过/一致，不再输出 reason/matched/orgStd/rptStd/orgJudg/rptJudg；不做标准废止、版本新旧、适配性判断；报告未标注检测依据而该份原始记录有标准时判不通过；判定依据口径：报告未标注「判定依据」栏或栏内为「/」等占位符时视为没有、不进行一致性比对（通过），报告有「判定依据」栏但值为空时视为有并判不一致，两侧都有值时缺一条/不同/版本不同均判不一致
-    integrations: 大语言模型
+    desc: 以每份原始记录文件为主侧，逐份核对检测依据/判定依据是否在报告中存在且一致；单文件内去重、不跨文件汇总/补全；报告多出的依据不判定不计数；无效文件跳过
     """
-    ctx = runtime.context
+    _ = (config, runtime)  # 纯确定性逻辑，不调用大模型
 
     report_data: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
-    rpt_std: List[str] = _standards_of(report_data)
-    report_text: str = read_doc_text(getattr(state, "reportText", ""))
+    rpt_std_items: List[_Basis] = _dedupe_in_file(
+        _basis_list(report_data.get("detectionStandards"))
+    )
+    report_text: str = read_doc_text(state.reportText)
     rpt_judg_values: List[str]
     rpt_judg_state: str
     rpt_judg_values, rpt_judg_state = _judg_state(report_data, report_text)
-    rpt_judg: str = "；".join(rpt_judg_values)
+    rpt_judg_items: List[_Basis] = _dedupe_in_file(_basis_list(rpt_judg_values))
 
-    items: List[OriginBaseDataItem] = list(state.originBaseData or [])
-    if not items:
-        logger.info("标准一致性审核：未提供原始记录数据，按通过处理")
+    origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
+    if not origin_items:
         return RptStandardAuditOutput(
-            originStdAudit=build_grouped_result(_LABEL_STD, [], default_status=_STATUS_PASS),
-            originJudgAudit=build_grouped_result(_LABEL_JUDG, [], default_status=_STATUS_PASS),
+            originStdAudit=build_grouped_result(
+                _LABEL_STD, [], default_status=_STATUS_PASS
+            ),
+            originJudgAudit=build_grouped_result(
+                _LABEL_JUDG, [], default_status=_STATUS_PASS
+            ),
         )
 
-    std_items: List[Dict[str, Any]] = []
-    judg_items: List[Dict[str, Any]] = []
-    for item in items:
+    std_results: List[_Row] = []
+    judg_results: List[_Row] = []
+    for item in origin_items:
+        if not item.valid:
+            logger.info(
+                "rpt_standard_audit: skip invalid origin file index=%s name=%s",
+                item.fileIndex,
+                item.fileName,
+            )
+            continue
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
-        file_text: str = _origin_text_of(getattr(state, "originTexts", []), item.fileIndex)
-        org_judg_values: List[str]
-        org_judg_state: str
-        org_judg_values, org_judg_state = _judg_state(file_data, file_text)
-        org_judg: str = "；".join(org_judg_values)
-        std_conclusion: Dict[str, Any] = _std_payload_single(ctx, config, rpt_std, rpt_judg, file_data)
-        judg_conclusion: Dict[str, Any] = _judg_payload(rpt_judg, org_judg, rpt_judg_state, org_judg_state)
+        file_text: str = _origin_text_of(state.originTexts, item.fileIndex)
+
+        std_conclusion: _Row = _std_payload(rpt_std_items, file_data)
         std_conclusion["fileIndex"] = item.fileIndex
         std_conclusion["fileName"] = item.fileName
+        std_results.append(std_conclusion)
+
+        judg_conclusion: _Row = _judg_single(
+            rpt_judg_items, rpt_judg_state, file_data, file_text
+        )
         judg_conclusion["fileIndex"] = item.fileIndex
         judg_conclusion["fileName"] = item.fileName
-        std_items.append(std_conclusion)
-        judg_items.append(judg_conclusion)
+        judg_results.append(judg_conclusion)
 
-    logger.info(
-        "标准一致性审核完成：共 %d 份，检测依据 %s，判定依据 %s",
-        len(items),
-        [row.get("itemStatus") for row in std_items],
-        [row.get("itemStatus") for row in judg_items],
-    )
     return RptStandardAuditOutput(
-        originStdAudit=build_grouped_result(_LABEL_STD, std_items),
-        originJudgAudit=build_grouped_result(_LABEL_JUDG, judg_items),
+        originStdAudit=build_grouped_result(
+            _LABEL_STD, std_results, default_status=_STATUS_PASS
+        ),
+        originJudgAudit=build_grouped_result(
+            _LABEL_JUDG, judg_results, default_status=_STATUS_PASS
+        ),
     )
-

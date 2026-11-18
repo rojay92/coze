@@ -1509,6 +1509,12 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     judg_payload: Dict[str, Any] = _parse_judg_audit(origin_judg_raw)
     judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
     judg_branch_name: str = judg_branch(judg_payload)
+    if not judg_branch_name:
+        # 兼容：分组结果未携带 orgJudg 标记时，按是否存在原始记录文件明细判断归属，
+        # 避免判定依据问题因分支为空而不计入任何维度
+        judg_branch_name = (
+            "origin" if flatten_grouped_items(state.originJudgAudit) else "no_origin"
+        )
     if judg_branch_name == "origin":
         record_dim = _merge_env_dim(record_dim, judg_issues, judg_pending, judg_status)
     elif judg_branch_name == "no_origin":

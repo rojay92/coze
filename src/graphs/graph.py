@@ -142,7 +142,7 @@ builder.add_node("rpt_instrument_assemble", rpt_instrument_assemble_node)
 builder.add_node("rpt_instrument_audit", rpt_instrument_audit_node)
 builder.add_node("lims_fetch_standard", lims_fetch_standard_node)
 builder.add_node("standard_audit", standard_audit_node)
-builder.add_node("rpt_standard_audit", rpt_standard_audit_node, metadata={"type": "agent", "llm_cfg": "config/rpt_standard_audit_llm_cfg.json"})
+builder.add_node("rpt_standard_audit", rpt_standard_audit_node)
 builder.add_node("stage_compliance_split", stage_compliance_split_node)
 # 资质审核分组
 builder.add_node("report_seal_fetch", report_seal_fetch_node)

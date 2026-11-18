@@ -8,7 +8,8 @@
 用例覆盖：
 1. 标准编号识别覆盖 JT/T、JTG/T、GBZ、JGJ/T 等前缀，且容忍编号内部空白（PDF 折行）；
 2. `basis_equal` 对「一侧多出标准」明确判不一致并写明缺哪条；
-3. `_judg_payload` 原始记录多一条 → 不通过 + 逐条明细；报告多一条 → 同样不通过；
+3. `_judg_payload` 以原始记录为主侧：原始记录多一条 → 不通过 + 逐条明细；
+   报告多一条 → 通过（报告侧多余不判定，2026-05 口径与仪器一致性审核对齐）；
 4. 判定依据标签行折行时能续接抽取（否则原始记录侧会少抽一条）；
 5. 抽取层 `_build_judg_standards` 能抽到 JT 类编号；
 6. 两侧完全一致时仍判通过（回归）。
@@ -59,28 +60,26 @@ def test_judg_payload_origin_has_extra_standard_fails() -> None:
     payload = _judg_payload(REPORT_JUDG, ORIGIN_JUDG)
     assert payload["itemStatus"] == "不通过"
     rows = payload["details"]
-    assert len(rows) == 2
-    diff_rows = [row for row in rows if row["subStatus"] == "不一致"]
-    assert len(diff_rows) == 1
-    assert diff_rows[0]["rptReviewValue"] == ""
-    assert "JT/T 523-2022" in diff_rows[0]["originReviewValue"]
-    assert "报告未引用" in diff_rows[0]["summary"]
+    assert len(rows) == 1
+    assert rows[0]["subStatus"] == "不一致"
+    assert rows[0]["rptReviewValue"] == ""
+    assert "JT/T 523-2022" in rows[0]["originReviewValue"]
+    assert "未标注" in rows[0]["summary"]
 
 
-def test_judg_payload_report_has_extra_standard_fails() -> None:
+def test_judg_payload_report_has_extra_standard_passes() -> None:
+    """报告侧多出的判定依据不判定、不计问题（2026-05 口径：以原始记录为主侧）"""
     payload = _judg_payload(ORIGIN_JUDG, REPORT_JUDG)
-    assert payload["itemStatus"] == "不通过"
+    assert payload["itemStatus"] == "通过"
     diff_rows = [row for row in payload["details"] if row["subStatus"] == "不一致"]
-    assert len(diff_rows) == 1
-    assert "JT/T 523-2022" in diff_rows[0]["rptReviewValue"]
-    assert "原始记录未引用" in diff_rows[0]["summary"]
+    assert diff_rows == []
 
 
 def test_judg_payload_same_multi_standards_passes() -> None:
-    """两侧都是同两条 → 两条一致明细、通过（回归，不能被改动影响）"""
+    """两侧都是同两条 → 汇总一条一致明细、通过（回归，不能被改动影响）"""
     payload = _judg_payload(ORIGIN_JUDG, ORIGIN_JUDG)
     assert payload["itemStatus"] == "通过"
-    assert [row["subStatus"] for row in payload["details"]] == ["一致", "一致"]
+    assert [row["subStatus"] for row in payload["details"]] == ["一致"]
 
 
 def test_judg_payload_unrecognized_second_item_not_merged() -> None:
