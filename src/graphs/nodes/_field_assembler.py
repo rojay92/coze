@@ -30,6 +30,32 @@ MAX_CANDIDATES = 5
 MAX_VALUE_LEN = 80
 MAX_ARRAY_ITEMS = 30
 
+# 「检测对象」三层字段（检测参数 / 检测内容 / 检测项目）：报告里常按行、按单元格逐条排列，
+# 需要允许「一个字段引用多条候选」，把多条候选值按原文顺序合并成一个多值字符串，
+# 否则 5 行的检测项目表只会取到第一条。
+MULTI_VALUE_FIELDS = frozenset({"paramName", "contentName", "archivesName"})
+# 多值合并分隔符（与抽取侧汇总、审核侧拆分口径保持一致）
+MULTI_VALUE_JOINER = "、"
+# 允许「孤标签 + 多行列举」承接的标签（仅检测对象三层，避免误并正文段落）
+_MULTILINE_VALUE_LABELS = frozenset(
+    {
+        "检测项目",
+        "检测项目名称",
+        "鉴定项目",
+        "排查内容",
+        "排查项目",
+        "检测参数",
+        "参数名称",
+        "检测内容",
+        "检验内容",
+        "测试内容",
+        "试验内容",
+    }
+)
+_MULTILINE_MAX_ITEMS = 8
+# 检测对象三层字段属于多值字段：候选上限放宽到 10（检测项目表常见 5~8 项）
+_MULTI_VALUE_LIMIT = 10
+
 # 目标字段 → 报告里可能出现的标签别名（越靠前越优先）
 FIELD_LABELS: Dict[str, List[str]] = {
     "engName": ["工程名称", "工程名", "项目名称", "单位工程名称"],
@@ -274,6 +300,9 @@ def _collect_kv_lines(text: str) -> List[Dict[str, Any]]:
                     ):
                         label = line.rstrip(LABEL_SUFFIX).strip()
                         value = _clean_value(next_line)
+                        # 检测对象三层字段：表格线性化成「一行一个参数」时，继续向后承接列举行
+                        if label in _MULTILINE_VALUE_LABELS:
+                            value = _collect_multiline_value(lines, index, value)
             if not label or not value:
                 continue
             if VALUE_PREFIX_RE.match(label) or len(label) > 22:
@@ -299,6 +328,48 @@ def _count_label_hits(line: str) -> int:
                 hits += 1
                 break
     return hits
+
+
+def _join_multi_values(values: List[str]) -> str:
+    """多条候选值按原文顺序合并：去空、归一化去重、以「、」连接"""
+    merged: List[str] = []
+    seen: set = set()
+    for raw in values:
+        value: str = _clean_value(raw)
+        if not value:
+            continue
+        key: str = _norm(value)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append(value)
+    return MULTI_VALUE_JOINER.join(merged)
+
+
+def _collect_multiline_value(lines: List[str], label_index: int, first_value: str) -> str:
+    """孤标签后的多行列举承接：把紧随其后的连续短行合并成多值字符串
+
+    仅对「检测参数/检测内容/检测项目」三层标签启用：报告表格被线性化成
+    「检测项目：」+ 每行一个参数时，只承接第一行会漏掉其余参数。
+    遇到空行、标签行、数字/符号引导行、命中其它字段别名、超长或超条数即停止。
+    """
+    items: List[str] = [first_value]
+    total: int = len(first_value)
+    position: int = label_index + 2
+    while position < len(lines) and len(items) < _MULTILINE_MAX_ITEMS:
+        candidate: str = lines[position].strip()
+        position += 1
+        if not candidate or len(candidate) > 30:
+            break
+        if candidate.endswith(tuple(LABEL_SUFFIX)):
+            break
+        if VALUE_PREFIX_RE.match(candidate) or _count_label_hits(candidate) > 0:
+            break
+        if total + len(candidate) + 1 > MAX_VALUE_LEN:
+            break
+        items.append(candidate)
+        total += len(candidate) + 1
+    return _join_multi_values(items)
 
 
 def _is_exact_label(label: str) -> bool:
@@ -758,7 +829,7 @@ def build_candidates(
         field: str = _match_field(str(entry.get("label", "")))
         if not field:
             continue
-        limit: int = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+        limit: int = _MULTI_VALUE_LIMIT if field in MULTI_VALUE_FIELDS else (10 if field in ARRAY_FIELDS else MAX_CANDIDATES)
         _add_candidate(
             fields.setdefault(field, []),
             entry.get("value"),
@@ -777,7 +848,7 @@ def build_candidates(
             field = _match_field(header)
             if not field:
                 continue
-            limit = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+            limit = _MULTI_VALUE_LIMIT if field in MULTI_VALUE_FIELDS else (10 if field in ARRAY_FIELDS else MAX_CANDIDATES)
             for row in table.get("rows") or []:
                 if column < len(row):
                     _add_candidate(fields.setdefault(field, []), row[column], page, "table", header, page_index, limit, field)
@@ -795,7 +866,7 @@ def build_candidates(
         field = _match_field(label)
         if not field:
             continue
-        limit = 10 if field in ARRAY_FIELDS else MAX_CANDIDATES
+        limit = _MULTI_VALUE_LIMIT if field in MULTI_VALUE_FIELDS else (10 if field in ARRAY_FIELDS else MAX_CANDIDATES)
         for value in values or []:
             page = page_index.get(_norm(value), 0) or cell_page.get(_norm(value), 0)
             _add_candidate(fields.setdefault(field, []), value, page, "table_kv", label, page_index, limit, field)
@@ -1092,6 +1163,31 @@ def apply_evidence(
                         issues, field, ref, "field_mismatch", f"候选编号 {ref} 属于字段 {index[ref][0]}"
                     )
             continue
+        # 检测对象三层字段（检测参数/检测内容/检测项目）允许「一字段多候选」：
+        # 报告表格逐一列举时（一行一个参数），按原文顺序把自有候选值合并成多值字符串，
+        # 避免只取到第一条；跨字段引用仍拒绝，不做跨字段写值。
+        if len(refs) > 1 and field in MULTI_VALUE_FIELDS:
+            own_values: List[str] = []
+            for ref in refs:
+                ref_hit: Optional[Tuple[str, Dict[str, Any], bool]] = index.get(ref)
+                if ref_hit is None:
+                    _record_issue(issues, field, ref, "unknown_reference", "候选编号不存在")
+                    logger.warning("候选编号回填忽略：%s 引用的 %s 不存在", field, ref)
+                    continue
+                ref_owner, ref_item, ref_is_array = ref_hit
+                if ref_owner != field or ref_is_array:
+                    _record_issue(
+                        issues, field, ref, "field_mismatch", f"候选编号 {ref} 属于字段 {ref_owner}"
+                    )
+                    logger.warning("候选编号回填拒绝：%s 引用的 %s 属于字段 %s", field, ref, ref_owner)
+                    continue
+                ref_value: str = _clean_value(ref_item.get("value"))
+                if ref_value:
+                    own_values.append(ref_value)
+            merged: str = _join_multi_values(own_values)
+            if merged:
+                corrected[field] = merged
+            continue
         hit: Optional[Tuple[str, Dict[str, Any], bool]] = index.get(reference.strip())
         if hit is None:
             _record_issue(issues, field, reference, "unknown_reference", "候选编号不存在")
@@ -1174,6 +1270,23 @@ def fill_from_candidates(
             continue
         current: Any = data.get(field)
         if current not in (None, "", [], {}):
+            continue
+        if field in MULTI_VALUE_FIELDS:
+            # 检测对象三层字段是多值字段：把可信来源的候选全部按原文顺序合并后回补，
+            # 只补第一条会把「检测项目表逐行列举」的其他参数丢掉
+            fillable_values: List[str] = []
+            for multi_item in fields.get(field) or []:
+                if not isinstance(multi_item, dict):
+                    continue
+                if str(multi_item.get("source") or "") not in _FILLABLE_SOURCES:
+                    continue
+                multi_value: str = _clean_value(multi_item.get("value"))
+                if multi_value and _value_acceptable(field, multi_value):
+                    fillable_values.append(multi_value)
+            merged_fill: str = _join_multi_values(fillable_values)
+            if merged_fill:
+                data[field] = merged_fill
+                filled.append(field)
             continue
         for item in fields.get(field) or []:
             if not isinstance(item, dict):

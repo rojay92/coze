@@ -1559,3 +1559,17 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **实现 2**：`lims_fetch_instrument_node` 新增 `_detail_row_no_code`，`_build_details/_build_payload` 增加 `equipment_items` 入参并按 `equipmentList` 顺序逐台出行：无编号项出一行 `reviewContent="名称（报告未提供唯一性编号）"`、`subStatus=""`、`summary="报告未提供唯一性编号，无法查询 LIMS 台账，建议人工核实"`；`_overall_status` 不把空结论计为不通过；`_log_summary` 追加「其中无编号仪器 N 台（未参与有效性判定）」。
 - **实现 3**：`state.py` 中 `equipmentList` 三处字段描述、`rpt_instrument_assemble_node` 节点说明同步更新为「含无编号项（no 为空串）」。`summary_audit_node._parse_dev_audit` 只采集 `subStatus=无效` 的行，提示行不影响汇总结论。
 - **测试**：`test_instrument_name_priority.py` 更新组装期望（`equipmentList` 含 `{"name":"无编号仪器","no":""}`），新增 `test_no_code_equipment_row_shown_without_affecting_status`（地质雷达/罗盘/地质锤 → 3 行明细、status=通过、地质锤行 subStatus 为空且 summary 含「无法查询 LIMS 台账」）。`pytest src/tests` **834 项全通过**。
+
+## 变更记录：检测项目表抽取修复（BGLQ04260325-ZJ1 类报告参数抽不到，2026-01）
+
+- **问题现象**：报告存在「检测项目：细度、标准稠度用水量、凝结时间、安定性、胶砂强度」，但资质范围审核展示「检测参数未抽取」。根因有两层：① 早期版本只读 `paramName`，该报告只有「检测项目」栏；② 抽取层会把检测项目表挤出片段，且只允许单值引用。
+- **修复 1｜锚点补齐**（`nodes/_anchor_helper.py`）：`_ANCHOR_RULES` 新增 `detect_object` 锚点（检测/检验/试验/测试/鉴定/排查 + 项目/参数/内容 + 名称），保证长报告正文中段的检测对象表进入抽取片段（此前只有编号/样品/日期/标准/仪器/结论/签署 + KV 行锚点）。
+- **修复 2｜孤标签多行承接**（`nodes/_field_assembler.py`）：新增 `_MULTILINE_VALUE_LABELS`（检测参数/检测内容/检测项目及别名的白名单）与 `_collect_multiline_value()`；「检测项目：」后逐行列举的参数会被合并成「细度、标准稠度用水量、…」单值，上限 `_MULTILINE_MAX_ITEMS=8` 条 / `MAX_VALUE_LEN=80` 字符，遇空白行、标签行、数字引导行即停止。
+- **修复 3｜多值字段多候选引用**（`nodes/_field_assembler.py`）：新增 `MULTI_VALUE_FIELDS = {paramName, contentName, archivesName}`、`_MULTI_VALUE_LIMIT=10`、`_join_multi_values()`（原文顺序 + 归一化去重 + 「、」连接）；`apply_evidence()` 对这三个字段支持 `"archivesName":"E1,E2,E3"` 多条候选合并（跨字段引用仍拒绝），`build_candidates()` 与 `fill_from_candidates()` 同步放宽候选上限并对多值字段整体合并回补（此前只取第一条）。
+- **修复 4｜提示词**（`config/structured_extract_llm_cfg.json`）：evidence 规则新增「检测对象三层字段按行/按单元格逐条排列时必须写全部候选编号（逗号连接）、值按原文顺序用「、」连接；其余字段仍只允许一个编号」。
+- **校验**：
+  - 「检测项目：」+ 5 行列举 → `archivesName` 合并为 1 条候选「细度、标准稠度用水量、凝结时间、安定性、胶砂强度」；
+  - 5 行「检测项目  值」（双空格 KV）→ 5 条候选，evidence 多引用合并回同一字符串；
+  - 锚点片段含「检测项目」行；
+  - `pytest src/tests` **834 项全通过**（提示词快照已刷新），`test_run` 全链路通过。
+- **剩余边界**：候选上限 10 条（检测项目超过 10 项会截断）；值内含竖线/超 80 字符仍会被拒；扫描件逐单元格线性化且无冒号/双空格的极端版式仍可能漏，需 S3 层表格解析兜底。
