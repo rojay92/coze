@@ -1475,3 +1475,16 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **不改动**：2 类审核项归并口径（`编号不一致`/`字段不一致`）、`status/subStatus` 二值、仪器名称—编号确定性核查、format_audit / summary 聚合逻辑。
 - **验证**：节点级用例覆盖「细度 ≥5.0 vs 安定性 ≤5.0 → 剔除」「报告编号两位不同 → 保留」「42.5 vs 42.0 → 保留」；`test_run` 全链路通过。
 
+
+## 变更记录：P3 结构侧治理（表格行记录 / 分片不切断表格 / 页码口径）
+
+- **背景**：P0/P1/P2 已能拦住本次误报，但根因（文本层没有行列结构）仍靠提示词约束模型自觉。P3 把「表格行」作为一等输入交给审核，并把分片切点、页码口径一并统一。
+- **实现（P3-1 表格行记录）**：
+  1. 新增 `nodes/_table_row_helper.py`：`render_table_rows(tables)` 把网格表格（`page/headers/rows`）渲染成「一行一条」的 `[页N 行M] 列名=值 | 列名=值 …` 记录（行数 120、单格 40 字、整块 6000 字符上限）；`printed_page_map` / `normalize_pages_to_printed` 做物理页→印刷页换算；`attach_table_rows` 按分片 `page_start/page_end` 把行记录挂到分片。
+  2. `input_extract_node` 输出 `reportTableRows`（随 `GlobalState` 传播）；`doc_slice_node` 调用 `attach_table_rows` 写进分片缓存；`loop_graph._model_text` 在分片正文后追加「本分片表格行记录（判定字段归属以本块为准）」块。
+  3. `context_audit_node` 非分片模式下把行记录追加到审核输入；`config/context_audit_llm_cfg.json` sp 新增 `R8 表格行记录优先`（同一行内不同列的值不构成同一字段两处取值；该块缺失才回退正文）。
+- **实现（P3-2 分片不切断表格）**：`_doc_slice_helper` 新增 `_is_table_row`（`a | b | c` 或多空格分列判定）；`_split_by_chars` 遇相邻表格行时不按目标字符数切分（继续累积到表格结束或逼近硬上限），必须切开时把表头行带到下一片开头；`CHUNK_SCHEMA` 3 → 4，旧分片缓存自动失效重建。
+- **实现（P3-3 页码口径）**：`context_audit_node` 按 `reportPartsStatus.parts` 页偏移把条目「第N页」（PDF 物理全局页）归一为报告印刷页码；sp 新增 `R9 页码口径`（引用页脚印刷页，无法确定则只写行/检测项目，禁止臆造）。
+- **附带修正**：`input_extract_node` 三处 `merged.get(...)` 的 `isinstance` 收窄改为先落本地变量（消除 pyright `Any | dict | None` 赋值告警，行为不变）。
+- **不改动**：13 类固定审核项的归并与铺行、`status/subStatus` 二值、LIMS/印章判定、`graph.py` 边结构（新字段全部走 `GlobalState` 同名合并）。
+- **验证**：行记录渲染（`[页1 行1] 序号=2 | 检测项目=细度 | 技术要求=≥5.0 …`）、页映射（物理4→印刷2）、分片保护（切片首行不再是表格行）均通过节点级用例；`test_run` 用 `assets/mock/cement_report_table.pdf` 跑通，日志确认「表格结构化：网格字段 8 个（来源=pdf/docx-grid）」「表格行记录已按页码挂载到分片: 页数=1」，`字段不一致` 输出「未发现」；无表格的 `test_report.pdf` 回归同样通过。

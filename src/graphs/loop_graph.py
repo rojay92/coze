@@ -132,14 +132,18 @@ def _normalize_item(raw: Any, chunk: Dict[str, Any]) -> Optional[Dict[str, Any]]
 
 
 def _model_text(chunk: Dict[str, Any]) -> str:
-    """模型阅读用的分片正文：带【第N页】页锚，便于模型引用真实页码
+    """模型阅读用的分片正文：带【第N页】页锚 + 本分片的表格行记录
 
     规则判定仍使用不带锚的 chunk["text"]，避免锚行干扰行级判重。
+    表格行记录（attach_table_rows 按页码挂载）是一行一条、带列名的结构化记录，
+    供模型判定「两处取值是否属于同一行」，避免文本层行拼接把相邻两行单元格值当成同一字段。
     """
     marked = str(chunk.get("text_marked", "") or "")
-    if marked.strip():
-        return marked
-    return str(chunk.get("text", "") or "")
+    body = marked if marked.strip() else str(chunk.get("text", "") or "")
+    rows = str(chunk.get("table_rows", "") or "").strip()
+    if not rows:
+        return body
+    return f"{body}\n\n【本分片表格行记录（一行一条；判定字段归属以本块为准）】\n{rows}\n"
 
 
 def _scan_one_chunk(

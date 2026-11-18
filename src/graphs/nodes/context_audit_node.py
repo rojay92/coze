@@ -15,6 +15,7 @@ from graphs.nodes._audit_utils import build_result, clip_for_llm
 from graphs.nodes._anchor_helper import value_occurrence_excerpt
 from graphs.nodes._issue_merge_helper import merge_language_items
 from graphs.nodes._row_binding_guard import drop_cross_row_binding_items
+from graphs.nodes._table_row_helper import normalize_pages_to_printed, printed_page_map
 from graphs.nodes._audit_item_schema import read_items, to_payload
 from graphs.nodes.format_audit_node import (
     _downgrade_table_layout_items,
@@ -521,6 +522,12 @@ def context_audit_node(
                     len(report_text),
                     len(audit_text),
                 )
+            # 表格行记录（一行一条、带列名）作为行归属依据，优先于文本层行拼接；
+            # 模型据此可判定「两个取值是否属于同一行」，从机制上避免跨行误配
+            table_rows: str = str(getattr(state, "reportTableRows", "") or "").strip()
+            if table_rows:
+                audit_text = f"{audit_text}\n\n【表格行记录（按行列坐标还原，判定字段归属以本块为准）】\n{table_rows}\n"
+                logger.info("上下文一致性审核附加表格行记录 %d 字符", len(table_rows))
             result = call_review_llm(
                 ctx,
                 config,
@@ -541,6 +548,15 @@ def context_audit_node(
     # 跨行错配守卫：表格相邻行/单元格的值（如「细度 ≥5.0」与「安定性 ≤5.0」）被模型当成
     # 同一字段两处取值时，按「数值相同、仅比较符不同即非取值不一致」剔除，避免跨行误报
     items = drop_cross_row_binding_items(items, report_text)
+    # 页码口径统一：条目里的「第N页」是 PDF 物理全局页，这里按分册页偏移换算成报告印刷页码，
+    # 与页脚印刷页、格式审核共用同一口径，避免「页脚第2页、条目第4页」的自相矛盾
+    page_map = printed_page_map(state.reportPartsStatus if isinstance(state.reportPartsStatus, dict) else {})
+    if page_map:
+        for item in items:
+            for key in ("field", "summary"):
+                if isinstance(item.get(key), str):
+                    item[key] = normalize_pages_to_printed(str(item[key]), page_map)
+        logger.info("上下文一致性审核条目页码已按印刷页口径归一（映射 %d 页）", len(page_map))
 
     fail_count = sum(1 for item in items if item.get("match") == "不通过")
     pending_count = sum(1 for item in items if item.get("match") == "待确认")

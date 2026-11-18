@@ -27,6 +27,9 @@ CACHE_DIR = os.getenv("AUDIT_DOC_CACHE_DIR", "/tmp/audit_doc_cache")
 # 相比 4500 字符/片可减少约 40% 的模型调用次数（每片一次调用，调用次数直接决定成本）。
 TARGET_CHARS = 7000
 MAX_CHUNK_CHARS = 9000
+# 表格行识别：docx/表格化文本用「 | 」分列，PDF 文本层用多空格分列（≥2 处连续空格）
+_TABLE_CELL_SEP_RE = re.compile(r"\s\|\s")
+_TABLE_BLANK_RUN_RE = re.compile(r"\s{2,}")
 # 单片有效字符下限（去空白/标点后），低于该值视为无可审内容，跳过模型调用
 MIN_MEANINGFUL_CHARS = 40
 # 统计页数用的平均每页字符数（无页标记时用于估算页码）
@@ -34,7 +37,7 @@ AVG_CHARS_PER_PAGE = 1200
 # 每个批次并发扫描的分片数（可用环境变量 CHUNK_BATCH_SIZE 覆盖）
 BATCH_SIZE = max(1, int(os.environ.get("CHUNK_BATCH_SIZE", "4")))
 # 分片结构版本：切分参数（目标/硬上限字符数）变更时递增，读缓存时据此判断是否为旧结构缓存
-CHUNK_SCHEMA = 3
+CHUNK_SCHEMA = 4
 
 # 扫描件 OCR 链路写入的页标记： 【第3页】
 _PAGE_MARKER_RE = re.compile(r"【\s*第\s*(\d+)\s*页\s*】")
@@ -71,11 +74,29 @@ def _page_segments(text: str) -> List[Tuple[int, str]]:
     return segments
 
 
+def _is_table_row(line: str) -> bool:
+    """判断一行是否为表格行（docx 的「a | b | c」或多空格分列的文本层表格行）"""
+    stripped = line.strip()
+    if len(stripped) < 8:
+        return False
+    if len(_TABLE_CELL_SEP_RE.findall(stripped)) >= 2:
+        return True
+    return len(_TABLE_BLANK_RUN_RE.findall(stripped)) >= 2
+
+
 def _split_by_chars(text: str, target: int = TARGET_CHARS, hard_limit: int = MAX_CHUNK_CHARS) -> List[str]:
-    """无页标记时按行累积切分；单行超长或累计超硬上限时强制切断"""
+    """无页标记时按行累积切分；单行超长或累计超硬上限时强制切断
+
+    表格保护（不切断表格）：
+    - 相邻两行都是表格行时，即使超过目标字符数也继续累积，直到表格结束或逼近硬上限，
+      避免把同一张表切成「前片无表头、后片无行标签」的碎片（跨行取值会被误判为同一字段）；
+    - 确实必须切开（达到硬上限）时，把表格起始行（表头行）带到下一片开头，保证下一片仍有列名可参照。
+    """
     pieces: List[str] = []
     buffer: List[str] = []
     buffer_len = 0
+    table_header: str = ""
+    prev_is_table = False
 
     def flush() -> None:
         nonlocal buffer, buffer_len
@@ -91,13 +112,25 @@ def _split_by_chars(text: str, target: int = TARGET_CHARS, hard_limit: int = MAX
             flush()
             for start in range(0, line_len, hard_limit):
                 pieces.append(line[start:start + hard_limit])
+            table_header = ""
+            prev_is_table = False
             continue
-        if buffer_len + line_len > target:
-            flush()
+        is_table = _is_table_row(line)
+        if buffer and buffer_len + line_len > target:
+            inside_table = prev_is_table and is_table
+            if not inside_table or buffer_len + line_len > hard_limit:
+                flush()
+                # 断表续接：切片从表格中间开始时，补回表头行，避免下一片丢失列名
+                if is_table and table_header:
+                    buffer.append(table_header)
+                    buffer_len += len(table_header)
+        if is_table and not prev_is_table:
+            table_header = line
         buffer.append(line)
         buffer_len += line_len
         if buffer_len >= hard_limit:
             flush()
+        prev_is_table = is_table
     flush()
     return [piece for piece in pieces if piece.strip()]
 

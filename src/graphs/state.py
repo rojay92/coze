@@ -141,6 +141,7 @@ class GlobalState(BaseModel):
     reportText: str = Field(default="", description="检测报告解析出的全文文本")
     reportTableFields: dict = Field(default={}, description="报告表格结构化字段表（标签→值列表），用于「真缺失 / 假缺失」交叉校验")
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段 → 候选值/页码/来源 + 预装配的人员、仪器、标准数组 + 覆盖率），供结构化抽取做「映射式」抽取")
+    reportTableRows: str = Field(default="", description="报告表格行记录（表格网格还原的一行一条结构化记录，带页码与列名），供一致性审核按行归属判定字段，避免文本层行拼接误配")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽回填情况），用于判定空项/缺失是否为抽取残缺导致")
     originTexts: List[OriginRecordText] = Field(default=[], description="各原始记录文件按文件分组的文本列表（每项含 fileIndex/fileName/fileText/hasText/error，顺序与 orginfiles 一致）")
     limsEquipmentData: dict = Field(default={}, description="仪器设备审核前专用获取的 LIMS 仪器设备数据（仪器设备列表及检定有效期）")
@@ -316,6 +317,7 @@ class ExtractInputsOutput(BaseModel):
     reportCandidates: dict = Field(default={}, description="报告字段候选表（目标字段→候选值/页码/来源，含人员/仪器/标准预装配数组与覆盖率），供结构化抽取与审核三态判定使用")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（页级质量信号、可疑页清单、空槽数、已回填数），供格式审核对低质量页结论降级复核")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts），仅记录留档，供排查分册分页情况")
+    reportTableRows: str = Field(default="", description="报告表格行记录（按表格网格还原的一行一条结构化行记录，带页码/列名，字符上限受控），供一致性审核按行归属判定字段，避免文本层行拼接把相邻两行单元格值当成同一字段")
 
 
 class OriginInputExtractInput(BaseModel):
@@ -502,6 +504,8 @@ class ContextAuditInput(BaseModel):
     chunkIssues: List[dict] = Field(default=[], description="分片扫描产出的问题候选清单（非空时进入分片模式，仅消费 scope=context 的条目）")
     scanCoverage: dict = Field(default={}, description="分片扫描覆盖情况（用于向审核结论透出全文覆盖度）")
     extractionQuality: dict = Field(default={}, description="报告抽取质量报告（含多列表格页清单）：表格页上的错位/序号/重复页类结论降级或剔除，避免文本层行拼接伪影被当成报告问题")
+    reportTableRows: str = Field(default="", description="报告表格行记录（一行一条、带页码与列名）：作为「行/单元格」归属依据随审核输入送模型，优先于文本层行拼接")
+    reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（parts 含页偏移/印刷首页）：用于把条目页码从 PDF 物理页换算为报告印刷页，统一页码口径")
 
 
 class ContextAuditOutput(BaseModel):
@@ -941,6 +945,7 @@ class DocSliceInput(BaseModel):
     hasCover: Optional[str] = Field(default=None, description="是否有封面页（是/否）：取值为报告封面抽取节点的判定结果，为是时分片不包含封面页，封面由封面审核节点单独审核")
     reportLibrary: list = Field(default=[], description="报告知识库文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（用于缓存键兜底）")
+    reportTableRows: str = Field(default="", description="报告表格行记录（一行一条、带页码与列名）：按页码挂到对应分片，供分片扫描按行归属判定字段")
 
 
 class DocSliceOutput(BaseModel):

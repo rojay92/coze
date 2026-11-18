@@ -18,6 +18,7 @@ from graphs.nodes._input_extract_helper import (
     SLOT_VISION_MAX_PAGES,
 )
 from graphs.nodes._field_assembler import augment_missing, build_candidates
+from graphs.nodes._table_row_helper import render_table_rows
 from graphs.nodes._extract_quality_helper import (
     find_empty_slots,
     verify_and_fill_empty_slots,
@@ -43,16 +44,15 @@ def extract_inputs_node(
 
     merged: Dict[str, Any] = merge_report_parts(ctx, list(state.reportfiles or []))
     report_text: str = str(merged.get("text") or "")
-    parts_status: Dict[str, Any] = merged.get("status") if isinstance(merged.get("status"), dict) else {}
+    status_raw: Any = merged.get("status")
+    parts_status: Dict[str, Any] = status_raw if isinstance(status_raw, dict) else {}
     alt_texts: List[str] = [str(item) for item in (merged.get("altTexts") or []) if isinstance(item, str)]
     tables: List[Dict[str, Any]] = [item for item in (merged.get("tables") or []) if isinstance(item, dict)]
-    table_fields: Dict[str, List[str]] = (
-        merged.get("tableFields") if isinstance(merged.get("tableFields"), dict) else {}
-    )
+    table_fields_raw: Any = merged.get("tableFields")
+    table_fields: Dict[str, List[str]] = table_fields_raw if isinstance(table_fields_raw, dict) else {}
     table_layout_pages: List[int] = [int(page) for page in (merged.get("tableLayoutPages") or []) if page]
-    page_router: Dict[int, Tuple[File, int]] = (
-        merged.get("pageRouter") if isinstance(merged.get("pageRouter"), dict) else {}
-    )
+    page_router_raw: Any = merged.get("pageRouter")
+    page_router: Dict[int, Tuple[File, int]] = page_router_raw if isinstance(page_router_raw, dict) else {}
     parts: List[Dict[str, Any]] = [item for item in (merged.get("parts") or []) if isinstance(item, dict)]
 
     report_candidates: Dict[str, Any] = {}
@@ -143,4 +143,6 @@ def extract_inputs_node(
         reportCandidates=report_candidates,
         extractionQuality=extraction_quality,
         reportPartsStatus=parts_status,
+        # 表格行记录（一行一条、带页码与列名）：供一致性审核按行归属判定，避免文本层行拼接误配
+        reportTableRows=render_table_rows(tables),
     )
