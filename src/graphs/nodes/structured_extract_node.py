@@ -21,6 +21,7 @@ from graphs.nodes._field_assembler import (
     fill_from_candidates,
     build_candidates,
     render_prompt,
+    _normalize_equipment_no,
 )
 from graphs.nodes._verify_helper import verify_fields
 from graphs.nodes._evidence_guard_helper import compute_field_states
@@ -368,11 +369,13 @@ def _normalize_equipment(result: dict) -> List[dict]:
                 no = _first_str(it.get("equipmentNo"), it.get("no"))
             elif isinstance(it, str) and it.strip():
                 name = it.strip()
+            # 占位符（/ — 无）不是真实编号：统一归一为空串，供下游区分「有仪器无编号」与「编号已抽到」
+            no = _normalize_equipment_no(no)
             if name or no:
                 items.append({"name": name, "no": no})
     if not items:
         name = _first_str(result.get("equipmentName"))
-        no = _first_str(result.get("equipmentNo"))
+        no = _normalize_equipment_no(_first_str(result.get("equipmentNo")))
         if name or no:
             items.append({"name": name, "no": no})
     return items
@@ -460,17 +463,24 @@ def structured_extract_node(
         # 候选表已覆盖大部分字段，正文片段退化为「补漏用」，因此可以显著压缩
         prompt_text: str = field_level_excerpt(report_text, head_chars=2400, tail_chars=600, anchor_chars=3000)
         candidate_text: str = render_prompt(candidates) if candidates.get("fields") else ""
+        # 表格行记录（一行一条、带页码与列名）：仪器/人员等表格字段按行取值，避免文本层跨行错配
+        table_rows: str = str(getattr(state, "reportTableRows", "") or "").strip()
         logger.info(
-            "结构化抽取输入：原文 %d 字符 → 片段 %d 字符 + 候选表 %d 字符（候选覆盖 %s/%s）",
+            "结构化抽取输入：原文 %d 字符 → 片段 %d 字符 + 候选表 %d 字符 + 表格行 %d 字符（候选覆盖 %s/%s）",
             len(report_text),
             len(prompt_text),
             len(candidate_text),
+            len(table_rows),
             (candidates.get("coverage") or {}).get("filled", 0),
             (candidates.get("coverage") or {}).get("total", 0),
         )
         raw, llm_error = safe_call_review_llm(
             ctx, config,
-            {"reportText": prompt_text, "candidates": candidate_text},
+            {
+                "reportText": prompt_text,
+                "candidates": candidate_text,
+                "tableRows": table_rows or "无（本报告未还原出表格网格，请仅依据候选表与正文片段抽取）",
+            },
         )
         if llm_error:
             logger.error("报告结构化抽取调用大模型失败: %s", llm_error)

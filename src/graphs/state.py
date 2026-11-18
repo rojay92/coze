@@ -382,6 +382,7 @@ class StructuredExtractInput(BaseModel):
     """报告结构化数据抽取节点输入"""
     reportText: str = Field(default="", description="报告全文文本，优先复用已解析内容")
     reportCandidates: dict = Field(default={}, description="字段候选表（目标字段→候选值/页码/来源 + 预装配数组），抽取时优先在此表中选值，避免模型在碎片里猜配对")
+    reportTableRows: str = Field(default="", description="报告表格行记录（一行一条、带页码与列名），优先用于仪器/人员等表格字段的名称-编号同行配对，避免文本层跨行错配")
     reportLibrary: list = Field(default=[], description="报告存入知识库后返回的文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（由报告数据提取节点产出，报告侧/原始记录侧分支共用的关联键）")
     reportNo: str = Field(default="", description="报告编号（统一变量，由编号抽取节点产出）")

@@ -15,12 +15,19 @@ _STOPS = ("序号", "检测日期", "混凝土类型", "实测", "构件名称",
 
 
 def normalize_code(code: str) -> str:
-    """规范化编号：统一各类连字符为 ASCII 连字符，去除空白"""
+    """规范化编号：统一各类连字符为 ASCII 连字符，去除空白；占位符（/ — 无）视为无编号
+
+    报告表格里「地质锤」这类仪器的唯一性编号常写成「/」，它不是真实编号，
+    若原样进 equipmentCodes 会拿去 LIMS 查一个不存在的台账而误判「查无此仪器」。
+    """
     if not code:
         return ""
     out = re.sub(r"[\u2010-\u2015]", "-", code)
     out = re.sub(r"\s+", "", out)
-    return out.strip()
+    out = out.strip()
+    if re.fullmatch(r"[/\\／\-—–－_.。、]*", out) or out.lower() in {"无", "暂无", "未提供", "n/a", "na", "nil"}:
+        return ""
+    return out
 
 
 def strip_dangling_brackets(raw: str) -> str:

@@ -24,13 +24,17 @@ _ANCHOR_RULES: Tuple[Tuple[str, str], ...] = (
     ("sample", r"(?:样|试)\s*品\s*(?:编\s*号|名\s*称|状\s*态|来\s*源|数\s*量|规\s*格|等\s*级)|试\s*块|(?:点位|测点)\s*(?:编号|名称|状态)"),
     ("date", r"(收样|采样|检测|试验|签发|报告|成型|委托|送样|完成|出具)\s*日\s*期|日\s*期\s*[:：]|\d{4}\s*[年\-/]\s*\d{1,2}\s*[月\-/]\s*\d{1,2}"),
     ("standard", r"(GB|HJ|DB|JJG|ISO|CJ|SL|NY|SN|WS|CECS|T/)\s*/?\s*[A-Z]{0,3}\s*\d{2,}"),
-    ("instrument", r"(仪器|设备|装置)\s*(名称|编号|型号|规格)|型\s*号\s*[:：]|(检定|校准)\s*(证书|日期|结果)"),
+    ("instrument", r"(仪器|设备|装置)\s*(名称|编号|型号|规格)|型\s*号\s*[:：]|(检定|校准)\s*(证书|日期|结果)|(仪器|设备)\s*(投入|配备|清单)|唯一性\s*(编\s*号|编\s*码)"),
+    # 仪器设备表锚点：命中后按「整页扩窗」，避免多列表格把表头与数据行拆到锚点窗口之外
+    ("equipment_table", r"(?:仪器|设备)[^\n]{0,6}(?:投入|配备)[^\n]{0,4}表|(?:仪器|设备)\s*清\s*单|^\s*(?:[（(]?\s*[一二三四五六七八九十]+\s*[）)、.．]\s*)?探\s*测\s*设\s*备\s*$|表\s*\d+\s*[-－—.．]\s*\d+[^\n]{0,12}(?:仪器|设备)|唯一性\s*(?:编\s*号|编\s*码)"),
     ("conclusion", r"(检测|检验|评价|判定)\s*结\s*论|判\s*定\s*(依据|结果)|是否\s*合格|符\s*合\s*(要求|标准)"),
     ("person", r"(批准|审核|编制|签发|检测|主检)\s*(人|员|者)|授\s*权\s*签\s*字"),
 )
 _RULES_COMPILED: Tuple[Tuple[str, "re.Pattern[str]"], ...] = tuple(
     (name, re.compile(pattern)) for name, pattern in _ANCHOR_RULES
 )
+# 命中后需要「整页扩窗」的锚点类别：多列仪器设备表按单元格线性化，±N 行窗口装不下一条记录
+_EXPAND_PAGE_KINDS = frozenset({"equipment_table"})
 
 # 「标签 + 空白 + 值」与「a | b | c」这类表格行：表格里的字段行通常没有冒号，
 # 只有加这条规则才能在去重后仍把各页的字段行带进片段（否则表格字段整段丢失）
@@ -170,6 +174,34 @@ def _round_robin_by_page(
     return chosen
 
 
+def _page_line_ranges(line_pages: List[int]) -> Dict[int, List[int]]:
+    """页码 → 行号列表（保持文本顺序），用于「整页扩窗」"""
+    ranges: Dict[int, List[int]] = {}
+    for index, page_no in enumerate(line_pages):
+        ranges.setdefault(page_no, []).append(index)
+    return ranges
+
+
+# 新章节标题（一、二、… / 1. / （1））：出现时说明跨页表格已经结束，不再向下扩页
+_SECTION_HEAD_RE = re.compile(r"^\s*[（(]?\s*(?:[一二三四五六七八九十]+|\d{1,2})\s*[）)、.．]")
+
+
+def _page_continues_table(lines: List[str], start: int, end: int) -> bool:
+    """下一页是否仍是同一张表（表头复现/仍有设备行），用于表格跨页时补上续页"""
+    if start >= end:
+        return False
+    first_line: str = ""
+    for index in range(start, end):
+        text: str = lines[index].strip()
+        if text:
+            first_line = text
+            break
+    if first_line and _SECTION_HEAD_RE.match(first_line):
+        return False
+    joined: str = "\n".join(lines[start:end])
+    return bool(re.search(r"唯一性\s*(?:编\s*号|编\s*码)|ZDJC|仪器|设备|型号", joined))
+
+
 def build_anchor_text(
     text: str,
     kinds: Optional[Iterable[str]] = None,
@@ -183,7 +215,8 @@ def build_anchor_text(
       否则「报告编号」这类页眉会占满预算，把真正的字段行挤出片段；
     - `include_kv=True` 额外把「标签 + 空白 + 值」/「a | b | c」这类表格字段行纳入锚点，
       表格字段行通常不带冒号，只靠关键词锚点会整段漏掉；
-    - 超预算时按页轮转取块，保证后段页码也有代表，不再「遇到上限直接截断」。
+    - 仪器设备表锚点命中后按**整页**扩窗（并补跨页续页），避免多列表格把表头与数据行拆散；
+      超预算时优先保留表格页，再按页轮转分配剩余预算。
     """
     if not text:
         return ""
@@ -211,11 +244,35 @@ def build_anchor_text(
 
     # 命中行向上下扩展窗口，相邻窗口自然合并（用行号集合去重）
     selected: set = set()
+    priority_positions: set = set()
     for index in hit_kinds:
         for offset in range(-WINDOW_BEFORE, WINDOW_AFTER + 1):
             position = index + offset
             if 0 <= position < len(lines):
                 selected.add(position)
+
+    # 仪器设备表：命中即扩到整页（表格页的单元格会被线性化成独立行，±2 行窗口装不下一条记录）
+    expand_pages: set = set()
+    for index, names in hit_kinds.items():
+        if not _EXPAND_PAGE_KINDS.intersection(names):
+            continue
+        page_no: int = line_pages[index]
+        if page_no <= 0:
+            continue
+        expand_pages.add(page_no)
+    if expand_pages:
+        ranges: Dict[int, List[int]] = _page_line_ranges(line_pages)
+        for page_no in sorted(expand_pages):
+            for position in ranges.get(page_no, []):
+                selected.add(position)
+                priority_positions.add(position)
+            next_positions: List[int] = ranges.get(page_no + 1, [])
+            if next_positions and _page_continues_table(
+                lines, next_positions[0], next_positions[-1] + 1
+            ):
+                for position in next_positions:
+                    selected.add(position)
+                    priority_positions.add(position)
 
     blocks: List[Tuple[int, int, str]] = []
     for position in sorted(selected):
@@ -230,8 +287,24 @@ def build_anchor_text(
         return ""
     total_chars: int = sum(len(block) + 1 for _, _, block in blocks)
     if total_chars > max_chars:
-        blocks = _round_robin_by_page(blocks, max_chars)
+        priority_blocks: List[Tuple[int, int, str]] = [
+            block for block in blocks if block[0] in priority_positions
+        ]
+        other_blocks: List[Tuple[int, int, str]] = [
+            block for block in blocks if block[0] not in priority_positions
+        ]
+        if priority_blocks:
+            kept: List[Tuple[int, int, str]] = _round_robin_by_page(
+                priority_blocks, max(1, int(max_chars * 0.6))
+            )
+            used: int = sum(len(block) + 1 for _, _, block in kept)
+            kept += _round_robin_by_page(other_blocks, max_chars - used)
+            kept.sort(key=lambda item: item[0])
+            blocks = kept
+        else:
+            blocks = _round_robin_by_page(blocks, max_chars)
     return "\n".join(block for _, _, block in blocks)
+
 
 
 def anchor_stats(text: str, anchor_text: str) -> Dict[str, Any]:

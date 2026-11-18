@@ -55,6 +55,14 @@ _GRID_MAX_VALUES = 40
 # 目录/统计文件里这些表头是「标签-值」两列语义，按行配对而不是按列聚合
 _GENERIC_KV_HEADERS = frozenset({"项目", "内容", "名称", "参数", "说明", "项目名称"})
 _CJK_CLASS = r"\u4e00-\u9fa5"
+# 「无框线/扫描件」表格回退：lines 策略识别不到时改用 text 策略（按文字对齐推断列），
+# 但 text 策略对多栏正文也会误判，必须用表头关键词收口，且要求足够的行数与列数
+_TEXT_GRID_LABEL_HINTS: Tuple[str, ...] = (
+    "名称", "编号", "型号", "规格", "序号", "产地", "项目", "内容", "结果",
+    "日期", "单位", "数量", "备注", "类别", "仪器", "设备", "参数", "标准", "结论",
+)
+_TEXT_GRID_MIN_ROWS = 2
+_TEXT_GRID_MIN_COLS = 3
 
 
 def _split_keep_markers(text: str) -> List[str]:
@@ -372,6 +380,45 @@ def _pdf_table_page_numbers(text: str, page_count: int) -> List[int]:
     return picked[:PDF_TABLE_MAX_PAGES]
 
 
+def _usable_text_grid(rows: List[List[Any]]) -> bool:
+    """text 策略结果的收口：必须是「多列 + 有表头语义」的网格，避免把多栏正文误判成表格
+
+    lines 策略依赖矢量框线，扫描件/无框线表格识别不到；text 策略能按文字对齐推断列，
+    但对双栏排版的正文也会给出网格，所以这里用「列数 + 表头关键词」双重收口。
+    """
+    grid: List[List[str]] = [[_clean_cell(cell) for cell in row] for row in (rows or [])]
+    grid = [row for row in grid if any(cell for cell in row)]
+    if len(grid) < _TEXT_GRID_MIN_ROWS:
+        return False
+    width: int = max(len(row) for row in grid)
+    if width < _TEXT_GRID_MIN_COLS:
+        return False
+    header_cells: List[str] = [cell for cell in grid[0] if cell]
+    if len(header_cells) < 2:
+        return False
+    header_joined: str = "".join(header_cells)
+    return any(hint in header_joined for hint in _TEXT_GRID_LABEL_HINTS)
+
+
+def _iter_page_grids(page: Any, strategy: str) -> List[List[List[Any]]]:
+    """按指定策略读取单页的原始网格，异常时返回空列表"""
+    try:
+        tables = page.find_tables(strategy=strategy).tables
+    except Exception as error:  # noqa: BLE001 - 单页识别失败不影响其它页
+        logger.debug("表格识别失败（策略=%s）：%s", strategy, error)
+        return []
+    grids: List[List[List[Any]]] = []
+    for table in tables or []:
+        try:
+            rows: List[List[Any]] = table.extract()
+        except Exception as error:  # noqa: BLE001
+            logger.debug("表格内容读取失败（策略=%s）：%s", strategy, error)
+            continue
+        if rows:
+            grids.append(rows)
+    return grids
+
+
 def _fields_from_pdf_grid(
     file_obj: File,
     text: str,
@@ -382,30 +429,48 @@ def _fields_from_pdf_grid(
     这是修复「坐标错乱」的关键：文本层按基线排序会把多行单元格压平成独立行
     （「钢卷尺」行的测试项目被排到上一行、签字表的「检测鉴定人」被排到数据行之后），
     而表格网格本身就带行列坐标，标签与值天然同行同列。
+
+    策略：先 `lines`（矢量框线，最可靠）；某页没有产出任何字段时，再对同一页用 `text`
+    策略回退（无框线表/扫描件），并以「多列 + 表头关键词」收口，避免多栏正文被误判。
     """
     fields: Dict[str, List[str]] = {}
     content: bytes = FileOps.read_bytes(file_obj)
     if not content:
         return fields
     document = pymupdf.open(stream=content, filetype="pdf")
+    lines_pages: int = 0
+    text_pages: int = 0
+    page_numbers: List[int] = []
     try:
-        page_numbers: List[int] = _pdf_table_page_numbers(text, int(document.page_count))
+        page_numbers = _pdf_table_page_numbers(text, int(document.page_count))
         for page_no in page_numbers:
-            try:
-                tables = document[page_no - 1].find_tables(strategy="lines").tables
-            except Exception as error:  # noqa: BLE001 - 单页表格识别失败不影响其它页
-                logger.debug("第%d页表格识别失败：%s", page_no, error)
+            page = document[page_no - 1]
+            page_added: int = 0
+            for rows in _iter_page_grids(page, "lines"):
+                page_added += _merge_grid_rows(rows, fields, page_no, tables_out)
+            if page_added:
+                lines_pages += 1
                 continue
-            for table in tables or []:
-                try:
-                    rows: List[List[Any]] = table.extract()
-                except Exception as error:  # noqa: BLE001
-                    logger.debug("第%d页表格内容读取失败：%s", page_no, error)
+            # lines 策略在该页一无所获：回退 text 策略（无框线表格/扫描件常见）
+            for rows in _iter_page_grids(page, "text"):
+                if not _usable_text_grid(rows):
                     continue
-                _merge_grid_rows(rows, fields, page_no, tables_out)
+                added: int = _merge_grid_rows(rows, fields, page_no, tables_out)
+                if added:
+                    page_added += added
+            if page_added:
+                text_pages += 1
     finally:
         document.close()
+    if lines_pages or text_pages:
+        logger.info(
+            "PDF 表格识别：lines 命中 %d 页，text 回退命中 %d 页（候选页 %d 页）",
+            lines_pages,
+            text_pages,
+            len(page_numbers),
+        )
     return {label: values for label, values in fields.items() if values}
+
 
 
 def _merge_field_tables(

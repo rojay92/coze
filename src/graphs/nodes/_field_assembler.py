@@ -123,6 +123,31 @@ SCALAR_FIELDS: Tuple[str, ...] = tuple(field for field in FIELD_LABELS if field 
 EQUIPMENT_NAME_LABELS = ("仪器名称", "设备名称", "仪器设备名称", "名称")
 EQUIPMENT_NO_LABELS = ("唯一性编号", "仪器编号", "设备编号", "编号")
 EQUIPMENT_MODEL_LABELS = ("仪器型号", "规格型号", "型号", "型号规格")
+
+# ===== 文本层仪器行兜底（PDF 无表格网格时使用） =====
+# 仪器唯一性编号形态：ZDJC-2957 / ZDJC-F064（兼容 OCR 把连字符识别成各种破折号）
+_EQUIP_CODE_RE = re.compile(r"ZDJC(?:[-\u2010-\u2015]?[A-Z0-9]{1,6}){1,5}", re.IGNORECASE)
+# 仪器表区域起点：表格标题、表头或「唯一性编号」列名
+_EQUIP_TABLE_HEAD_RE = re.compile(
+    r"(?:仪器|设备)\s*(?:投入|配备|清单)\s*(?:一览)?\s*表?"
+    r"|(?:仪器|设备)\s*名\s*称"
+    r"|^(?:仪器设备|设备名称|仪器名称|主要仪器设备)$"
+)
+# 「唯一性编号」单独成行时只在附近有仪器/型号上下文时才认作表头，避免把人员表当成仪器表
+_EQUIP_NO_HEAD_RE = re.compile(r"^唯一性\s*(?:编\s*号|编\s*码)$")
+# 表格里的表头/单位/产地等非名称单元格，不能当成仪器名称
+_EQUIP_NON_NAME_CELLS = frozenset(
+    {
+        "仪器设备", "仪器名称", "设备名称", "名称", "型号", "规格", "规格型号", "型号规格",
+        "产地", "唯一性编号", "序号", "数量", "单位", "备注", "生产厂家", "出厂编号",
+        "检定证书号", "检定有效期", "管理编号", "资产编号", "本次使用", "使用情况",
+    }
+)
+_EQUIP_ORIGIN_WORDS = frozenset(
+    {"中国", "国产", "进口", "瑞典", "美国", "日本", "德国", "英国", "法国", "瑞士", "荷兰", "加拿大", "意大利", "韩国", "中国制造"}
+)
+# 占位值（"/" "—" "无"）不是编号：按业务口径视为「无编号」
+_PLACEHOLDER_NO_RE = re.compile(r"^[\s/\\／\-—–－_.。、]*$|^(?:无|暂无|未提供|N/?A|NIL)$", re.IGNORECASE)
 USER_NAME_LABELS = ("姓名", "检测人员", "试验人员")
 USER_CERT_LABELS = ("职业资格职称证书编号", "证书编号", "资格证号", "上岗证号")
 USER_TITLE_LABELS = ("职称", "技术职称")
@@ -425,6 +450,185 @@ def _cell(row: List[str], index: int) -> str:
     return _clean_value(row[index])
 
 
+def _normalize_equipment_no(value: Any) -> str:
+    """规范化仪器编号：占位符（/ — 无）视为空编号；统一各类连字符"""
+    text: str = _clean_value(value)
+    if not text or _PLACEHOLDER_NO_RE.match(text):
+        return ""
+    return re.sub(r"[\u2010-\u2015]", "-", text).replace(" ", "")
+
+
+def _is_section_end(line: str) -> bool:
+    """仪器表区域结束信号：新章节 / 新表标题 / 正文长段落"""
+    if len(line) > 40:
+        return True
+    return bool(
+        re.match(r"^\s*[（(]?\s*[一二三四五六七八九十]+\s*[）)、.．]", line)
+        or re.match(r"^\s*表\s*\d+\s*[-－—.．]\s*\d+", line)
+        or re.match(r"^\s*(?:注|说明)\s*[:：]", line)
+    )
+
+
+def _equipment_name_from_tokens(raw: str) -> str:
+    """从「序号/名称/型号/产地/编号」混排的一行里取出仪器名称（第一个中文词）"""
+    text: str = re.sub(r"[|｜]", " ", str(raw or ""))
+    text = re.sub(r"^\s*\d{1,3}\s*[.、)）]?\s*", "", text)
+    for token in text.split():
+        candidate: str = _clean_value(token)
+        if not (2 <= len(candidate) <= 20):
+            continue
+        if not re.fullmatch(r"[\u4e00-\u9fa5（）()·\-]{2,20}", candidate):
+            continue
+        if candidate in _EQUIP_NON_NAME_CELLS or candidate in _EQUIP_ORIGIN_WORDS:
+            continue
+        return candidate
+    return ""
+
+
+def _read_equipment_row(
+    lines: List[str], start: int, total: int
+) -> Tuple[str, str, int]:
+    """读一条「单元格被拆行」的仪器记录，返回 (名称, 编号, 下一行位置)
+
+    报告表格常被 OCR/文本层线性化为「序号 / 名称 / 型号 / （括注） / 产地 / 编号」逐行排列，
+    名称与编号不在同一行。这里在序号行之后按顺序找名称，再在同一行区间内找编号；
+    找不到编号也返回名称（业务口径：无编号的仪器仍要出现在报告汇总里，只是不进 LIMS 台账）。
+    """
+    name: str = ""
+    code: str = ""
+    index: int = start
+    scanned: int = 0
+    while index < total and scanned < 10:
+        line: str = lines[index].strip()
+        if not line:
+            index += 1
+            continue
+        if re.fullmatch(r"\d{1,3}", line):
+            # 下一条记录开始（尚未拿到名称说明本行不是数据行）
+            break
+        if _is_section_end(line):
+            break
+        code_match = _EQUIP_CODE_RE.search(line)
+        if not name:
+            if code_match:
+                name = _equipment_name_from_tokens(line[: code_match.start()])
+                code = code_match.group(0)
+                scanned += 1
+                index += 1
+                continue
+            candidate: str = _clean_value(line)
+            if (
+                2 <= len(candidate) <= 20
+                and re.fullmatch(r"[\u4e00-\u9fa5（）()·\-]{2,20}", candidate)
+                and candidate not in _EQUIP_NON_NAME_CELLS
+                and candidate not in _EQUIP_ORIGIN_WORDS
+            ):
+                name = candidate
+        elif code_match and not code:
+            code = code_match.group(0)
+            index += 1
+            break
+        scanned += 1
+        index += 1
+    return name, code, index
+
+
+def _has_equipment_context(lines: List[str], index: int) -> bool:
+    """判断「唯一性编号」表头前 4 行内是否有仪器/型号等上下文，避免误入人员表"""
+    for back in range(max(0, index - 4), index):
+        if re.search(r"仪器|设备|型\s*号", lines[back] or ""):
+            return True
+    return False
+
+
+def _build_equipment_from_text(text: str) -> List[Dict[str, Any]]:
+    """从文本层还原「一台设备一行」的候选记录（无表格网格时的兜底）
+
+    只在出现「仪器设备/设备名称/唯一性编号/仪器设备投入一览表」等表头信号后生效，
+    遇到新章节/新表标题/长段落即退出，避免把人员表、样品表里的序号行误当成仪器。
+    """
+    records: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def _append(name: str, code: str, page: int) -> None:
+        clean_name: str = _clean_value(name)
+        if not clean_name or clean_name in _EQUIP_NON_NAME_CELLS or clean_name in _EQUIP_ORIGIN_WORDS:
+            return
+        clean_no: str = _normalize_equipment_no(code)
+        key: str = clean_no or _norm(clean_name)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        records.append(
+            {
+                "name": clean_name,
+                "no": clean_no,
+                "model": "",
+                "page": int(page or 0),
+            }
+        )
+
+    for page, body in _page_blocks(text):
+        lines: List[str] = [line.strip() for line in (body or "").splitlines()]
+        in_region: bool = False
+        index: int = 0
+        total: int = len(lines)
+        while index < total:
+            line: str = lines[index]
+            if not line:
+                index += 1
+                continue
+            if _EQUIP_TABLE_HEAD_RE.search(line) or (
+                _EQUIP_NO_HEAD_RE.match(line) and _has_equipment_context(lines, index)
+            ):
+                in_region = True
+                index += 1
+                continue
+            if not in_region:
+                index += 1
+                continue
+            if _is_section_end(line):
+                in_region = False
+                index += 1
+                continue
+            # 同行配对：名称与编号在同一行（常见于文本层把一行单元格拼接完整的情况）
+            code_match = _EQUIP_CODE_RE.search(line)
+            if code_match:
+                _append(_equipment_name_from_tokens(line[: code_match.start()]), code_match.group(0), page)
+                index += 1
+                continue
+            # 逐行排列：序号行 → 后续行取名称/编号
+            if re.fullmatch(r"\d{1,3}", line):
+                name, code, next_index = _read_equipment_row(lines, index + 1, total)
+                if name:
+                    _append(name, code, page)
+                index = max(index + 1, next_index)
+                continue
+            index += 1
+    return records[:MAX_ARRAY_ITEMS]
+
+
+def _merge_equipment(
+    primary: List[Dict[str, Any]], secondary: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """合并网格候选与文本层候选：网格优先，文本层只补网格没有的仪器"""
+    merged: List[Dict[str, Any]] = list(primary or [])
+    keys: set = set()
+    for item in merged:
+        code: str = _normalize_equipment_no(item.get("no"))
+        keys.add(code or _norm(item.get("name")))
+    for item in secondary or []:
+        code = _normalize_equipment_no(item.get("no"))
+        key: str = code or _norm(item.get("name"))
+        if not key or key in keys:
+            continue
+        keys.add(key)
+        merged.append(item)
+        if len(merged) >= MAX_ARRAY_ITEMS:
+            break
+    return merged
+
+
 def _build_equipment(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """从表格网格还原「一台设备一行」：名称 / 编号 / 型号 三列同行配对"""
     records: List[Dict[str, Any]] = []
@@ -437,12 +641,12 @@ def _build_equipment(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         model_index: int = _column_index(headers, EQUIPMENT_MODEL_LABELS)
         for row in table.get("rows") or []:
             name: str = _cell(row, name_index)
-            if not name:
+            if not name or name in _EQUIP_NON_NAME_CELLS:
                 continue
             records.append(
                 {
                     "name": name,
-                    "no": _cell(row, no_index),
+                    "no": _normalize_equipment_no(_cell(row, no_index)),
                     "model": _cell(row, model_index),
                     "page": int(table.get("page") or 0),
                 }
@@ -597,7 +801,9 @@ def build_candidates(
             _add_candidate(fields.setdefault(field, []), value, page, "table_kv", label, page_index, limit, field)
 
     arrays: Dict[str, List[Dict[str, Any]]] = {
-        "equipment": _build_equipment(tables),
+        # 表格网格优先；PDF 无矢量框线/扫描件时（网格为空）用文本层仪器行兜底，
+        # 保证「仪器名称-唯一性编号」仍以「一台一条」的候选形式送入模型
+        "equipment": _merge_equipment(_build_equipment(tables), _build_equipment_from_text(text)),
         "testUsers": _build_test_users(tables),
         "judgStandards": _build_judg_standards(text),
         "detectionStandards": _build_standards(text),
@@ -866,6 +1072,25 @@ def apply_evidence(
     conflicts: List[str] = []
     for field, reference in (evidence or {}).items():
         if not isinstance(reference, str) or not isinstance(field, str):
+            continue
+        # 数组字段常被模型写成「E5,E6,E7」：逐条校验归属；全部命中自身数组则视为合法引用，
+        # 值仍由对象化步骤从候选（原文）产出，这里不做标量覆盖，也不误报 unknown_reference
+        refs: List[str] = [part.strip() for part in reference.split(",") if part.strip()]
+        if len(refs) > 1 and field in STRUCTURED_ARRAY_FIELDS:
+            own_ids: set = {
+                str(item.get("id") or "")
+                for item in (arrays.get(field) or [])
+                if isinstance(item, dict)
+            }
+            if own_ids and all(ref in own_ids for ref in refs):
+                continue
+            for ref in refs:
+                if ref not in index:
+                    _record_issue(issues, field, ref, "unknown_reference", "候选编号不存在")
+                elif index[ref][0] != field:
+                    _record_issue(
+                        issues, field, ref, "field_mismatch", f"候选编号 {ref} 属于字段 {index[ref][0]}"
+                    )
             continue
         hit: Optional[Tuple[str, Dict[str, Any], bool]] = index.get(reference.strip())
         if hit is None:
