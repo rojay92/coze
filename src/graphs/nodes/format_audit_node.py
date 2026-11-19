@@ -38,7 +38,7 @@ from graphs.nodes._evidence_guard_helper import (
 )
 from graphs.nodes._layout_extract_helper import match_field
 from graphs.nodes._field_assembler import field_state, match_target_field
-from graphs.nodes._field_state import find_na_row, is_placeholder_value
+from graphs.nodes._field_state import find_na_block, find_na_row, is_placeholder_value, label_row_keys
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
 
 logger = logging.getLogger(__name__)
@@ -571,6 +571,20 @@ def _merge_empty_slot_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 # 可做真假缺失交叉校验的类型：字段缺失 + 空括号/空项
 _LAYOUT_CHECK_TYPES: Tuple[str, ...] = ("字段缺失",)
+# 「整块占位」闸门：表格多行取值全为 / — 无，表示该栏不适用（如职业资格表整表无参与人员），
+# 既不是字段缺失，也不是格式异常。该类型集合专收「格式异常/其他」——
+# 「字段缺失」已有单行占位闸门（P0），不在此重复判定，避免同页无关占位块误吞真实漏填。
+_NA_BLOCK_ITEM_TYPES: Tuple[str, ...] = ("格式异常", "其他")
+# 条目描述里出现这些词，才认为它是在说「取值为空/占位符」，避免把真实版式问题卷进来
+_NA_BLOCK_VALUE_HINTS: Tuple[str, ...] = (
+    "为空", "空值", "斜杠", "未填", "空白", "占位", "无值", "空行",
+)
+# 块定位的语义提示词（块前若命中，可放宽表头特征要求）
+_NA_BLOCK_LABEL_HINTS: Tuple[str, ...] = (
+    "主要参与人员", "参与人员", "人员配置", "人员一览", "检测人员", "职业资格",
+)
+# 单个「整块占位」块允许的最大行数（超过多为分页导致的异常拼接，不自动剔除）
+_NA_BLOCK_MAX_ROWS: int = 10
 # 签字/签名/盖章类栏位：内容为手写或图片，文本层为空不代表未签，不得据此判「字段缺失」
 _SIGNATURE_SLOT_KEYWORDS: Tuple[str, ...] = ("签字", "签名", "签署", "手签", "盖章", "签章")
 
@@ -685,6 +699,40 @@ def _placeholder_only_row(report_text: str, labels: List[str]) -> Tuple[str, str
     且其间不夹杂任何真实取值，命中才抑制，避免放行真实漏填。
     """
     return find_na_row(report_text, labels)
+
+
+def _is_na_block_candidate(item: Dict[str, Any]) -> bool:
+    """条目是否在说「某块取值为空/占位符」，值得走「整块占位」闸门
+
+    仅对 `格式异常 / 其他` 两类生效（`字段缺失` 走已有的单行占位闸门 P0），
+    且描述里必须出现空值类措辞（为空、空值、斜杠、未填、空白、占位…）。
+    错别字、逻辑矛盾等不进这条闸门。
+    """
+    if not isinstance(item, dict):
+        return False
+    type_name: str = str(item.get("type", "") or "").strip()
+    if type_name not in _NA_BLOCK_ITEM_TYPES:
+        return False
+    text: str = f"{item.get('field', '') or ''}{item.get('summary', '') or ''}"
+    return any(hint in text for hint in _NA_BLOCK_VALUE_HINTS)
+
+
+def _na_block_hit(item: Dict[str, Any], report_text: str) -> Tuple[str, int]:
+    """在条目所在页内定位「整块取值均为占位符」的表格块，返回 (块首行, 行数)"""
+    hints: List[str] = list(_NA_BLOCK_LABEL_HINTS)
+    for label in _slot_labels(item):
+        for key in label_row_keys(label):
+            if key not in hints:
+                hints.append(key)
+    page_texts: List[str] = [
+        text for text in (_page_only_text(report_text, page) for page in _collect_page_refs([item]))
+        if text.strip()
+    ]
+    for page_text in page_texts or [report_text]:
+        block_line, rows = find_na_block(page_text, hints, _NA_BLOCK_MAX_ROWS)
+        if block_line:
+            return block_line, rows
+    return "", 0
 
 
 # 抽取质量信号 → 中文说明（用于降级摘要里的复核依据）
@@ -1257,6 +1305,20 @@ def _resolve_layout_missing(
             continue
         type_name = str(item.get("type", "") or "").strip()
         field_name = str(item.get("field", "") or "").strip()
+        # P0-0：「整块占位」闸门（独立于 type 归属）
+        # 表格多行取值全为 / — 无 时表示该栏不适用（如职业资格表整表无参与人员），
+        # 既不是字段缺失，也不是格式异常。与「单行占位」闸门互补，先于类型过滤执行。
+        if _is_na_block_candidate(item):
+            block_line, block_rows = _na_block_hit(item, report_text)
+            if block_line:
+                logger.info(
+                    "格式审核：条目「%s」指向的表格块（自「%s」起连续 %d 行）取值均为占位符"
+                    "（表示该栏不适用），不判格式异常/字段缺失，已剔除",
+                    field_name or block_line,
+                    block_line,
+                    block_rows,
+                )
+                continue
         if type_name not in _LAYOUT_CHECK_TYPES and field_name != _EMPTY_SLOT_FIELD:
             resolved.append(item)
             continue

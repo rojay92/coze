@@ -1625,3 +1625,16 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
   4. `format_audit_node._placeholder_only_row()` 改为直接委托 `find_na_row()`；`_evidence_guard_helper` 的 R8 在 `find_field_row_value()` 未命中时用 `_scoped_report_text()`（按页过滤）+ `find_na_row()` 兜底再判一次。
 - **校验**：`test_format_placeholder_slot.py` 扩到 15 例（一格一行命中、无空格粘连命中、半角减号命中、单列有值不命中、两列空不命中、带表题前缀字段名 + 一格一行的 `_resolve_layout_missing` 剔除）；`pytest src/tests` **862 项全通过**；`test_run`（mock 报告 + 原始记录 + 委托单，LIMS test 环境）端到端通过。
 
+
+## 变更记录：「整块占位」不再判格式异常/字段缺失（职业资格表 4 行全 `/`，2026-11）
+
+- **问题**：第3页职业资格表中「检测主要参与人员」连续 4 行取值全为 `/`（表示该栏不适用、无此类人员），格式审核仍报「格式异常：…4行取值均为斜杠空值」。该条被模型归为 `格式异常`，而占位符闸门 `_resolve_layout_missing()` 的准入条件是 `type == 字段缺失`，**根本没走到校验**；即便走进来，`find_na_row()` 是「对象名 + 同行取值」的**单行**判定，而这里是**整块多行**全为占位符、行内没有任何姓名可作锚点，同样定位不到。
+- **方案 A（提示词，`config/chunk_scan_llm_cfg.json`）**：
+  1. 「内容格式」第 1 条下新增：表格中某行或整块单元格取值均为 `/`、`—`、`无` 时表示该栏不适用（职业资格表无参与人员的整行、人员表整表不涉及），**既不判字段缺失，也不判格式异常，不输出条目**；只有同一列在表内其它行有真实取值、而本行按业务应有值却填 `/` 时才可判字段缺失；
+  2. 新增互斥说明：`/`、`—`、`无` 是「该栏不适用」的取值，**不得归入「空项」**，也不得据此输出格式异常（此前模型正是按「空项→格式异常」处理的）。
+- **方案 B（确定性闸门）**：
+  1. `_field_state.py` 新增 `is_na_row_line()` 与 `find_na_block(text, hints, max_rows=10)`：把连续 ≥2 行、≤10 行「整行都是占位符/序号」的行识别为占位块，并要求块上方 5 行内能确认是表格（命中 ≥2 个表头特征词 `_TABLE_HEADER_HINTS`，或命中语义提示词），返回 `(块首行, 行数)`；兼容「一行多格」与「一格一行」两种文本层形态；
+  2. `format_audit_node.py` 新增 `_NA_BLOCK_ITEM_TYPES=("格式异常","其他")`（「字段缺失」已有单行占位闸门，不重复判定）、`_NA_BLOCK_VALUE_HINTS`（为空/空值/斜杠/未填/空白/占位/无值/空行）、`_NA_BLOCK_LABEL_HINTS`、`_is_na_block_candidate()`、`_na_block_hit()`（按条目 `page` 定位，取不到页文本才回退全文）；
+  3. 闸门挂在 `_resolve_layout_missing()` 的**类型过滤之前**（P0-0），因此不受 `type` 归属影响，`格式异常` 类也可被剔除；日志：`指向的表格块（自「…」起连续 N 行）取值均为占位符…已剔除`。
+- **不误杀的三重约束**：① 块内必须**零真实取值**（出现姓名/编号/长数字即不算占位块）；② 块行数 2–10 行；③ 块前 5 行必须确认是表格（表头特征词或语义提示词）。因此「有姓名、其余列为 `/`」的真实漏填仍保留转人工。
+- **校验**：`test_format_placeholder_slot.py` 扩到 23 例（块级命中：一行多格 / 一格一行；块级不命中：无表头、仅 1 行、行内有真实姓名；`_resolve_layout_missing` 剔除 `格式异常` 整块占位条目、保留真实版式问题与真实漏填）；`pytest src/tests` **871 项全通过**（刷新 `prompt_snapshots.json` 中 `chunk_scan_llm_cfg.json:sp` 快照）；`test_run`（mock 报告 + 原始记录 + 委托单，LIMS test 环境）端到端通过。

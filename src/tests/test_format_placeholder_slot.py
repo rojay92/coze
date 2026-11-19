@@ -189,3 +189,126 @@ def test_resolve_layout_missing_keeps_real_value_missing_item():
         candidates=None,
     )
     assert len(resolved) == 1
+
+
+# ---------------------------------------------------------------------------
+# 「整块占位」：职业资格表整块栏位填 / 表示该栏不适用（线上实例 BTL-SDX002-260048 第3页）
+# 该条被模型归为「格式异常」，原闸门只认「字段缺失」，故需独立的块级闸门。
+# ---------------------------------------------------------------------------
+
+from graphs.nodes._field_state import find_na_block  # noqa: E402
+
+NA_BLOCK_TEXT = """【第3页】
+表3-2 职业资格表
+姓名 性别 岗位 职称 证书编号 签字
+/ / / / / /
+/ / / / / /
+/ / / / / /
+/ / / / / /
+11. 检测结论：所检项目合格。
+"""
+
+NA_BLOCK_CELL_PER_LINE_TEXT = """【第3页】
+表3-2 职业资格表
+姓名
+性别
+岗位
+证书编号
+/
+/
+/
+/
+/
+/
+/
+/
+"""
+
+
+def _format_item(field: str, summary: str) -> dict:
+    return {
+        "type": "格式异常",
+        "field": field,
+        "reviewValue": "格式异常",
+        "match": "不通过",
+        "summary": summary,
+    }
+
+
+def test_find_na_block_hits_visual_row_layout():
+    line, rows = find_na_block(NA_BLOCK_TEXT, ("职业资格",))
+    assert rows == 4
+    assert "/" in line
+
+
+def test_find_na_block_hits_cell_per_line_layout():
+    _line, rows = find_na_block(NA_BLOCK_CELL_PER_LINE_TEXT, ("职业资格",))
+    assert rows >= 4
+
+
+def test_find_na_block_requires_table_header():
+    # 没有表头特征、也没命中提示词 → 不认作占位块（防止吞掉正文里的斜杠）
+    _line, rows = find_na_block("【第3页】\n备案号\n/\n/\n/\n", ("职业资格",))
+    assert rows == 0
+
+
+def test_find_na_block_ignores_single_row():
+    _line, rows = find_na_block("【第3页】\n姓名 性别 岗位 证书编号\n/ / / /\n", ("职业资格",))
+    assert rows == 0
+
+
+def test_find_na_block_ignores_rows_with_real_values():
+    # 有真实姓名、只是别的列为 / → 属真实漏填，不得整块吞掉
+    text = "【第3页】\n姓名 性别 岗位 证书编号\n张三 男 / /\n李四 女 / /\n"
+    _line, rows = find_na_block(text, ("职业资格",))
+    assert rows == 0
+
+
+def test_resolve_layout_missing_drops_na_block_format_item():
+    """线上实例：整块斜杠被判「格式异常」→ 必须剔除"""
+    items = [
+        _format_item(
+            "职业资格表格检测主要参与人员行",
+            "第3页职业资格表格中检测主要参与人员的4行取值均为斜杠空值",
+        )
+    ]
+    resolved = _resolve_layout_missing(
+        items,
+        table_fields={},
+        quality=None,
+        report_text=NA_BLOCK_TEXT,
+        candidates=None,
+    )
+    assert resolved == []
+
+
+def test_resolve_layout_missing_keeps_layout_format_item():
+    # 真实版式问题（无空值语义）不得被块级闸门误吞
+    items = [_format_item("表格排版", "第3页表格列宽错位，第二列内容压到第一列")]
+    resolved = _resolve_layout_missing(
+        items,
+        table_fields={},
+        quality=None,
+        report_text=NA_BLOCK_TEXT,
+        candidates=None,
+    )
+    assert len(resolved) == 1
+
+
+def test_resolve_layout_missing_keeps_na_block_item_with_real_names():
+    # 表格里有人名、其余列为 / → 保留（真实漏填，交由人工确认）
+    text = "【第3页】\n姓名 性别 岗位 证书编号\n张三 男 / /\n李四 女 / /\n"
+    items = [
+        _format_item(
+            "职业资格表格检测主要参与人员行",
+            "第3页职业资格表格中检测主要参与人员的取值均为斜杠空值",
+        )
+    ]
+    resolved = _resolve_layout_missing(
+        items,
+        table_fields={},
+        quality=None,
+        report_text=text,
+        candidates=None,
+    )
+    assert len(resolved) == 1

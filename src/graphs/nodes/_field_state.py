@@ -164,6 +164,11 @@ _ROW_COLUMN_SUFFIXES: Tuple[str, ...] = (
 # 表题片段（"表5-1"、"一览表" 等）不是对象名，不作为行定位键
 _TABLE_TITLE_RE = re.compile(r"^表\s*\d")
 _TABLE_TITLE_TAILS: Tuple[str, ...] = ("表", "清单", "目录", "汇总")
+# 表头特征词：用于确认「整块占位」前面确实是一张表（人员/设备/参数类表格通用列名）
+_TABLE_HEADER_HINTS: Tuple[str, ...] = (
+    "姓名", "性别", "岗位", "职务", "职称", "证书", "编号", "签字", "签名",
+    "专业", "学历", "年龄", "职责", "数量", "型号", "规格", "名称", "单位", "日期",
+)
 
 
 def is_count_cell(token: Any) -> bool:
@@ -259,6 +264,61 @@ def _na_row_snippet(lines: List[str], index: int, key: str) -> str:
         collected.extend(cells)
         cursor += 1
     return " ".join(collected) if _na_count(collected) >= 2 else ""
+
+
+def is_na_row_line(line: Any) -> bool:
+    """整行是否都是「占位符/序号」类单元格（表格里“该栏不适用”的行）"""
+    tokens = _cell_tokens(line)
+    if not tokens:
+        return False
+    if not all(_is_cell_token(token) for token in tokens):
+        return False
+    return _na_count(tokens) >= 1
+
+
+def find_na_block(text: Any, hints: Any = (), max_rows: int = 10) -> Tuple[str, int]:
+    """定位「整块取值均为占位符」的表格块，返回 ``(块首行, 行数)``；未命中返回 ``("", 0)``
+
+    适用场景：职业资格表、人员配置表等整块栏位不适用时，多行单元格统一填 ``/``（或 ``—``/``无``），
+    这属于“该栏不适用”，既不是字段缺失，也不是格式异常。
+
+    命中条件（全部满足，避免误食真实漏填的表格）：
+    1. 连续 ≥2 行、≤ ``max_rows`` 行全部由占位符/序号单元格构成；
+    2. 块内不含任何真实取值（姓名、编号、长数字等）；
+    3. 块上方 5 行内能确认这是表格：命中 ≥2 个表头特征词，或命中调用方给的 ``hints``。
+
+    兼容「一行多格」（``/ / / /``）与「一格一行」（``/`` 各占一行）两种文本层形态。
+    """
+    content = str(text if text is not None else "")
+    if not content.strip():
+        return "", 0
+    hint_tokens: List[str] = [str(hint) for hint in (hints or []) if str(hint or "").strip()]
+    lines: List[str] = content.splitlines()
+    blocks: List[Tuple[int, int]] = []
+    cursor: int = 0
+    while cursor < len(lines):
+        if not is_na_row_line(lines[cursor]):
+            cursor += 1
+            continue
+        start: int = cursor
+        while cursor < len(lines) and is_na_row_line(lines[cursor]):
+            cursor += 1
+        blocks.append((start, cursor))
+    for start, end in blocks:
+        row_count: int = end - start
+        if row_count < 2 or row_count > max_rows:
+            continue
+        head_lines: List[str] = [line for line in lines[max(0, start - 5):start] if line.strip()][-5:]
+        header_hits: int = sum(
+            1 for hint in _TABLE_HEADER_HINTS if any(hint in line for line in head_lines)
+        )
+        hint_hit: bool = any(
+            any(token in line for line in head_lines) for token in hint_tokens
+        )
+        if header_hits < 2 and not hint_hit:
+            continue
+        return lines[start].strip(), row_count
+    return "", 0
 
 
 def find_na_row(text: Any, labels: Any) -> Tuple[str, str]:
