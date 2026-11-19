@@ -61,25 +61,29 @@ def test_prompt_renders_without_leftover_markers(path: Path):
         assert "{{" not in rendered, f"{path.name}.{key} 存在未解析的变量标记"
 
 
-MERGED_CELL_MARK = "纵向合并单元格"
-MERGED_CELL_CONFIGS = (
+SHARED_VALUE_MARK = "覆盖 ≥2 行"
+SHARED_VALUE_CONFIGS = (
     "chunk_scan_llm_cfg.json",
     "format_audit_llm_cfg.json",
     "origin_format_audit_llm_cfg.json",
 )
 
 
-@pytest.mark.parametrize("name", MERGED_CELL_CONFIGS)
-def test_field_absence_rules_exempt_merged_cells(name: str) -> None:
-    """纵向合并单元格导致的空白不得判字段缺失（职业资格表「岗位」列误报回归）
+@pytest.mark.parametrize("name", SHARED_VALUE_CONFIGS)
+def test_field_absence_rules_exempt_shared_column_values(name: str) -> None:
+    """跨行共用取值的空白不得判字段缺失（岗位列/型号列误报回归）
 
-    合并单元格在文本层只在首行出现一次，其余行为空；若提示词未声明该豁免，
-    模型会按「有字段名、值位为空」判成字段缺失，造成系统性误报。
+    合并单元格或「同一型号只写一次」在文本层只在首行出现一次，其余行为空；
+    口径：该列不同非空取值只有 1 个且覆盖 ≥2 行 → 继承，不判缺失；
+    列内有 ≥2 个不同取值而本行空白、或整列空白 → 仍判缺失。
     """
     payload = _load(CONFIG_DIR / name)
     sp = payload["sp"]
     assert "字段缺失" in sp
-    assert MERGED_CELL_MARK in sp
+    assert SHARED_VALUE_MARK in sp
+    if name == "chunk_scan_llm_cfg.json":
+        # 反向分支必须保留：整列一次都没写，仍按真实缺失报出
+        assert "整列空白" in sp
 
 
 def test_rendered_prompts_match_snapshot():

@@ -1657,3 +1657,10 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **展示修复**（`_audit_kind_group._build_detail_value`）：`summary` 已以定位开头时省略前缀，避免 `表名：表名中…` 重复（`职业资格表：职业资格表中…` → `职业资格表中…`）。
 - **校验**：`pytest src/tests` **880 项全通过**（新增 `test_field_prefix_duplicated_in_summary_is_dropped`、`test_field_absence_rules_exempt_merged_cells`；刷新 3 份 sp 快照）；`test_run`（`assets/mock/report_slot_pdf.pdf` + `原始记录.docx`，LIMS prod）端到端通过。
 
+
+
+## 变更记录：字段缺失口径细化——「跨行共用取值」豁免（2026-01）
+
+- **业务口径（已确认）**：同一列不同非空取值只有 1 个、且覆盖 ≥2 行（单元格跨行合并，或同一型号/同一岗位/同一签字人跨多行只写一次，视为同一事物）→ 被覆盖行的空白属继承，**不判字段缺失、不判格式异常、不输出条目**；该列存在 ≥2 个不同取值而本行空白 → 判缺失；该列整列空白（一次都没写）→ 判缺失（整列未填写）。整列单值即正常，不做逐行缺失判定。
+- **改动**：`chunk_scan` 新增通用判定程序（判缺失前先查「列取值分布」，①继承 / ②真缺失 / ③整列未填写 三分支 + 句式黑名单「XX列空白，无对应XX信息」「XX下…列空白」）；`format_audit` S11、`origin_format_audit` blank 条款同步泛化，去掉「职业资格表」单表举例，覆盖岗位列、仪器型号列、签字列等同类形态。
+- **回归**：`test_field_absence_rules_exempt_shared_column_values` 断言三份 sp 含「覆盖 ≥2 行」，`chunk_scan` 额外断言「整列空白」反向分支保留；`pytest src/tests` 880 项通过；`test_run` 端到端通过。
