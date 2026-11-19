@@ -1638,3 +1638,14 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
   3. 闸门挂在 `_resolve_layout_missing()` 的**类型过滤之前**（P0-0），因此不受 `type` 归属影响，`格式异常` 类也可被剔除；日志：`指向的表格块（自「…」起连续 N 行）取值均为占位符…已剔除`。
 - **不误杀的三重约束**：① 块内必须**零真实取值**（出现姓名/编号/长数字即不算占位块）；② 块行数 2–10 行；③ 块前 5 行必须确认是表格（表头特征词或语义提示词）。因此「有姓名、其余列为 `/`」的真实漏填仍保留转人工。
 - **校验**：`test_format_placeholder_slot.py` 扩到 23 例（块级命中：一行多格 / 一格一行；块级不命中：无表头、仅 1 行、行内有真实姓名；`_resolve_layout_missing` 剔除 `格式异常` 整块占位条目、保留真实版式问题与真实漏填）；`pytest src/tests` **871 项全通过**（刷新 `prompt_snapshots.json` 中 `chunk_scan_llm_cfg.json:sp` 快照）；`test_run`（mock 报告 + 原始记录 + 委托单，LIMS test 环境）端到端通过。
+
+## 变更记录：错别字条目展示口径修复（占位定位 / 处数 / 逐处可核对，2026-01）
+
+- **问题**：错别字行输出 `未命名审核项：存在3处错别字：建筑垃极（圾）、素填士（土）、铁钻（钻）质氧化物（第6页）`。三处根因叠加：① 分片模型 `field` 留空 → 链路兜底为内部占位 `未命名审核项`，出口 `_build_detail_value` 直接按 `field：summary` 拼接，把占位词当审核内容展示；② 分片提示词要求「同一类问题同一片段只报一条，summary 注明次数」，错别字天然是单条 → `merge_language_items` 走「单条保留」分支，field 不会被规范成 `错别字`；③ 模型摘要写作「存在3处错别字：…」，而拆解正则只认 `全文(共)发现/共 N 处`，导致 3 处只算 1 处、明细不拆，`（第6页）` 作为整条尾注被当成每处页码。
+- **P0 展示层**（`_audit_kind_group._build_detail_value`）：签名增加 `kind`；`field` 为空 / 等于 `UNNAMED_FIELD` / 与审核项同名时**不拼定位前缀**，只输出表现。`group_audit_kinds` 调用处传 `kind`。
+- **P1 占位统一**（`_audit_item_schema.UNNAMED_FIELD` + `display_field()`）：`loop_graph._normalize_item`、`issue_reduce_node`（`:420` 兜底与 `_merge_by_field` 的「无字段名不合并」守卫）、`format_audit_node`（整篇/分片两条路径）共 5 处字面量收敛到常量；`merge_language_items` 单条分支对空/占位 field 规范为 `LANG_FIELD_LABELS[type]`。
+- **P2-b 逐处拆解与处数**（`_issue_merge_helper`）：`_AGGREGATED_LANG_RE` 兼容 `存在/发现/全文/共 N 处`；新增 `_paren_typo_pair()` 解析「错词（正字）」写法（`建筑垃极（圾）`→词级 `建筑垃极→建筑垃圾`，括号内外同字或括号为页码时返回 None，**不编造正字**）；`_split_aggregated_summary` 在只有一处带页码时把页码回填给同条各段；`_format_typo_piece()` 统一「错→正（第X页）」口径（优先词级），单条括号写法同样改写；`slim_audit_items` 页码范围（`6-8`）不再当精确页码追加。
+- **处数口径**（`_audit_kind_group`）：`_hit_places()` 优先 `occurrences/count`，其次从 summary 的「发现/共/存在 N 处」提取；`_build_detail_summary` 与 count 风格 `reviewValue` 均按实际处数求和（聚合条目不按「1 条 = 1 处」计）。
+- **P2-a 提示词**（`config/chunk_scan_llm_cfg.json`）：`field` 改为必填（写具体字段名或位置，无法定位写`全文`，禁止留空/禁止写`未命名审核项`/`其他`），输出格式示例同步给出填写示例。
+- **效果**：错别字行输出为 `全文发现 3 处错别字：建筑垃极→建筑垃圾（第6页）、素填士→素填土（第6页）、铁钻（钻）质氧化物（第6页）`，`summary=发现 3 处错别字，需修订后复核`；非错别字条目（如有具体定位）仍为 `委托单位：未填写（第3页）`。
+- **校验**：`pytest src/tests` **876 项全通过**（新增 `test_paren_typo_pair_and_bracketed_summary_expansion`、`test_single_typo_with_placeholder_field_is_normalized`、`test_placeholder_field_is_not_shown_in_review_value`、`test_field_same_as_kind_is_not_repeated_in_review_value`、`test_typo_pipeline_outputs_clean_review_value`；刷新 `prompt_snapshots.json` 的 `chunk_scan_llm_cfg.json:sp` 快照）；`test_run`（`assets/mock/report_slot_pdf.pdf` + `原始记录.docx`，LIMS prod 环境）端到端通过、无占位词出现在出口。

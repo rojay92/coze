@@ -19,7 +19,7 @@ from graphs.nodes._number_claim_guard import (
 from graphs.nodes._anchor_helper import field_level_excerpt
 from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._issue_merge_helper import merge_language_items, normalize_page, slim_audit_items
-from graphs.nodes._audit_item_schema import read_items
+from graphs.nodes._audit_item_schema import UNNAMED_FIELD, read_items
 from graphs.nodes._audit_kind_group import build_content_audit_payload
 from graphs.nodes._validity_flag import FLAG_NOT_FOUND, read_flag_status
 
@@ -2243,7 +2243,7 @@ def _to_content_payload(
             continue
         field = str(raw.get("field", "") or "").strip()
         if not field:
-            field = "未命名审核项"
+            field = UNNAMED_FIELD
         field = _mask_internal_names(field)
         summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
         if not summary:
@@ -2344,7 +2344,7 @@ def _build_chunked_payload(
     merged_types: set = set()
 
     def push(raw: Dict[str, Any]) -> None:
-        field = _mask_internal_names(str(raw.get("field", "") or "").strip()) or "未命名审核项"
+        field = _mask_internal_names(str(raw.get("field", "") or "").strip()) or UNNAMED_FIELD
         summary = _mask_internal_names(str(raw.get("summary", "") or "").strip())
         if not summary:
             return

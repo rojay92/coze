@@ -104,3 +104,34 @@ def test_empty_payload_does_not_claim_pass() -> None:
     assert result["status"] == ""
     assert len(result["details"]) == len(KIND_ORDER)
     assert all(row["subStatus"] == "通过" for row in result["details"])
+
+
+def test_placeholder_field_is_not_shown_in_review_value() -> None:
+    """定位缺失（内部占位「未命名审核项」）不得作为审核内容展示"""
+    from graphs.nodes._audit_kind_group import build_content_audit_payload
+
+    items = [
+        {
+            "type": "错别字",
+            "field": "未命名审核项",
+            "match": "不通过",
+            "summary": "全文发现 3 处错别字：建筑垃极→建筑垃圾（第6页）",
+        }
+    ]
+    payload = build_content_audit_payload(items, "不通过")
+    row = next(d for d in payload["details"] if d["reviewContent"] == "错别字")
+    assert "未命名审核项" not in row["reviewValue"]
+    assert row["reviewValue"].startswith("全文发现 3 处错别字")
+    assert row["subStatus"] == "不通过"
+    # 处数取聚合条目的实际问题数，而不是「1 条 = 1 处」
+    assert "发现 3 处错别字" in row["summary"]
+
+
+def test_field_same_as_kind_is_not_repeated_in_review_value() -> None:
+    """定位与审核项同名时不重复展示前缀，避免「错别字：存在3处错别字…」"""
+    from graphs.nodes._audit_kind_group import build_content_audit_payload
+
+    items = [{"type": "错别字", "field": "错别字", "match": "不通过", "summary": "建筑垃极→建筑垃圾（第6页）"}]
+    payload = build_content_audit_payload(items, "不通过")
+    row = next(d for d in payload["details"] if d["reviewContent"] == "错别字")
+    assert row["reviewValue"] == "建筑垃极→建筑垃圾（第6页）"

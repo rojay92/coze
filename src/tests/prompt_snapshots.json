@@ -3,7 +3,7 @@
   "aux_structured_extract_llm_cfg.json:up": "7fa1d10fd97d59396e7efab7f46468d84a9f3ddecea0de2e2dfa07bb55e2537e",
   "chunk_prescreen_llm_cfg.json:sp": "1a2ad5e78077bbb652ef5f5f05dfa7c93bac2f541f7f109c6641c5d047df6f69",
   "chunk_prescreen_llm_cfg.json:up": "2eb7e9ae44f7fc2233c386f93079482dab76061693f965020151f9a8d3ea54af",
-  "chunk_scan_llm_cfg.json:sp": "27944abdbda9d10a049481d9a2e5241cd6d157dcf8a47381630ebdd00284613c",
+  "chunk_scan_llm_cfg.json:sp": "05970b0181b92aaf4c7625dc794215ac424d781af6da227248c31bc75974a0b6",
   "chunk_scan_llm_cfg.json:up": "70af97bec294a336655ebe6536062d7b26f55fce8cf70974504be4a4621a9cca",
   "coding_audit_llm_cfg.json:sp": "9a25d3077243404959cdfee7627c46db1e623ea508b263951339675ede60b3d5",
   "coding_audit_llm_cfg.json:up": "5e29c5940ba541a5301067b737b976e04e54e04f445783441ab6720784a979da",

@@ -14,7 +14,9 @@
    单独报一遍，这里统一收敛，并把被抑制的描述写进错别字明细的 `note` 供回溯。
 """
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from graphs.nodes._audit_item_schema import display_field
 
 # 需要按「类」聚合的语言类问题类型
 LANG_MERGE_TYPES: Tuple[str, ...] = ("错别字",)
@@ -86,6 +88,51 @@ def _quoted_tokens(text: str) -> List[str]:
     return tokens
 
 
+# 模型常见写法：「建筑垃极（圾）」——错词 + 括号内正字（正字通常只有 1-2 字）
+_PAREN_TYPO_RE = re.compile(r"([\u4e00-\u9fa5A-Za-z0-9]{2,20})[（(]([\u4e00-\u9fa5A-Za-z0-9]{1,8})[）)]")
+# 括号内容为页码/页范围时不是正字，必须排除
+_PAGE_PAREN_RE = re.compile(r"^第?\s*[0-9\-–~、]+\s*页?$")
+
+
+def _paren_typo_pair(text: str) -> Optional[Dict[str, str]]:
+    """解析「错词（正字）」写法，返回错字/正字以及词级前后对照
+
+    「建筑垃极（圾）」→ wrong=极、right=圾、wrong_word=建筑垃极、right_word=建筑垃圾
+    括号内是页码（如「（第6页）」）、或括号内外同字（模型笔误）时返回 None，
+    由调用方保留原文，绝不凭空编造正字。
+    """
+    for match in _PAREN_TYPO_RE.finditer(str(text or "")):
+        word: str = match.group(1)
+        right: str = match.group(2)
+        if _PAGE_PAREN_RE.match(right):
+            continue
+        if len(right) >= len(word):
+            continue
+        wrong: str = word[-len(right) :]
+        if not wrong or wrong == right:
+            continue
+        return {
+            "wrong": wrong,
+            "right": right,
+            "wrong_word": word,
+            "right_word": word[: -len(right)] + right,
+        }
+    return None
+
+
+def _format_typo_piece(detail: Dict[str, Any]) -> str:
+    """把一处错别字格式化为「错→正」：优先词级（带上下文），退回单字级"""
+    wrong_word: str = str(detail.get("wrong_word", "") or "").strip()
+    right_word: str = str(detail.get("right_word", "") or "").strip()
+    if wrong_word and right_word and wrong_word != right_word:
+        return f"{wrong_word}→{right_word}"
+    wrong: str = str(detail.get("wrong", "") or "").strip()
+    right: str = str(detail.get("right", "") or "").strip()
+    if wrong and right:
+        return f"{wrong}→{right}"
+    return str(detail.get("summary", "") or "").strip()
+
+
 def typo_pair(summary: str) -> Tuple[str, str]:
     """从错别字描述中解析 (错字, 正字)，解析失败返回 ("", "")
 
@@ -108,6 +155,9 @@ def typo_pair(summary: str) -> Tuple[str, str]:
             raw_right = _clean_pair_side(right)
             if raw_left and raw_right:
                 return raw_left, raw_right
+    paren_pair = _paren_typo_pair(summary)
+    if paren_pair is not None:
+        return paren_pair["wrong"], paren_pair["right"]
     return "", ""
 
 
@@ -139,15 +189,24 @@ def _merge_page_text(left: str, right: str) -> str:
 
 
 def _detail_of(item: Dict[str, Any]) -> Dict[str, Any]:
-    """构造逐处明细：页码 + 错字 + 正字 + 原始描述"""
+    """构造逐处明细：页码 + 错字 + 正字 + 原始描述
+
+    仅在「词（正字）」写法可解析时追加词级对照（wrong_word/right_word），
+    其余写法保持原有明细结构，避免改动下游契约。
+    """
     summary = str(item.get("summary", "") or "").strip()
     wrong, right = typo_pair(summary)
-    return {
+    detail: Dict[str, Any] = {
         "page": str(item.get("page", "") or "").strip(),
         "wrong": wrong,
         "right": right,
         "summary": summary,
     }
+    paren_pair = _paren_typo_pair(summary)
+    if paren_pair is not None:
+        detail["wrong_word"] = paren_pair["wrong_word"]
+        detail["right_word"] = paren_pair["right_word"]
+    return detail
 
 
 def _page_span(page_numbers: List[int], fallback: List[str]) -> str:
@@ -160,16 +219,22 @@ def _page_span(page_numbers: List[int], fallback: List[str]) -> str:
 
 
 # 已聚合摘要形如「全文发现 3 处错别字：A→B（第1页）、…」
-_AGGREGATED_LANG_RE = re.compile(r"^(?:全文(?:共)?发现|共)\s*\d+\s*处")
+# 也兼容模型/规则写法「存在3处错别字：…」「共 3 处…」「发现 3 处…」
+_AGGREGATED_LANG_RE = re.compile(r"^(?:全文(?:共)?发现|全文(?:共)?存在|全文|共|存在|发现)\s*\d+\s*处")
 _DETAIL_PAGE_TAIL_RE = re.compile(r"（第\s*([0-9\-–~]+)\s*页）\s*$")
 
 
-def _split_aggregated_summary(summary: str) -> List[Dict[str, str]]:
-    """把「全文发现 N 处错别字：A→B（第x页）、…」拆回逐处明细（无 details 时兜底）"""
+def _split_aggregated_summary(summary: str) -> List[Dict[str, Any]]:
+    """把「全文发现 N 处错别字：A→B（第x页）、…」拆回逐处明细（无 details 时兜底）
+
+    兼容「存在3处错别字：建筑垃极（圾）、素填士（土）…（第6页）」这类写法：
+    拆分后逐处解析错/正字对；页码写成整条尾注时回填给同一条摘要内的各处
+    （原文只给了一个页码，说明是该条描述的页码，不是每处独立页码）。
+    """
     if "：" not in summary:
         return []
     body = summary.split("：", 1)[1]
-    pieces: List[Dict[str, str]] = []
+    pieces: List[Dict[str, Any]] = []
     for segment in re.split(r"[、；;]", body):
         text = segment.strip().strip("。")
         if not text or text.startswith("等 "):
@@ -180,7 +245,23 @@ def _split_aggregated_summary(summary: str) -> List[Dict[str, str]]:
             page = page_match.group(1)
             text = text[: page_match.start()].strip()
         wrong, right = typo_pair(text)
-        pieces.append({"wrong": wrong, "right": right, "page": page, "summary": text})
+        paren_pair = _paren_typo_pair(text)
+        pieces.append(
+            {
+                "wrong": wrong,
+                "right": right,
+                "wrong_word": paren_pair["wrong_word"] if paren_pair else "",
+                "right_word": paren_pair["right_word"] if paren_pair else "",
+                "page": page,
+                "summary": text,
+            }
+        )
+    # 整条尾注页码回填：只有一处带页码、其余不带时，视为整条描述的页码
+    tail_pages: List[str] = [str(piece.get("page", "") or "") for piece in pieces if str(piece.get("page", "") or "")]
+    if len(tail_pages) == 1:
+        for piece in pieces:
+            if not str(piece.get("page", "") or ""):
+                piece["page"] = tail_pages[0]
     return pieces
 
 
@@ -199,23 +280,29 @@ def _explode_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
             exploded.append(item)
             continue
         scope = str(item.get("scope", "") or "format").strip() or "format"
-        field = str(item.get("field", "") or "").strip() or LANG_FIELD_LABELS.get(type_name, type_name)
+        field = display_field(item.get("field", "")) or LANG_FIELD_LABELS.get(type_name, type_name)
         match = str(item.get("match", "") or "不通过")
         item_page = str(item.get("page", "") or "").strip()
 
-        pieces: List[Dict[str, str]] = []
+        pieces: List[Dict[str, Any]] = []
         raw_details = item.get("details")
         if isinstance(raw_details, list) and raw_details:
             for detail in raw_details:
                 if not isinstance(detail, dict):
                     continue
                 detail_page = str(detail.get("page", "") or "").strip() or item_page
+                detail_summary = str(detail.get("summary", "") or "").strip()
+                detail_paren = _paren_typo_pair(detail_summary)
                 pieces.append(
                     {
                         "wrong": str(detail.get("wrong", "") or "").strip(),
                         "right": str(detail.get("right", "") or "").strip(),
+                        "wrong_word": str(detail.get("wrong_word", "") or "").strip()
+                        or (detail_paren["wrong_word"] if detail_paren else ""),
+                        "right_word": str(detail.get("right_word", "") or "").strip()
+                        or (detail_paren["right_word"] if detail_paren else ""),
                         "page": detail_page,
-                        "summary": str(detail.get("summary", "") or "").strip(),
+                        "summary": detail_summary,
                     }
                 )
         else:
@@ -230,9 +317,10 @@ def _explode_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]
                 continue
 
         for piece in pieces:
-            wrong = piece.get("wrong", "")
-            right = piece.get("right", "")
-            text = piece.get("summary", "") or (f"「{wrong}」应为「{right}」" if wrong and right else "")
+            wrong = str(piece.get("wrong", "") or "")
+            right = str(piece.get("right", "") or "")
+            piece_text = _format_typo_piece(piece)
+            text = piece_text or (f"「{wrong}」应为「{right}」" if wrong and right else "")
             if not text:
                 continue
             exploded.append(
@@ -402,9 +490,18 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         normalized: List[Dict[str, Any]] = [normalize_page(dict(item)) for item in group]
         if len(normalized) == 1:
             single = normalized[0]
+            # 定位缺失（空/占位）时统一规范为「错别字」，避免占位词「未命名审核项」进入出口
+            if not display_field(single.get("field", "")):
+                single["field"] = LANG_FIELD_LABELS.get(type_name, type_name)
+            single_detail: Dict[str, Any] = _detail_of(single)
+            # 单条也按「错→正」口径输出（仅括号写法改写；箭头/引号等原文保留其可读描述）
+            if _paren_typo_pair(str(single.get("summary", "") or "")) is not None:
+                piece: str = _format_typo_piece(single_detail)
+                page_text: str = str(single_detail.get("page", "") or "")
+                single["summary"] = f"{piece}（第{page_text}页）" if page_text and page_text not in piece else piece
             single["occurrences"] = 1
             single["count"] = 1
-            single["details"] = [_detail_of(single)]
+            single["details"] = [single_detail]
             merged.append(single)
             continue
 
@@ -452,9 +549,7 @@ def merge_language_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         pieces: List[str] = []
         # 逐条全量列出（不截断、不省略），保证下游 reviewValue 能看到全部问题
         for detail in details:
-            wrong = str(detail.get("wrong", "") or "")
-            right = str(detail.get("right", "") or "")
-            piece = f"{wrong}→{right}" if wrong and right else str(detail.get("summary", ""))
+            piece = _format_typo_piece(detail)
             page_text = str(detail.get("page", "") or "")
             if page_text:
                 piece = f"{piece}（第{page_text}页）"
@@ -498,14 +593,17 @@ def slim_audit_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not isinstance(raw, dict):
             continue
         summary = str(raw.get("summary", "") or "").strip()
+        type_name = str(raw.get("type", "") or "").strip()
         page = page_ref_text(raw.get("page", "")) or page_ref_text(raw.get("pages", ""))
-        if page and not _PAGE_REF_IN_SUMMARY_RE.search(summary):
+        # 页码范围（如 6-8）不能当作问题所在页；跨页分片已在归一阶段清空 page
+        page_is_span: bool = bool(re.search(r"[-–~—]", page))
+        if page and not page_is_span and not _PAGE_REF_IN_SUMMARY_RE.search(summary):
             summary = f"{summary}（第{page}页）" if summary else f"第{page}页内容异常"
         slim.append(
             {
                 "aNo": len(slim) + 1,
                 "field": str(raw.get("field", "") or "").strip(),
-                "type": str(raw.get("type", "") or "").strip() or "其他",
+                "type": type_name or "其他",
                 "match": str(raw.get("match", "") or "").strip() or "不通过",
                 "summary": summary,
             }

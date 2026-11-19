@@ -17,9 +17,10 @@
     - summary 不写「其中 K 处待人工确认」。
 """
 
+import re
 from typing import Any, Dict, List, Tuple
 
-from graphs.nodes._audit_item_schema import item_is_fail, read_items
+from graphs.nodes._audit_item_schema import display_field, item_is_fail, read_items
 
 # 对外展示的审核项清单（固定顺序，禁止增删顺序 —— 画布/前端按此顺序渲染）
 KIND_ORDER: Tuple[str, ...] = (
@@ -127,12 +128,19 @@ def _build_summary(summaries: List[str]) -> str:
     return f"{prefix}{head}"[:_MAX_SUMMARY_LEN]
 
 
-def _build_detail_value(hits: List[Dict[str, str]]) -> str:
-    """把同一审核项下的**全部**问题按「定位：表现」逐条列出（不省略、不截断、仅去重重复文本）"""
+def _build_detail_value(hits: List[Dict[str, Any]], kind: str = "") -> str:
+    """把同一审核项下的**全部**问题按「定位：表现」逐条列出（不省略、不截断、仅去重重复文本）
+
+    定位缺失（空值/内部占位）或与审核项同名时不展示定位前缀：
+    占位词「未命名审核项」只用于内部判重，不能当作审核内容展示。
+    """
     parts: List[str] = []
+    kind_text: str = _clean(kind)
     for hit in hits:
         desc: str = _clean(hit.get("summary") or "")
-        field: str = _clean(hit.get("field") or "")
+        field: str = _clean(display_field(hit.get("field")))
+        if field and kind_text and field == kind_text:
+            field = ""
         if field and desc:
             text: str = f"{field}：{desc}"
         else:
@@ -144,9 +152,33 @@ def _build_detail_value(hits: List[Dict[str, str]]) -> str:
     return "；".join(parts)
 
 
-def _build_detail_summary(kind: str, hits: List[Dict[str, str]]) -> str:
-    """该审核项的结论说明（问题处数 + 处置要求；待人工确认只在明细中体现，不再写进 summary）"""
-    return f"发现 {len(hits)} 处{kind}，需修订后复核"
+def _build_detail_summary(kind: str, hits: List[Dict[str, Any]]) -> str:
+    """该审核项的结论说明（问题处数 + 处置要求；待人工确认只在明细中体现，不再写进 summary）
+
+    处数取条目的实际问题数（`places`）：同一审核项可能已由上游聚合成一条
+    「全文发现 3 处错别字：…」，此时不能再按「1 条 = 1 处」计数。
+    """
+    places: int = sum(max(1, int(hit.get("places", 1) or 1)) for hit in hits)
+    return f"发现 {places} 处{kind}，需修订后复核"
+
+
+_PLACES_IN_SUMMARY_RE = re.compile(r"(?:发现|共|存在)\s*(\d+)\s*处")
+
+
+def _hit_places(item: Dict[str, Any]) -> int:
+    """条目代表的问题处数：优先 occurrences/count，其次从 summary 的「发现 N 处」提取"""
+    for key in ("occurrences", "count"):
+        value = item.get(key)
+        if isinstance(value, int) and value > 0:
+            return value
+    text: str = str(item.get("summary") or "")
+    matched = _PLACES_IN_SUMMARY_RE.search(text)
+    if matched is not None:
+        try:
+            return max(1, int(matched.group(1)))
+        except (TypeError, ValueError):
+            return 1
+    return 1
 
 
 def group_audit_kinds(
@@ -200,6 +232,7 @@ def group_audit_kinds(
                 "state": state,
                 "summary": str(item.get("summary") or ""),
                 "field": str(item.get("field") or ""),
+                "places": _hit_places(item),
             }
         )
 
@@ -231,7 +264,9 @@ def group_audit_kinds(
             {
                 "index": index,
                 "reviewContent": kind,
-                "reviewValue": _build_detail_value(hits) if detail_mode else f"发现 {len(hits)} 处",
+                "reviewValue": _build_detail_value(hits, kind)
+                if detail_mode
+                else f"发现 {sum(max(1, int(hit.get('places', 1) or 1)) for hit in hits)} 处",
                 "subStatus": kind_state,
                 "summary": _build_detail_summary(kind, hits)
                 if detail_mode

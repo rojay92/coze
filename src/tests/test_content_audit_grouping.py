@@ -102,3 +102,26 @@ def test_status_rollup_fail_overrides_pending():
     ]
     payload = build_content_audit_payload(items, "不通过")
     assert payload["status"] == "不通过"
+
+
+def test_typo_pipeline_outputs_clean_review_value():
+    """端到端：占位定位 + 「存在3处」聚合摘要 → 无占位前缀、逐处可核对、处数正确"""
+    from graphs.nodes._issue_merge_helper import merge_language_items, slim_audit_items
+
+    raw = [
+        {
+            "field": "未命名审核项",
+            "type": "错别字",
+            "scope": "language",
+            "match": "不通过",
+            "summary": "存在3处错别字：建筑垃极（圾）、素填士（土）、铁钻（钻）质氧化物（第6页）",
+            "page": "6",
+        }
+    ]
+    payload = build_content_audit_payload(slim_audit_items(merge_language_items(raw)), "不通过")
+    row = next(d for d in payload["details"] if d["reviewContent"] == "错别字")
+    assert "未命名审核项" not in row["reviewValue"]
+    assert row["reviewValue"].startswith("全文发现 3 处错别字：")
+    assert "建筑垃极→建筑垃圾（第6页）" in row["reviewValue"]
+    assert "发现 3 处错别字" in row["summary"]
+    assert row["subStatus"] == "不通过"

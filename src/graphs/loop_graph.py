@@ -8,6 +8,7 @@
 """
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,6 +18,7 @@ from langgraph.runtime import Runtime
 from coze_coding_utils.runtime_ctx.context import Context
 
 from graphs.state import ChunkLoopState, ChunkBatchOutput
+from graphs.nodes._audit_item_schema import UNNAMED_FIELD
 from graphs.nodes._prescreen_helper import (
     data_duplicate_groups,
     hint_signals,
@@ -114,10 +116,14 @@ def _normalize_item(raw: Any, chunk: Dict[str, Any]) -> Optional[Dict[str, Any]]
     summary = str(raw.get("summary", "") or raw.get("Summary", "") or "").strip()
     if not summary:
         return None
-    field = str(raw.get("field", "") or raw.get("field_name", "") or "").strip() or "未命名审核项"
+    field = str(raw.get("field", "") or raw.get("field_name", "") or "").strip() or UNNAMED_FIELD
     type_name = _normalize_type(str(raw.get("type", "") or ""), field, summary)
     scope = _normalize_scope(str(raw.get("scope", "") or ""), type_name)
-    page = str(raw.get("page", "") or "").strip() or str(chunk.get("pages", "") or "")
+    # 分片页码范围（如 6-8）不能当作单条问题的精确页码，只保留单页分片的继承
+    chunk_pages = str(chunk.get("pages", "") or "").strip()
+    page = str(raw.get("page", "") or "").strip()
+    if not page:
+        page = chunk_pages if chunk_pages and not re.search(r"[-–~—至]", chunk_pages) else ""
     return {
         "chunk_id": int(chunk.get("chunk_id", 0) or 0),
         "pages": str(chunk.get("pages", "") or ""),

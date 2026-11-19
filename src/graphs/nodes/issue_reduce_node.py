@@ -22,6 +22,7 @@ from graphs.nodes._issue_merge_helper import (
     normalize_page,
     page_ref_text,
 )
+from graphs.nodes._audit_item_schema import UNNAMED_FIELD, display_field
 from graphs.state import IssueReduceInput, IssueReduceOutput
 
 logger = logging.getLogger(__name__)
@@ -341,7 +342,7 @@ def _merge_by_field(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         scope = str(item.get("scope", "") or "format").strip() or "format"
         field_text = str(item.get("field", "") or "").strip()
         # 没有字段名的条目内容彼此无关，不能按名字兜底合并
-        if not field_text or field_text == "未命名审核项":
+        if not display_field(field_text):
             others.append(item)
             continue
         key = (scope, type_name, _norm_text(field_text))
@@ -382,7 +383,7 @@ def _merge_by_field(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         span = f"{starts[0]}-{ends[-1]}" if starts and ends else str(ordered[0].get("page", "") or "")
         merged.append(
             {
-                "field": str(ordered[0].get("field", "") or "").strip() or "未命名审核项",
+                "field": str(ordered[0].get("field", "") or "").strip() or UNNAMED_FIELD,
                 "summary": summary,
                 "type": type_name,
                 "scope": scope,
@@ -416,7 +417,7 @@ def issue_reduce_node(state: IssueReduceInput, config: RunnableConfig, runtime: 
             "chunk_id": int(raw.get("chunk_id", 0) or 0),
             "pages": str(raw.get("pages", "") or ""),
             "page": str(raw.get("page", "") or ""),
-            "field": str(raw.get("field", "") or "").strip() or "未命名审核项",
+            "field": str(raw.get("field", "") or "").strip() or UNNAMED_FIELD,
             "summary": summary,
             "type": str(raw.get("type", "") or "").strip() or "其他",
             "scope": str(raw.get("scope", "") or "").strip() or "format",

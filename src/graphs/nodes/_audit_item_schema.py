@@ -20,6 +20,8 @@ from typing import Any, Dict, List
 
 SUB_PASS = "通过"
 SUB_FAIL = "不通过"
+# 问题定位字段缺失时的内部占位：仅用于内部判重/分组，禁止对外展示
+UNNAMED_FIELD = "未命名审核项"
 # 比对型审核（封面审核）的子项取值：一致 / 不一致
 MATCH_SAME = "一致"
 MATCH_DIFF = "不一致"
@@ -63,6 +65,19 @@ def normalize_status(value: Any, default: str = SUB_PASS) -> str:
     if any(marker in text for marker in _FAIL_MARKERS):
         return SUB_FAIL
     return SUB_PASS
+
+
+def display_field(value: Any) -> str:
+    """对外展示用的问题定位字段：空值或内部占位一律返回空串
+
+    上游模型/规则可能给不出定位（field 为空），链路内部会兜底成 `UNNAMED_FIELD`
+    以便判重与分组；该占位词不能直接拼进 reviewValue，否则会输出
+    「未命名审核项：存在3处错别字…」这类把占位符当审核内容的结果。
+    """
+    text: str = str(value or "").strip()
+    if not text or text == UNNAMED_FIELD:
+        return ""
+    return text
 
 
 def _text(item: Dict[str, Any], *keys: str) -> str:

@@ -97,3 +97,46 @@ def test_summary_keeps_merged_typo_count():
     assert typo[0]["count"] == 4
     # 处数口径：4 处错别字 + 1 处格式异常
     assert places == 5
+
+
+def test_paren_typo_pair_and_bracketed_summary_expansion():
+    """「词（正字）」写法：解析词级错/正，「存在N处…」拆成逐处明细，处数按明细计"""
+    assert typo_pair("建筑垃极（圾）") == ("极", "圾")
+
+    items: List[Dict[str, Any]] = [
+        {
+            "field": "未命名审核项",
+            "type": "错别字",
+            "scope": "language",
+            "match": "不通过",
+            "summary": "存在3处错别字：建筑垃极（圾）、素填士（土）、铁钻（钻）质氧化物（第6页）",
+            "page": "6",
+        }
+    ]
+    merged = merge_language_items(items)
+    assert len(merged) == 1
+    item = merged[0]
+    assert item["field"] == "错别字"  # 占位名不得进入出口
+    assert item["count"] == 3
+    assert item["occurrences"] == 3
+    assert item["summary"].startswith("全文发现 3 处错别字：")
+    assert "建筑垃极→建筑垃圾（第6页）" in item["summary"]
+    assert "素填士→素填土（第6页）" in item["summary"]
+    # 括号内外同字解析不出错/正对时保留原文，不编造正字
+    assert "铁钻（钻）质氧化物（第6页）" in item["summary"]
+
+
+def test_single_typo_with_placeholder_field_is_normalized():
+    items: List[Dict[str, Any]] = [
+        {
+            "field": "未命名审核项",
+            "type": "错别字",
+            "scope": "language",
+            "match": "不通过",
+            "summary": "建筑垃极（圾）",
+            "page": "6",
+        }
+    ]
+    merged = merge_language_items(items)
+    assert merged[0]["field"] == "错别字"
+    assert merged[0]["summary"] == "建筑垃极→建筑垃圾（第6页）"
