@@ -38,7 +38,7 @@ from graphs.nodes._evidence_guard_helper import (
 )
 from graphs.nodes._layout_extract_helper import match_field
 from graphs.nodes._field_assembler import field_state, match_target_field
-from graphs.nodes._field_state import is_placeholder_value
+from graphs.nodes._field_state import find_na_row, is_placeholder_value
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
 
 logger = logging.getLogger(__name__)
@@ -673,42 +673,18 @@ def _label_variants(label: str) -> List[str]:
 
 
 def _placeholder_only_row(report_text: str, labels: List[str]) -> Tuple[str, str]:
-    """判断「该字段所在的对象行」取值是否只有占位符（/ \\ ／ ＼ — 无）
+    """判断「该字段所在的对象行」取值是否只有占位符（/ \\ ／ ＼ — - 无 等）
 
     仪器设备一览表在文本层常被拼成「地质锤   /   /」这样的行：本行确实填了值，
     只是取值为占位符，表示该设备无型号/无唯一性编号，不能判「字段缺失」。
-    只认「命中标签（或其对象名）的那一行里，除标签外其余片段全部是占位符」的情形；
-    同行只要出现任何真实内容（编号/日期/数字等）就不命中，避免误抑制真实漏填。
+
+    文本层形态由 PDF 抽取决定，可能是「一行多格」，也可能是「一格一行」
+    （序号 / 设备名 / 型号 / 编号 / 数量 各占一行），甚至空格全丢（``地质锤//``）。
+    统一走 :func:`graphs.nodes._field_state.find_na_row`：
+    要求对象名所在行（含其下连续的纯取值单元格行）里至少 2 个占位符，
+    且其间不夹杂任何真实取值，命中才抑制，避免放行真实漏填。
     """
-    if not isinstance(report_text, str) or not report_text.strip():
-        return "", ""
-    for label in labels:
-        keys: List[str] = []
-        for key in (str(label or "").strip(), _label_object_name(label)):
-            if len(key) >= 2 and key not in keys:
-                keys.append(key)
-        for key in keys:
-            for raw_line in report_text.splitlines():
-                if key not in raw_line:
-                    continue
-                rest: str = raw_line.replace(key, " ")
-                tokens: List[str] = []
-                for chunk in re.split(r"[\s　|｜]+", rest):
-                    cleaned: str = chunk.strip(" 　，。；、,.;:：()（）[]【】“”")
-                    if cleaned:
-                        tokens.append(cleaned)
-                if not tokens:
-                    continue
-                if not any(is_placeholder_value(token) for token in tokens):
-                    continue
-                # 表格行里还会带上序号、数量等数字列，这些不影响"取值为占位符"的判定；
-                # 只要出现任何非数字的真实内容（编号/日期/型号等）就不命中。
-                if all(
-                    is_placeholder_value(token) or (token.isdigit() and len(token) <= 3)
-                    for token in tokens
-                ):
-                    return key, " ".join(tokens)
-    return "", ""
+    return find_na_row(report_text, labels)
 
 
 # 抽取质量信号 → 中文说明（用于降级摘要里的复核依据）

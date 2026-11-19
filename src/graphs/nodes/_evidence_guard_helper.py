@@ -27,6 +27,7 @@ from graphs.nodes._field_state import (
     STATE_BLANK,
     STATE_PLACEHOLDER,
     STATE_VALUE,
+    find_na_row,
     is_placeholder_value,
     normalize_field_state,
 )
@@ -634,6 +635,20 @@ def find_field_row_state(report_text: str, field: str, pages: List[int]) -> Tupl
     return False, ""
 
 
+def _scoped_report_text(report_text: str, pages: List[int]) -> str:
+    """按页号过滤全文，返回指定页的拼接文本（无页标记或无匹配页时返回全文）"""
+    text = str(report_text or "")
+    if not text.strip() or not pages:
+        return text
+    segments = split_pages(text)
+    if not segments:
+        return text
+    scoped = [page_text for page_no, page_text in segments if page_no in pages]
+    if not scoped:
+        return text
+    return "\n".join(str(page_text or "") for page_text in scoped)
+
+
 def split_pages(report_text: str) -> List[Tuple[int, str]]:
     """按【第N页】标记切页，返回 [(页号, 页文本)]；无标记时返回整篇单页"""
     text = str(report_text or "")
@@ -869,8 +884,9 @@ def guard_item(
         field = str(item.get("field", "") or "")
         rows: List[str] = [field]
         rows.extend(str(part).strip() for part in re.split(r"[、,，;；]", field) if str(part).strip())
+        refs = page_refs(summary)
         for row_name in rows:
-            row_value = find_field_row_value(report_text, row_name, page_refs(summary))
+            row_value = find_field_row_value(report_text, row_name, refs)
             if row_value and is_na_row(row_value):
                 return {}, _slim_action(
                     item,
@@ -880,6 +896,20 @@ def guard_item(
                     "本栏不适用、无需填写与签名，字段缺失不成立",
                     {"row_value": row_value},
                 )
+        # 兜底：文本层表格形态多变（「一格一行」「无空格粘连」），字段名往往带表题前缀
+        # （如「表5-1 仪器设备投入一览表的地质锤型号」），上面的行首匹配定位不到。
+        # 用统一的行定位器再判一次：对象名所在行只要全是占位符，就不构成字段缺失。
+        scoped_text: str = _scoped_report_text(report_text, refs)
+        na_key, na_tokens = find_na_row(scoped_text, rows)
+        if na_key:
+            return {}, _slim_action(
+                item,
+                "reject",
+                RULE_NA_PLACEHOLDER,
+                f"「{na_key}」所在行取值为不适用占位符（{na_tokens}），"
+                "本栏不适用、无需填写与签名，字段缺失不成立",
+                {"row_value": na_tokens},
+            )
 
     # ---- R11：签字/签章栏位「字段缺失」依据不成立 ----
     # 签字表整行单元格在文本层会被拆散/漏抽，签名与印章本身又是手写或图片，

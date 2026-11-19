@@ -1613,3 +1613,15 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
   4. `_candidate_field_state()` 增加 `placeholder` 分支：候选表该字段取值全为占位符 → 返回 `placeholder` 并剔除条目（原先落到 `absent` 会保留条目）。
 - **兜底链路现状**：占位符判定已覆盖「原文对象行 / 表格通道 / 候选表三态」三条入口，不再依赖 R12（R12 只校验条目自带 `reportValue`，对「字段缺失」条目天然不触发）。
 - **校验**：新增 `src/tests/test_format_placeholder_slot.py`（9 例：列名变体、对象行占位符命中/真实值不命中、blank 不被误抑制、`_resolve_layout_missing` 剔除、表格通道占位符剔除）；`pytest src/tests` **857 项全通过**（刷新 `prompt_snapshots.json`）；`test_run` 用含「地质锤 `/` `/`」表5-1 的两页报告回归 → `rptContextAudit` 13 类全部「未发现」，无「地质锤型号/唯一性编号 字段缺失」条目。
+
+### 补丁：同一问题线上复现（BTL-SDX002-260048 / 06:53 生产运行）→ 行定位器重写
+
+- **现象**：上一版闸门已上线（commit `07f7cfa`）后重跑仍报「表5-1 仪器设备投入一览表的地质锤型号、地质锤唯一性编号：…字段值为空（第9页）」。
+- **定位**：`_placeholder_only_row()` 旧实现只认「对象名与占位符在**同一行**」的形态（`3 地质锤 / / 1`）。真实报告经 PDF 抽文本后表格是**一格一行**（`3` / `地质锤` / `/` / `/` / `1` 各占一行），对象名那行除名字外无任何片段 → `if not tokens: continue` 直接跳过，闸门不命中；字段名又带表题前缀（`表5-1 仪器设备投入一览表的地质锤型号`），`_label_object_name()` 取出的对象名是「表5-1 …的地质锤」，同样匹配不到原文行。证据复核 R8 用的是行首匹配 `find_field_row_value()`，同样定位不到，两道闸门同时失效。
+- **修复（唯一口径下沉到 `_field_state.py`，`format_audit` 与 `evidence_guard` 共用）**：
+  1. `PLACEHOLDER_TOKENS` 扩到符号 + 半角连字符 + `N/A` + `不适用` 等，并支持 `//`、`／／`、`--` 这类粘连写法（新增 `_NA_CHAR_RUN_RE`）；
+  2. 新增 `label_row_keys()`：字段名先按「、,，;；/|｜」拆开，再剥列名后缀，再按「空白的」切段取对象名（`表5-1 仪器设备投入一览表的地质锤型号` → 键 `地质锤`），表题片段（`表5-1`/`一览表`）自动剔除；
+  3. 新增 `find_na_row()`：兼容三种文本层形态 —— 一行多格、**一格一行（向下最多看 5 行纯取值单元格）**、无空格粘连（占位符两侧补空格再切分）；命中条件收紧为「≥2 个占位符单元格，且其间无任何真实取值」，因此「一列 `/` 一列有编号」「两列全无内容」仍判真缺失，不会被放行；
+  4. `format_audit_node._placeholder_only_row()` 改为直接委托 `find_na_row()`；`_evidence_guard_helper` 的 R8 在 `find_field_row_value()` 未命中时用 `_scoped_report_text()`（按页过滤）+ `find_na_row()` 兜底再判一次。
+- **校验**：`test_format_placeholder_slot.py` 扩到 15 例（一格一行命中、无空格粘连命中、半角减号命中、单列有值不命中、两列空不命中、带表题前缀字段名 + 一格一行的 `_resolve_layout_missing` 剔除）；`pytest src/tests` **862 项全通过**；`test_run`（mock 报告 + 原始记录 + 委托单，LIMS test 环境）端到端通过。
+

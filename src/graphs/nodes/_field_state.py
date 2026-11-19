@@ -4,7 +4,7 @@
 
 - ``absent``      ：文档中不存在该字段的标签/表头 → **不判定**（视为通过，不输出审核条目）
 - ``blank``       ：存在该字段标签但取值为空串/纯空白 → **判不通过**（字段存在但空白未填写）
-- ``placeholder`` ：取值为占位符（``/`` ``\\`` ``／`` ``＼`` ``—`` ``无``）→ **不判定**（视为通过）
+- ``placeholder`` ：取值为占位符（``/`` ``\\`` ``／`` ``＼`` ``—`` ``-`` ``无`` ``不适用`` 等）→ **不判定**（视为通过）
 - ``value``       ：有实际取值 → 按业务规则判定
 
 约定与注意事项：
@@ -13,7 +13,8 @@
    「不可判定」不判不通过，避免抽取侧漏输出状态导致大面积误报；
 3. 模型声明与取值自相矛盾时以取值为准（非空取值不可能是不存在/占位符）。
 """
-from typing import Any, Dict
+import re
+from typing import Any, Dict, List, Tuple
 
 STATE_ABSENT = "absent"
 STATE_BLANK = "blank"
@@ -23,7 +24,17 @@ STATE_VALUE = "value"
 ALL_STATES = (STATE_ABSENT, STATE_BLANK, STATE_PLACEHOLDER, STATE_VALUE)
 
 # 占位符取值集合（**空串不得进入本集合**）
-PLACEHOLDER_TOKENS = frozenset({"/", "\\", "／", "＼", "—", "无"})
+# 除常见符号占位符外，半角连字符/减号（``-``）与 ``N/A`` 在检测报告表格里同样表示「不适用」，
+# 若漏掉会把「地质锤 - -」这类行误判成字段缺失（线上实例）。
+PLACEHOLDER_TOKENS = frozenset(
+    {
+        "/", "\\", "／", "＼", "—", "–", "－", "-", "--", "---",
+        "无", "不适用", "不涉及", "无此项", "n/a", "na",
+    }
+)
+
+# 占位符字符（不含空串）：用于识别「//」「／／」「--」这类粘连写法
+_NA_CHAR_RUN_RE = re.compile(r"^[/\\／＼\-–－—]{1,4}$")
 
 # 模型可能输出的状态别名 → 标准状态
 _STATE_ALIASES: Dict[str, str] = {
@@ -67,7 +78,13 @@ def is_placeholder_value(value: Any) -> bool:
     text = str(value if value is not None else "").strip()
     if not text:
         return False
-    return text in PLACEHOLDER_TOKENS
+    if text in PLACEHOLDER_TOKENS:
+        return True
+    lowered = text.lower()
+    if lowered in PLACEHOLDER_TOKENS:
+        return True
+    # 多个占位符字符粘连（文本层丢空格时会出现 "//"、"／／"、"--"）
+    return bool(_NA_CHAR_RUN_RE.match(text))
 
 
 def _text(value: Any) -> str:
@@ -123,3 +140,157 @@ def read_state(states: Any, key: str) -> str:
 def is_judged_state(state: str) -> bool:
     """该状态是否需要产出判定结论（只有 blank / value 需要）"""
     return state in (STATE_BLANK, STATE_VALUE)
+
+
+# ---------------------------------------------------------------------------
+# 文本层「表行取值」定位：把「对象名+列名」形式的字段名映射回原文行，
+# 判断该行取值是否只是不适用占位符（/ - 无 等）。
+# 用于「字段缺失」假阳性抑制：仪器设备表里「地质锤 / /」这类行表示该栏不适用，
+# 不是漏填；但文本层形态多变，必须同时兼容一行多格、一格一行、无空格粘连三形态。
+# ---------------------------------------------------------------------------
+
+# 表格行单元格分隔符（文本层单元格多以空白/竖线分隔，全角空格也算）
+_CELL_SPLIT_RE = re.compile(r"[\s\u3000|｜丨]+")
+# 单元格里需要剔除的首尾标点
+_CELL_TRIM_CHARS = " \u3000，。；、,.;:：()（）[]【】“”'\""
+# 序号/数量列的允许位数（≤3 位数字视为计数列，不影响占位符判定）
+_MAX_COUNT_DIGITS = 3
+# 「对象名+列名」复合字段名的列名后缀（按长到短匹配）
+_ROW_COLUMN_SUFFIXES: Tuple[str, ...] = (
+    "唯一性编号", "出厂编号", "设备编号", "仪器编号", "检定证书编号", "证书编号",
+    "型号规格", "规格型号", "型号", "编号", "数量", "台数", "精度", "规格",
+    "名称", "产地", "备注",
+)
+# 表题片段（"表5-1"、"一览表" 等）不是对象名，不作为行定位键
+_TABLE_TITLE_RE = re.compile(r"^表\s*\d")
+_TABLE_TITLE_TAILS: Tuple[str, ...] = ("表", "清单", "目录", "汇总")
+
+
+def is_count_cell(token: Any) -> bool:
+    """单元格是否为序号/数量类的短数字（不影响「占位符」判定）"""
+    text = str(token or "").strip()
+    return text.isdigit() and 0 < len(text) <= _MAX_COUNT_DIGITS
+
+
+def _is_cell_token(token: Any) -> bool:
+    """单元格是否属于「非取值类」片段：占位符或短数字"""
+    return is_placeholder_value(token) or is_count_cell(token)
+
+
+def _normalize_cells(text: Any) -> str:
+    """在占位符字符两侧补空格，保证「1/2」「//」这类粘连写法能被切分"""
+    raw = str(text if text is not None else "")
+    return re.sub(r"[/\\／＼]", lambda match: f" {match.group(0)} ", raw)
+
+
+def _cell_tokens(text: Any) -> List[str]:
+    """把一行文本切成单元格片段（已去首尾标点，空片段丢弃）"""
+    tokens: List[str] = []
+    for chunk in _CELL_SPLIT_RE.split(_normalize_cells(text)):
+        cleaned = chunk.strip(_CELL_TRIM_CHARS)
+        if cleaned:
+            tokens.append(cleaned)
+    return tokens
+
+
+def _na_count(tokens: List[str]) -> int:
+    """统计片段中占位符单元格的个数"""
+    return sum(1 for token in tokens if is_placeholder_value(token))
+
+
+def _is_table_title_segment(segment: str) -> bool:
+    """是否是表题类片段（"表5-1"、"一览表"），此类片段不能当对象名定位行"""
+    if _TABLE_TITLE_RE.match(segment):
+        return True
+    return segment.endswith(_TABLE_TITLE_TAILS)
+
+
+def label_row_keys(label: Any) -> List[str]:
+    """把字段名拆成可在原文行内定位的「对象名」候选键
+
+    例：``表5-1 仪器设备投入一览表的地质锤型号``
+    → ``["表5-1 ...的地质锤型号", "表5-1 ...的地质锤", "地质锤"]``（表题片段会被剔除）。
+    """
+    text = str(label or "").strip()
+    if not text:
+        return []
+    parts: List[str] = [text]
+    parts.extend(part.strip() for part in re.split(r"[、,，;；/|｜]+", text) if part.strip())
+    keys: List[str] = []
+    for part in parts:
+        candidates: List[str] = [part]
+        for suffix in _ROW_COLUMN_SUFFIXES:
+            if not (part.endswith(suffix) and len(part) > len(suffix)):
+                continue
+            head = part[: -len(suffix)].strip(" 　的:：")
+            candidates.append(head)
+            # 复合字段名里常带表题前缀（"表5-1 仪器设备投入一览表的地质锤"），取最后一段对象名
+            segments = [seg.strip(" 　的:：") for seg in re.split(r"[\s\u3000的]+", head)]
+            candidates.extend(seg for seg in segments if seg)
+            break
+        for candidate in candidates:
+            if len(candidate) < 2 or candidate in keys:
+                continue
+            if _is_table_title_segment(candidate):
+                continue
+            keys.append(candidate)
+    return keys
+
+
+def _na_row_snippet(lines: List[str], index: int, key: str) -> str:
+    """判断 key 所在行（含紧邻的纯取值单元格行）是否只有占位符，返回命中片段"""
+    rest = lines[index].replace(key, " ")
+    tokens = _cell_tokens(rest)
+    if tokens and not all(_is_cell_token(token) for token in tokens):
+        # 同行还有真实取值（编号/型号/日期等）：只看紧邻对象名的连续取值单元格
+        run: List[str] = []
+        for token in tokens:
+            if not _is_cell_token(token):
+                break
+            run.append(token)
+        return " ".join(run) if _na_count(run) >= 2 else ""
+    # 对象名独占一行（PDF 表格常见「一格一行」）：向下收集纯取值单元格，遇文本行立即停止
+    collected: List[str] = list(tokens)
+    cursor: int = index + 1
+    while cursor < len(lines) and cursor <= index + 5 and _na_count(collected) < 2:
+        cells = _cell_tokens(lines[cursor])
+        if not cells or not all(_is_cell_token(cell) for cell in cells):
+            break
+        collected.extend(cells)
+        cursor += 1
+    return " ".join(collected) if _na_count(collected) >= 2 else ""
+
+
+def find_na_row(text: Any, labels: Any) -> Tuple[str, str]:
+    """在文本层定位「对象名」所在行，判断该行取值是否只是不适用占位符
+
+    返回 ``(命中的对象名键, 命中行片段)``；未命中返回 ``("", "")``。
+
+    命中条件（两道都必须满足，避免放行真实漏填）：
+    1. 对象名所在行（或向下连续的纯取值单元格行）里至少出现 **2 个**占位符单元格；
+    2. 这些单元格之间不出现任何真实取值（编号、型号、日期、长数字等）。
+
+    兼容三种文本层形态：
+    - 一行多格：``3 地质锤 / / 1``；
+    - 一格一行：``3`` / ``地质锤`` / ``/`` / ``/`` / ``1``（PDF 表格抽文本最常见）；
+    - 无空格粘连：``3 地质锤//1``（先按占位符字符补空格再切分）。
+    """
+    content = str(text if text is not None else "")
+    if not content.strip():
+        return "", ""
+    lines: List[str] = content.splitlines()
+    label_list: List[Any] = list(labels) if isinstance(labels, (list, tuple)) else [labels]
+    tried: List[str] = []
+    for label in label_list:
+        for key in label_row_keys(label):
+            if key in tried:
+                continue
+            tried.append(key)
+            for index, raw_line in enumerate(lines):
+                if key not in raw_line:
+                    continue
+                snippet = _na_row_snippet(lines, index, key)
+                if snippet:
+                    return key, snippet
+    return "", ""
+
