@@ -38,6 +38,7 @@ from graphs.nodes._evidence_guard_helper import (
 )
 from graphs.nodes._layout_extract_helper import match_field
 from graphs.nodes._field_assembler import field_state, match_target_field
+from graphs.nodes._field_state import is_placeholder_value
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
 
 logger = logging.getLogger(__name__)
@@ -613,6 +614,103 @@ def _slot_labels(item: Dict[str, Any]) -> List[str]:
     return candidates
 
 
+# 「对象名+列名」复合字段名的列名后缀：仪器设备表里模型常把「设备名+列名」整写成
+# 字段名（如「地质锤型号」），而表头只有「型号」，需要拆出列名再做表头匹配/取值定位。
+_COLUMN_SUFFIXES: Tuple[str, ...] = (
+    "唯一性编号",
+    "出厂编号",
+    "仪器编号",
+    "设备编号",
+    "资产编号",
+    "管理编号",
+    "规格型号",
+    "型号",
+    "编号",
+    "名称",
+    "生产厂家",
+    "精度",
+    "量程",
+    "数量",
+)
+
+
+def _label_object_name(label: str) -> str:
+    """从「对象名+列名」形式的字段名里取出对象名（如「地质锤型号」→「地质锤」）"""
+    text: str = str(label or "").strip()
+    if not text:
+        return ""
+    for suffix in _COLUMN_SUFFIXES:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            head: str = text[: -len(suffix)].strip(" 　的")
+            return head if len(head) >= 2 else ""
+    return ""
+
+
+def _label_variants(label: str) -> List[str]:
+    """字段名的等价写法：原样 + 拆开合并写法后的各字段 + 去掉对象名前缀后的列名
+
+    模型常把一条条目写成「地质锤型号、地质锤唯一性编号」这类合并字段名，
+    而原文/表头里是分开的列，因此先按顿号/逗号/斜杠拆开，再补列名变体。
+    """
+    text: str = str(label or "").strip()
+    if not text:
+        return []
+    variants: List[str] = []
+    parts: List[str] = []
+    for chunk in re.split(r"[、,，;；/|｜]+", text):
+        cleaned: str = chunk.strip(" 　")
+        if cleaned and cleaned not in parts:
+            parts.append(cleaned)
+    for part in parts or [text]:
+        if part not in variants:
+            variants.append(part)
+        for suffix in _COLUMN_SUFFIXES:
+            if part.endswith(suffix) and len(part) > len(suffix):
+                if suffix not in variants:
+                    variants.append(suffix)
+                break
+    return variants
+
+
+def _placeholder_only_row(report_text: str, labels: List[str]) -> Tuple[str, str]:
+    """判断「该字段所在的对象行」取值是否只有占位符（/ \\ ／ ＼ — 无）
+
+    仪器设备一览表在文本层常被拼成「地质锤   /   /」这样的行：本行确实填了值，
+    只是取值为占位符，表示该设备无型号/无唯一性编号，不能判「字段缺失」。
+    只认「命中标签（或其对象名）的那一行里，除标签外其余片段全部是占位符」的情形；
+    同行只要出现任何真实内容（编号/日期/数字等）就不命中，避免误抑制真实漏填。
+    """
+    if not isinstance(report_text, str) or not report_text.strip():
+        return "", ""
+    for label in labels:
+        keys: List[str] = []
+        for key in (str(label or "").strip(), _label_object_name(label)):
+            if len(key) >= 2 and key not in keys:
+                keys.append(key)
+        for key in keys:
+            for raw_line in report_text.splitlines():
+                if key not in raw_line:
+                    continue
+                rest: str = raw_line.replace(key, " ")
+                tokens: List[str] = []
+                for chunk in re.split(r"[\s　|｜]+", rest):
+                    cleaned: str = chunk.strip(" 　，。；、,.;:：()（）[]【】“”")
+                    if cleaned:
+                        tokens.append(cleaned)
+                if not tokens:
+                    continue
+                if not any(is_placeholder_value(token) for token in tokens):
+                    continue
+                # 表格行里还会带上序号、数量等数字列，这些不影响"取值为占位符"的判定；
+                # 只要出现任何非数字的真实内容（编号/日期/型号等）就不命中。
+                if all(
+                    is_placeholder_value(token) or (token.isdigit() and len(token) <= 3)
+                    for token in tokens
+                ):
+                    return key, " ".join(tokens)
+    return "", ""
+
+
 # 抽取质量信号 → 中文说明（用于降级摘要里的复核依据）
 _QUALITY_FLAG_TEXT: Dict[str, str] = {
     "empty_page": "该页文字层几乎为空",
@@ -1078,6 +1176,19 @@ def _candidate_field_state(labels: List[str], candidates: Any, report_text: str)
         state: str = field_state(field, candidates, None, report_text)
         if state in ("mapped_missing", "unreadable"):
             return state
+    # 候选表里该字段取到的是占位符（/ — 无）→ 表示该项不适用，不能判「字段缺失」
+    fields_raw: Any = candidates.get("fields")
+    if isinstance(fields_raw, dict):
+        for label in labels:
+            field = match_target_field(label)
+            if not field:
+                continue
+            entries: Any = fields_raw.get(field)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, dict) and is_placeholder_value(entry.get("value")):
+                    return "placeholder"
     return ""
 
 
@@ -1175,7 +1286,24 @@ def _resolve_layout_missing(
             continue
         summary = str(item.get("summary", "") or "").strip()
         labels: List[str] = _slot_labels(item)
-        other_label, other_value = _label_value_elsewhere(report_text, labels)
+        slot_labels: List[str] = []
+        for label in labels:
+            for variant in _label_variants(label):
+                if variant not in slot_labels:
+                    slot_labels.append(variant)
+        if not slot_labels:
+            slot_labels = labels
+        # P0：取值为占位符（/ — 无 等）表示该项不适用，报告并未漏填 → 第一条闸门就剔除
+        placeholder_key, placeholder_tokens = _placeholder_only_row(report_text, slot_labels)
+        if placeholder_key:
+            logger.info(
+                "格式审核：条目「%s」在原文「%s」行的取值仅为占位符“%s”（表示该项不适用），不判字段缺失，已剔除",
+                field_name or placeholder_key,
+                placeholder_key,
+                placeholder_tokens,
+            )
+            continue
+        other_label, other_value = _label_value_elsewhere(report_text, slot_labels)
         order_hit: bool = any(page in order_pages for page in _collect_page_refs([item]))
         if other_value and order_hit:
             logger.info(
@@ -1199,11 +1327,19 @@ def _resolve_layout_missing(
         hit_label: str = ""
         hit_value: str = ""
         if table_ready:
-            for label in labels:
+            for label in slot_labels:
                 matched_label, value = match_field(table_fields, label)
                 if value:
                     hit_label, hit_value = matched_label or label, value
                     break
+        if hit_value and is_placeholder_value(hit_value):
+            # 表格里该列取值是占位符 → 报告填了「不适用」，不是漏填
+            logger.info(
+                "格式审核：字段「%s」在表格中取值为占位符“%s”（表示该项不适用），不判字段缺失，已剔除",
+                hit_label or field_name,
+                str(hit_value).strip(),
+            )
+            continue
         if hit_value:
             # 表格结构化通道已经取到值 → 属抽取/版式缺陷，报告本身并不缺项，不应产出缺失条目
             logger.info(
@@ -1230,11 +1366,18 @@ def _resolve_layout_missing(
                 }
             )
             continue
-        state_code: str = _candidate_field_state(labels, candidates, report_text)
+        state_code: str = _candidate_field_state(slot_labels, candidates, report_text)
         if state_code == "mapped_missing":
             # 候选表已解析到该字段有值 → 属抽取/映射缺陷，同样不产出缺失条目
             logger.info(
                 "格式审核：字段「%s」候选表已解析到有值，抑制该字段缺失条目（映射缺陷而非报告漏填）",
+                field_name,
+            )
+            continue
+        if state_code == "placeholder":
+            # 候选表取到的是占位符 → 该项不适用，报告并未漏填
+            logger.info(
+                "格式审核：字段「%s」候选表取值为占位符（表示该项不适用），不判字段缺失，已剔除",
                 field_name,
             )
             continue

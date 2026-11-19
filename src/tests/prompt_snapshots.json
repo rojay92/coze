@@ -13,7 +13,7 @@
   "cover_extract_llm_cfg.json:up": "40d27d59aa9b0d48f9a9a88e86bbe1fb895ee11592002025410e9c76b0b27bc8",
   "entrust_basic_extract_llm_cfg.json:sp": "63baf7339c6698fb49cd6290b6e7bb98b3322bee1c1f47cef62ed1d99afddefb",
   "entrust_basic_extract_llm_cfg.json:up": "fab451181d184f5f387554af69fb52d4ca30e8871be0b4a156b27eb98249d1d9",
-  "format_audit_llm_cfg.json:sp": "5239a9695a43bed2e27f9e196fa705348b484d54c658001b4fdbd3a66ca16941",
+  "format_audit_llm_cfg.json:sp": "01cd47a7d4a5d5b6c790b00cd16da40bac9f390b00c3fe6df1f98af7c0f866b2",
   "format_audit_llm_cfg.json:up": "7d03de93ea4ab6f1d09b8fe0f7394448a1f51939d3ced4b8c2cbb30f41e3eaac",
   "number_extract_llm_cfg.json:sp": "fa478118c11bd16a6d4c954c3e095327e49116e73bc9ea5e048d9896b00ab1a4",
   "number_extract_llm_cfg.json:up": "8cc80fe00a44017a138df06f6c9a60dbb49fbb6049faf39b2599130b87ba9886",
