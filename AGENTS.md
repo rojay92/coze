@@ -1649,3 +1649,11 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **P2-a 提示词**（`config/chunk_scan_llm_cfg.json`）：`field` 改为必填（写具体字段名或位置，无法定位写`全文`，禁止留空/禁止写`未命名审核项`/`其他`），输出格式示例同步给出填写示例。
 - **效果**：错别字行输出为 `全文发现 3 处错别字：建筑垃极→建筑垃圾（第6页）、素填士→素填土（第6页）、铁钻（钻）质氧化物（第6页）`，`summary=发现 3 处错别字，需修订后复核`；非错别字条目（如有具体定位）仍为 `委托单位：未填写（第3页）`。
 - **校验**：`pytest src/tests` **876 项全通过**（新增 `test_paren_typo_pair_and_bracketed_summary_expansion`、`test_single_typo_with_placeholder_field_is_normalized`、`test_placeholder_field_is_not_shown_in_review_value`、`test_field_same_as_kind_is_not_repeated_in_review_value`、`test_typo_pipeline_outputs_clean_review_value`；刷新 `prompt_snapshots.json` 的 `chunk_scan_llm_cfg.json:sp` 快照）；`test_run`（`assets/mock/report_slot_pdf.pdf` + `原始记录.docx`，LIMS prod 环境）端到端通过、无占位词出现在出口。
+
+## 变更记录：职业资格表「岗位」列合并单元格误报字段缺失修复（2026-01）
+
+- **问题**：职业资格表（PDF 第3页）「岗位」列为纵向合并单元格（廖振华、谭文强等人员行共用「检测主要参与人员」），文本层只在合并区域首行出现一次、其余行为空；分片提示词只声明了「`/`、`—`、`无` 不适用」「相邻列拼接伪影」两类豁免，未覆盖纵向合并 → 模型按「有字段名、值位为空」判为字段缺失，输出 `职业资格表：职业资格表中廖振华、谭文强行岗位字段为空（第3页）`，导致「字段缺失」行误判不通过。
+- **提示词修复（3 份配置）**：补「纵向合并单元格」豁免规则——`chunk_scan`（分片扫描主路径，新增独立规则条目 + 判据）、`format_audit`（S11「不属于字段缺失的情形」）、`origin_format_audit`（`blank` 判定排除合并继承）。判据：该列上方最近行已有取值 + 单元格在版面上跨行覆盖多行 + 行间无横向分隔线 → 属合并单元格继承，不判字段缺失、不判格式异常、不输出条目。
+- **展示修复**（`_audit_kind_group._build_detail_value`）：`summary` 已以定位开头时省略前缀，避免 `表名：表名中…` 重复（`职业资格表：职业资格表中…` → `职业资格表中…`）。
+- **校验**：`pytest src/tests` **880 项全通过**（新增 `test_field_prefix_duplicated_in_summary_is_dropped`、`test_field_absence_rules_exempt_merged_cells`；刷新 3 份 sp 快照）；`test_run`（`assets/mock/report_slot_pdf.pdf` + `原始记录.docx`，LIMS prod）端到端通过。
+

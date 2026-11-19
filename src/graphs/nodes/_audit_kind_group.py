@@ -131,8 +131,9 @@ def _build_summary(summaries: List[str]) -> str:
 def _build_detail_value(hits: List[Dict[str, Any]], kind: str = "") -> str:
     """把同一审核项下的**全部**问题按「定位：表现」逐条列出（不省略、不截断、仅去重重复文本）
 
-    定位缺失（空值/内部占位）或与审核项同名时不展示定位前缀：
-    占位词「未命名审核项」只用于内部判重，不能当作审核内容展示。
+    定位缺失（空值/内部占位）、与审核项同名、或表述本身已以定位开头时不展示定位前缀：
+    占位词「未命名审核项」只用于内部判重，不能当作审核内容展示；模型常写
+    `field="职业资格表"` + `summary="职业资格表中…岗位字段为空"`，避免「表名：表名中…」重复。
     """
     parts: List[str] = []
     kind_text: str = _clean(kind)
@@ -140,6 +141,8 @@ def _build_detail_value(hits: List[Dict[str, Any]], kind: str = "") -> str:
         desc: str = _clean(hit.get("summary") or "")
         field: str = _clean(display_field(hit.get("field")))
         if field and kind_text and field == kind_text:
+            field = ""
+        if field and desc and desc.startswith(field):
             field = ""
         if field and desc:
             text: str = f"{field}：{desc}"

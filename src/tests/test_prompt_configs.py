@@ -61,6 +61,27 @@ def test_prompt_renders_without_leftover_markers(path: Path):
         assert "{{" not in rendered, f"{path.name}.{key} 存在未解析的变量标记"
 
 
+MERGED_CELL_MARK = "纵向合并单元格"
+MERGED_CELL_CONFIGS = (
+    "chunk_scan_llm_cfg.json",
+    "format_audit_llm_cfg.json",
+    "origin_format_audit_llm_cfg.json",
+)
+
+
+@pytest.mark.parametrize("name", MERGED_CELL_CONFIGS)
+def test_field_absence_rules_exempt_merged_cells(name: str) -> None:
+    """纵向合并单元格导致的空白不得判字段缺失（职业资格表「岗位」列误报回归）
+
+    合并单元格在文本层只在首行出现一次，其余行为空；若提示词未声明该豁免，
+    模型会按「有字段名、值位为空」判成字段缺失，造成系统性误报。
+    """
+    payload = _load(CONFIG_DIR / name)
+    sp = payload["sp"]
+    assert "字段缺失" in sp
+    assert MERGED_CELL_MARK in sp
+
+
 def test_rendered_prompts_match_snapshot():
     current = {}
     for path in CONFIG_FILES:

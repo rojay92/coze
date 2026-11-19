@@ -135,3 +135,21 @@ def test_field_same_as_kind_is_not_repeated_in_review_value() -> None:
     payload = build_content_audit_payload(items, "不通过")
     row = next(d for d in payload["details"] if d["reviewContent"] == "错别字")
     assert row["reviewValue"] == "建筑垃极→建筑垃圾（第6页）"
+
+
+def test_field_prefix_duplicated_in_summary_is_dropped() -> None:
+    """summary 已以定位开头时不再重复前缀，避免「职业资格表：职业资格表中…」"""
+    from graphs.nodes._audit_kind_group import build_content_audit_payload
+
+    items = [
+        {
+            "type": "字段缺失",
+            "field": "职业资格表",
+            "match": "不通过",
+            "summary": "职业资格表中廖振华、谭文强行岗位字段为空（第3页）",
+        }
+    ]
+    payload = build_content_audit_payload(items, "不通过")
+    row = next(d for d in payload["details"] if d["reviewContent"] == "字段缺失")
+    assert row["reviewValue"] == "职业资格表中廖振华、谭文强行岗位字段为空（第3页）"
+    assert "职业资格表：" not in row["reviewValue"]
