@@ -38,6 +38,17 @@ _DATE_PATTERN = re.compile(r"(?:19|20)\d{2}\D{0,3}\d{1,2}\D{0,3}\d{1,2}")
 _STD_CODE_PATTERN = re.compile(r"[A-Z]{2,6}(?:/[A-Z])?\s*\d+(?:[.\-]\d+)*(?:\s*[-—]\s*\d{2,4})?")
 _SPLIT_PATTERN = re.compile(r"[、,，;；|\n\r\t]+")
 _PARAM_SPLIT_PATTERN = re.compile(r"[、,，;；/|\n\r\t]+")
+# 「及 / 以及」连接词拆分：仅当连接词两侧均为 ≥2 个汉字时才拆（「安定性及凝结时间」→ 两项），
+# 「和 / 与」不参与拆分，避免把「和易性」这类参数名本身拆散；「&」按分隔符处理。
+_CONJUNCTION_PATTERN = re.compile(r"(?<=[\u4e00-\u9fa5]{2})\s*(?:以及|及)\s*(?=[\u4e00-\u9fa5]{2})")
+_CONJUNCTION_WORDS = frozenset({"及", "以及", "和", "与", "＆", "&"})
+# 参数名清洗：序号前缀（1. / （1） / ①）、尾缀「等」、首尾标点
+_PARAM_PREFIX_PATTERN = re.compile(r"^\s*(?:\d+[.、)）]|（\d+）|\(\d+\)|[①-⑳])\s*")
+_PARAM_TAIL_SUFFIXES: Tuple[str, ...] = ("等项", "等项目", "等")
+# 括号（含全角）：展示保留原文，匹配时额外尝试「去括号主干」
+_BRACKET_PATTERN = re.compile(r"[（(][^（）()]*[）)]")
+# 正向包含匹配允许的最大长度差（资质参数比报告参数短多少字以内算命中；反向包含不算命中）
+_PARAM_CONTAIN_MAX_DIFF = 8
 _STD_KEYS: Tuple[str, ...] = (
     "testBasis", "test_basis", "检测依据", "检测标准", "依据标准",
     "standard", "standards", "std_no", "std_name",
@@ -768,13 +779,44 @@ def _group_of(domain: str) -> str:
     return _GROUP_OTHER
 
 
+def _split_by_conjunction(text: str) -> List[str]:
+    """按「及 / 以及」拆分；仅当连接词两侧均为 ≥2 个汉字时拆分"""
+    if not text:
+        return []
+    return [segment.strip() for segment in _CONJUNCTION_PATTERN.split(text) if segment.strip()]
+
+
+def _clean_param_name(text: str) -> str:
+    """参数名单项清洗：去序号前缀、尾缀「等」、首尾标点；长度 < 2 或为连接词则丢弃"""
+    name: str = first_str(text).replace("\u3000", " ").strip()
+    if not name:
+        return ""
+    name = _PARAM_PREFIX_PATTERN.sub("", name).strip()
+    for suffix in _PARAM_TAIL_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix) + 1:
+            name = name[: -len(suffix)].strip()
+    name = name.strip(" 　\t:：,，、;；.。·-—_/|")
+    if len(name) < 2 or name in _CONJUNCTION_WORDS:
+        return ""
+    return name
+
+
 def _split_params(value: Any) -> List[str]:
-    """参数文本拆分（支持 / 分隔）"""
+    """参数拆分：字符串按分隔符 + 「及/以及」拆分，list 逐元素递归拆分，逐项清洗（未去重）"""
     if isinstance(value, list):
-        return [first_str(item) for item in value if first_str(item)]
-    if isinstance(value, str):
-        return [item.strip() for item in _PARAM_SPLIT_PATTERN.split(value) if item.strip()]
-    return []
+        items: List[str] = []
+        for element in value:
+            items.extend(_split_params(element))
+        return items
+    if not isinstance(value, str):
+        return []
+    names: List[str] = []
+    for chunk in _PARAM_SPLIT_PATTERN.split(value):
+        for piece in _split_by_conjunction(chunk):
+            name: str = _clean_param_name(piece)
+            if name:
+                names.append(name)
+    return names
 
 
 def _split_text(value: Any) -> List[str]:
@@ -923,25 +965,55 @@ def _pick_date(primary: Dict[str, Any], secondary: Dict[str, Any],
     return None
 
 
-def _param_tokens(param: str) -> List[str]:
-    """参数拆分（去空、去重）"""
-    tokens: List[str] = [item.strip() for item in _PARAM_SPLIT_PATTERN.split(param) if item.strip()]
-    if not tokens:
-        tokens = [param]
-    unique: List[str] = []
-    for token in tokens:
-        if token not in unique:
-            unique.append(token)
-    return unique
+def _param_variants(param: str) -> List[str]:
+    """参数匹配变体：完整文本 + 去括号主干（展示保留括号原文，匹配两者都尝试）"""
+    variants: List[str] = []
+    text: str = first_str(param)
+    if text:
+        variants.append(text)
+        stripped: str = _BRACKET_PATTERN.sub("", text).strip()
+        if stripped and stripped != text:
+            variants.append(stripped)
+    return variants
 
 
-def _match_param(candidate: str, target: str) -> bool:
-    """参数包含匹配"""
-    left: str = norm(candidate)
-    right: str = norm(target)
-    if not left or not right:
+def _row_param_tokens(row: Dict[str, Any]) -> List[str]:
+    """资质记录中的检测参数集合（用与报告侧相同的规则拆分，解决「细度、凝结时间」整串比对不上）"""
+    tokens: List[str] = []
+    for key in _ROW_PARAM_KEYS:
+        tokens.extend(_split_params(row.get(key)))
+    return tokens
+
+
+def _param_hit(param: str, tokens: List[str]) -> bool:
+    """报告参数是否命中资质参数集合
+
+    命中规则（全部基于 norm 归一化）：
+    1) 完全一致；
+    2) 报告参数「正向包含」资质参数（如报告「水泥胶砂抗压强度」包含资质「抗压强度」），
+       且资质参数 ≥2 字、长度差 ≤ _PARAM_CONTAIN_MAX_DIFF；
+    3) 反向包含（报告参数更短，如报告「强度」⊂ 资质「抗压强度」）**不算命中**，避免粗匹配漏报。
+    """
+    variants: List[str] = _param_variants(param)
+    if not variants:
         return False
-    return left in right or right in left
+    for token in tokens:
+        token_norm: str = norm(token)
+        if not token_norm:
+            continue
+        for variant in variants:
+            variant_norm: str = norm(variant)
+            if not variant_norm:
+                continue
+            if variant_norm == token_norm:
+                return True
+            if (
+                len(token_norm) >= 2
+                and token_norm in variant_norm
+                and len(variant_norm) - len(token_norm) <= _PARAM_CONTAIN_MAX_DIFF
+            ):
+                return True
+    return False
 
 
 def _row_param(row: Dict[str, Any]) -> str:
@@ -1008,14 +1080,13 @@ def _row_end(row: Dict[str, Any]) -> str:
 
 
 def _match_param_rows(rows: List[Dict[str, Any]], param: str) -> List[Dict[str, Any]]:
-    """匹配参数对应的资质记录"""
-    tokens: List[str] = _param_tokens(param)
+    """匹配参数对应的资质记录：资质侧参数先拆成集合，再与报告参数做参数级比对"""
     matched: List[Dict[str, Any]] = []
     for row in rows:
-        name: str = _row_param(row)
-        if not name:
+        tokens: List[str] = _row_param_tokens(row)
+        if not tokens:
             continue
-        if any(_match_param(name, token) for token in tokens):
+        if _param_hit(param, tokens):
             matched.append(row)
     return matched
 

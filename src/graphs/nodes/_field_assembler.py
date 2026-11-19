@@ -27,7 +27,8 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 5
-MAX_VALUE_LEN = 80
+# 单值长度上限：仅作异常超长的硬性保护，业务上不再按 80 字截断（长检测内容/多值合并串需完整保留）
+MAX_VALUE_LEN = 2000
 MAX_ARRAY_ITEMS = 30
 
 # 「检测对象」三层字段（检测参数 / 检测内容 / 检测项目）：报告里常按行、按单元格逐条排列，
@@ -52,9 +53,9 @@ _MULTILINE_VALUE_LABELS = frozenset(
         "试验内容",
     }
 )
-_MULTILINE_MAX_ITEMS = 8
-# 检测对象三层字段属于多值字段：候选上限放宽到 10（检测项目表常见 5~8 项）
-_MULTI_VALUE_LIMIT = 10
+_MULTILINE_MAX_ITEMS = 40
+# 检测对象三层字段属于多值字段：候选上限放宽到 40（检测项目表常见 5~20 项，不再截断到 10）
+_MULTI_VALUE_LIMIT = 40
 
 # 目标字段 → 报告里可能出现的标签别名（越靠前越优先）
 FIELD_LABELS: Dict[str, List[str]] = {
@@ -962,26 +963,53 @@ def _assign_ids(result: Dict[str, Any]) -> None:
         logger.error("候选编号重复（回填可能串字段）：%s", duplicates)
 
 
-def render_prompt(result: Dict[str, Any], max_lines: int = 150) -> str:
-    """把候选表渲染成紧凑 TSV，作为「模型只需映射」的输入（比送整篇片段省一个量级 token）"""
+# 候选表单元格展示宽度（仅影响入模渲染，不影响候选存储与最终回填的完整值）
+_PROMPT_CELL_CHARS = 60
+
+
+def _render_cell(value: Any, limit: int = _PROMPT_CELL_CHARS) -> str:
+    """候选值展示：超长时截断并标注剩余字数（回填仍取完整值）"""
+    text: str = str(value if value is not None else "").replace("\t", " ")
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}…(+{len(text) - limit})"
+
+
+def render_prompt(result: Dict[str, Any], max_lines: int = 160) -> str:
+    """把候选表渲染成紧凑 TSV，作为「模型只需映射」的输入（比送整篇片段省一个量级 token）
+
+    渲染策略：**按轮次轮询各字段**——先保证每个有候选的字段至少出现 1 行，再逐轮追加，
+    避免某个字段候选过多（如检测项目 20 项）把后续字段整块挤出候选表。
+    """
     fields: Dict[str, List[Dict[str, Any]]] = result.get("fields") or {}
     arrays: Dict[str, List[Dict[str, Any]]] = result.get("arrays") or {}
     lines: List[str] = ["编号\t字段\t报告原标签\t值\t页码"]
-    for field in FIELD_LABELS:
-        for item in fields.get(field, []):
+    # 预留给数组区块（仪器/人员/判定标准/检测标准）的行数
+    budget: int = max(max_lines - 5, len(lines) + 1)
+    field_names: List[str] = [name for name in FIELD_LABELS if fields.get(name)]
+    max_depth: int = max((len(fields.get(name) or []) for name in field_names), default=0)
+    truncated_fields: List[str] = []
+    for round_index in range(max_depth):
+        for field in field_names:
+            items: List[Dict[str, Any]] = fields.get(field) or []
+            if round_index >= len(items):
+                continue
+            if len(lines) >= budget:
+                if field not in truncated_fields:
+                    truncated_fields.append(field)
+                continue
+            item: Dict[str, Any] = items[round_index]
             lines.append(
                 "{id}\t{field}\t{label}\t{value}\tp{page}".format(
                     id=item.get("id", ""),
                     field=field,
                     label=item.get("label", ""),
-                    value=str(item.get("value", "")).replace("\t", " "),
+                    value=_render_cell(item.get("value", "")),
                     page=item.get("page", 0),
                 )
             )
-            if len(lines) >= max_lines:
-                break
-        if len(lines) >= max_lines:
-            break
+    if truncated_fields:
+        logger.info("候选表渲染超出预算，已截断字段后续候选：%s", truncated_fields)
     for name in ("equipment", "testUsers", "judgStandards", "detectionStandards"):
         items: List[Dict[str, Any]] = arrays.get(name) or []
         if not items:
