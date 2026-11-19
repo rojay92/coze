@@ -61,7 +61,7 @@ def test_prompt_renders_without_leftover_markers(path: Path):
         assert "{{" not in rendered, f"{path.name}.{key} 存在未解析的变量标记"
 
 
-SHARED_VALUE_MARK = "覆盖 ≥2 行"
+SHARED_VALUE_MARK = "覆盖区间"
 SHARED_VALUE_CONFIGS = (
     "chunk_scan_llm_cfg.json",
     "format_audit_llm_cfg.json",
@@ -71,19 +71,23 @@ SHARED_VALUE_CONFIGS = (
 
 @pytest.mark.parametrize("name", SHARED_VALUE_CONFIGS)
 def test_field_absence_rules_exempt_shared_column_values(name: str) -> None:
-    """跨行共用取值的空白不得判字段缺失（岗位列/型号列误报回归）
+    """跨行共用取值 / 占位符的空白不得判字段缺失（岗位列、型号列、组次列误报回归）
 
     合并单元格或「同一型号只写一次」在文本层只在首行出现一次，其余行为空；
-    口径：该列不同非空取值只有 1 个且覆盖 ≥2 行 → 继承，不判缺失；
-    列内有 ≥2 个不同取值而本行空白、或整列空白 → 仍判缺失。
+    口径：落在「同一取值的覆盖区间」内 → 继承，不判缺失；
+    单元格原文为 / 等占位符 → 该栏不适用，即使逐行必填也不判缺失；
+    只有不在覆盖区间、同列有其它真实取值且本行原文为空，才判缺失。
     """
     payload = _load(CONFIG_DIR / name)
     sp = payload["sp"]
     assert "字段缺失" in sp
     assert SHARED_VALUE_MARK in sp
+    # 占位符（/ 表示该栏不适用）不得判缺失
+    assert "不适用" in sp
     if name == "chunk_scan_llm_cfg.json":
+        assert "占位符" in sp
         # 反向分支必须保留：整列一次都没写，仍按真实缺失报出
-        assert "整列空白" in sp
+        assert "整列无取值" in sp
 
 
 def test_rendered_prompts_match_snapshot():

@@ -1038,6 +1038,119 @@ def _is_self_dismissed_summary(summary: str) -> bool:
     return not any(word in text for word in _SELF_DISMISSED_NEGATIVE_WORDS)
 
 
+# 单元格原文为占位符（表示「该栏不适用」）时，不得判字段缺失
+_ABSENCE_HINTS: Tuple[str, ...] = ("为空", "空白", "未填写", "未填", "为空值", "缺失")
+_PLACEHOLDER_CELL_RE = re.compile(
+    r"(?:^|[\s|｜，,、])[/／—–\-](?=[\s|｜，,、]|$)"
+    r"|(?:^|[\s|｜，,、])(?:无|不适用|N/A|n/a)(?=[\s|｜，,、]|$)"
+)
+_ROW_ID_RES: Tuple[re.Pattern[str], ...] = (
+    re.compile(r"表\s*(\d+(?:\s*-\s*\d+)?)"),
+    re.compile(r"序号\s*(\d+)"),
+    re.compile(r"第\s*(\d+)\s*行"),
+    re.compile(r"[\u4e00-\u9fa5]{2,4}(?=[、，,和与])"),
+)
+
+
+def _extract_row_ids(text: str) -> List[str]:
+    """从条目描述中提取可定位到表格行的标识（表号 / 序号 / 行号 / 姓名）"""
+    ids: List[str] = []
+    for pattern in _ROW_ID_RES:
+        for match in pattern.finditer(text or ""):
+            token = match.group(0).strip()
+            if token and token not in ids:
+                ids.append(token)
+            # 「序号3」「第2行」同时产出纯数字，便于按行首序号匹配表格行
+            digits = match.group(1) if match.groups() else ""
+            if digits and digits not in ids:
+                ids.append(digits)
+    return ids
+
+
+def _row_matches(text: str, row_ids: List[str]) -> bool:
+    """判断某行是否命中条目定位（纯数字按行首序号匹配，避免误命中页码/数量）"""
+    for token in row_ids:
+        if token.isdigit():
+            if re.match(rf"^{token}(?!\d)", text):
+                return True
+        elif token in text:
+            return True
+    return False
+
+
+def _placeholder_scope_text(report_text: str, summary: str) -> str:
+    """把检索范围收敛到该表附近，避免「序号N」误命中其它表格的行"""
+    table_ids = [token for token in _extract_row_ids(summary) if token.startswith("表")]
+    for table_id in table_ids:
+        start = report_text.find(table_id)
+        if start < 0:
+            start = report_text.find(table_id.replace(" ", ""))
+        if start >= 0:
+            tail = report_text[start:]
+            # 只在本表范围内检索：遇到下一个表号即截止，避免命中其它表的同名序号行
+            others = [
+                match.start()
+                for match in re.finditer(r"表\s*\d+(?:\s*-\s*\d+)?", tail)
+                if match.start() > 0
+            ]
+            window = tail[: others[0]] if others else tail
+            return "\n".join(window.splitlines()[:120])
+    return report_text
+
+
+def _find_placeholder_row(report_text: str, row_ids: List[str]) -> str:
+    """在报告文本中定位该行，返回含独立占位符的行文本（找不到返回空串）"""
+    for line in report_text.splitlines():
+        text = line.strip()
+        if not text or len(text) > 200:
+            continue
+        if not _row_matches(text, row_ids):
+            continue
+        if _PLACEHOLDER_CELL_RE.search(text):
+            return text
+    return ""
+
+
+def _drop_placeholder_absence_items(
+    items: List[Dict[str, Any]],
+    report_text: str = "",
+) -> List[Dict[str, Any]]:
+    """丢弃「单元格原文是占位符、却被判字段缺失」的条目
+
+    表格中 / 、／、—、–、-、无、不适用、N/A 表示「该栏不适用」（如组次列每行填 / 表示无第二组），
+    按业务口径不属于字段缺失。模型有时把占位符读成「空白」，这里按原文回查：
+    能在报告文本中定位到该行、且该行出现独立占位符 → 丢弃；定位不到则不拦截（宁放过不误杀）。
+    """
+    if not report_text:
+        return items
+    kept: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            kept.append(item)
+            continue
+        if str(item.get("type", "") or "").strip() != "字段缺失":
+            kept.append(item)
+            continue
+        summary = str(item.get("summary", "") or "")
+        if not any(hint in summary for hint in _ABSENCE_HINTS):
+            kept.append(item)
+            continue
+        row_ids = _extract_row_ids(summary)
+        if not row_ids:
+            kept.append(item)
+            continue
+        row_text = _find_placeholder_row(_placeholder_scope_text(report_text, summary), row_ids)
+        if not row_text:
+            kept.append(item)
+            continue
+        logger.info(
+            "格式审核：字段缺失条目「%s」定位行原文为占位符，按「不适用」丢弃：%s",
+            str(item.get("field", "") or summary[:40]),
+            row_text[:80],
+        )
+    return kept
+
+
 def _drop_self_dismissed_items(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """丢弃「模型自述无需处置、却仍标不通过」的自相矛盾条目
 
@@ -2310,6 +2423,8 @@ def _to_content_payload(
     unique_items = _drop_page_rule_items(unique_items, extraction_quality)
     # 语言类结论产出前逐处核验依据（空 diff 错别字 / 抽取失真与无依据的语句不通）
     unique_items = _drop_unverifiable_language_items(unique_items, report_text)
+    # 单元格原文为占位符（/ — 无 等，表示该栏不适用）却判字段缺失的条目，按口径丢弃
+    unique_items = _drop_placeholder_absence_items(unique_items, report_text)
     for index, item in enumerate(unique_items, start=1):
         item["aNo"] = index
     raw_status = str(result.get("status") or "").strip()
@@ -2419,6 +2534,8 @@ def _build_chunked_payload(
     items = _drop_page_rule_items(items, extraction_quality)
     # 语言类结论产出前逐处核验依据（空 diff 错别字 / 抽取失真与无依据的语句不通）
     items = _drop_unverifiable_language_items(items, report_text)
+    # 单元格原文为占位符（/ — 无 等，表示该栏不适用）却判字段缺失的条目，按口径丢弃
+    items = _drop_placeholder_absence_items(items, report_text)
     for index, item in enumerate(items, start=1):
         item["aNo"] = index
     failed_chunks = int(coverage.get("failed_chunks", 0) or 0)
