@@ -10,6 +10,7 @@ from graphs.state import (
     GraphOutput,
     InputValidateOutput,
 )
+from graphs.nodes.param_normalize_node import param_normalize_node
 from graphs.nodes.input_validate_node import input_validate_node
 from graphs.nodes.stage_source_split_node import stage_source_split_node
 from graphs.nodes.input_extract_node import extract_inputs_node
@@ -84,7 +85,8 @@ def route_after_input_validate(state: InputValidateOutput) -> str:
 # 创建状态图，指定工作流出入参结构
 builder = StateGraph(GlobalState, input_schema=GraphInput, output_schema=GraphOutput)
 
-# ---- 阶段一：入参校验（入口）→ 源数据提取（扇出）→ 两侧并列 ----
+# ---- 阶段一：入参预处理（入口）→ 入参校验 → 源数据提取（扇出）→ 两侧并列 ----
+builder.add_node("param_normalize", param_normalize_node)  # 入参预处理：testName 中的中划线 `-` 替换为 `/` 后同名回写全局
 builder.add_node("input_validate", input_validate_node)  # 入参校验（菱形 condition 节点）：校验必填项
 builder.add_node("stage_source_split", stage_source_split_node)  # 源数据提取：扇出报告侧（报告数据提取）与原始记录侧（原始记录数据提取）
 builder.add_node("extract_inputs", extract_inputs_node)  # 报告数据提取（报告侧入口，位于源数据提取下游）
@@ -168,7 +170,9 @@ builder.add_node("summary", summary_audit_node)
 builder.add_node("output_group", output_group_node)  # 输出分组：扁平审核结果 → rptReview/originReview/entrustReview
 
 # ---- 边编排 ----
-builder.set_entry_point("input_validate")
+builder.set_entry_point("param_normalize")
+# 入参预处理：testName 中划线替换为斜杠后返回（同名覆盖全局 testName），再进入入参校验
+builder.add_edge("param_normalize", "input_validate")
 # 入参校验：通过后进入源数据提取，失败后直接结束
 builder.add_conditional_edges(
     source="input_validate",

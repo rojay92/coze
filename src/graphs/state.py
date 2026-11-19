@@ -125,7 +125,7 @@ class GlobalState(BaseModel):
     lyName: Optional[str] = Field(default=None, description="领域名称（工作流输入参数）")
     domain: List[str] = Field(default=[], description="由报告印章映射出的领域列表（公路工程/水运工程/建设工程/水利工程/CNAS实验室/CMA资质认定等），由资质范围获取节点产出，供资质范围审核使用")
     hasCover: Optional[str] = Field(default=None, description="是否包含封面（是/否）：**图内内部通道**，初值 None，仅由报告封面抽取节点依据报告首页自行判定后覆写（开始节点已无该入参）；下游 LIMS 封面取数/文档分片/格式审核据此决定是否处理封面")
-    testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
+    testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）：**已被「入参预处理」节点规范化**——开始节点入参中的中划线 `-` 在图入口处统一替换为 `/` 后回写本字段，下游节点读到的均为替换后的值")
     # ---- 工作流入参通道（供入参校验节点与后续节点读取） ----
     reportfiles: ReportFileList = Field(default=[], description="待审核的检测报告文件数组（一份报告可拆成多份文件上传，按上传顺序拼接成一份完整报告；工作流输入参数）")
     reportPartsStatus: dict = Field(default={}, description="报告分册合并状态（partCount/continuityOk/verify/message/parts[序号,文件名,页数,印刷首页,印刷末页,页偏移]），由报告数据提取节点产出；仅记录留档，不阻断流程")
@@ -241,7 +241,17 @@ class GraphInput(BaseModel):
     entrustfiles: Optional[File] = Field(default=None, description="委托单文件（**必传**，单文件；缺失由入参校验节点写入 InvalidEntrust=「未获取到委托单」并继续流程）")
     limsEnv: Optional[str] = Field(default=None, description="LIMS 系统环境配置（**非必填**，字符串，默认 None）：如 test=测试环境 / prod=生产环境；**生效优先级：本入参 > 环境变量 LIMS_ENV > assets/runtime_env.json > prod**（入参为空时完全回退环境变量链路），生效值由入参校验节点解析后写入 limsEnvResolved 并随输出返回；非法取值按 prod 处理并记 ERROR 日志")
     lyName: Optional[str] = Field(default=None, description="领域名称（必填，缺失由入参校验节点拦截并终止）")
-    testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）")
+    testName: Optional[str] = Field(default=None, description="检测/试验名称（工作流输入参数）：可传中划线写法（如「土工-击实」），图入口的「入参预处理」节点会把 `-` 替换为 `/` 后往下传")
+
+
+class ParamNormalizeInput(BaseModel):
+    """入参预处理节点输入"""
+    testName: Optional[str] = Field(default=None, description="开始节点传入的检测/试验名称原始值（可能含中划线 `-`）")
+
+
+class ParamNormalizeOutput(BaseModel):
+    """入参预处理节点输出"""
+    testName: Optional[str] = Field(default=None, description="规范化后的检测/试验名称：中划线 `-` 已替换为 `/`（同名回写全局 testName，供下游节点直接使用）")
 
 
 class GraphOutput(BaseModel):
