@@ -23,6 +23,7 @@ from graphs.nodes._cover_detect_helper import (
     MAX_CANDIDATES,
     PAGE_TEXT_LIMIT,
     decide_verdict,
+    detect_single_page_body,
     extract_head_fields,
     pick_candidates,
     rule_verdict,
@@ -249,7 +250,7 @@ def cover_extract_node(
 ) -> CoverExtractOutput:
     """
     title: 报告封面抽取
-    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面，判定通过后才抽取**（开始节点已无 hasCover 入参）：先按「【第N页】」把报告切成页，仅在文首若干页逐页做规则打分（正向：报告标题独立成行/报告编号/机构资质/工程与委托单位/样品信息/签署信息/检测类别；反向：目录页引导线/声明注意事项/正文数据表/正文页码标注），取分值最高的页送大模型判定并抽取封面字段；模型结论与规则结论冲突（模型说有但规则指向正文页、模型说无但规则指向封面）时换次优候选页二次复核。**判定为非封面（含不确定、复核仍非封面、文本缺失、模型异常）时，coverData 为空字典且 hasCover=否，不抽取任何字段（含报告编号）**，下游 LIMS 封面取数与封面审核随之跳过；判定为封面时 hasCover=是并抽取封面字段。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。
+    desc: 与报告编号抽取并列的封面抽取节点。**节点自行判定报告是否有封面，判定通过后才抽取**（开始节点已无 hasCover 入参）：先按「【第N页】」把报告切成页，仅在文首若干页逐页做规则打分（正向：报告标题独立成行/报告编号/机构资质/工程与委托单位/样品信息/签署信息/检测类别；反向：目录页引导线/声明注意事项/正文数据表/正文页码标注），取分值最高的页送大模型判定并抽取封面字段；模型结论与规则结论冲突（模型说有但规则指向正文页、模型说无但规则指向封面）时换次优候选页二次复核。**单页报告（整份文档只有 1 页且该页含数据表/正文页码/结论句式等正文证据）判为无独立封面页，不调用大模型、不抽取字段**。**判定为非封面（含不确定、复核仍非封面、文本缺失、模型异常）时，coverData 为空字典且 hasCover=否，不抽取任何字段（含报告编号）**，下游 LIMS 封面取数与封面审核随之跳过；判定为封面时 hasCover=是并抽取封面字段。判定结果覆写全局状态 hasCover，供下游 LIMS 封面取数、文档分片、格式审核判定是否处理封面。
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -277,6 +278,36 @@ def cover_extract_node(
 
     primary: Dict[str, Any] = candidates[0]
     head_text: str = _safe_str(primary.get("text")).strip() or report_text[:_COVER_TEXT_LIMIT]
+
+    # 单页即整份报告：不存在独立封面页，直接判无封面（不调用大模型）
+    # 背景：单页 PDF 也会带【第1页】标记，若按封面送模，模型只能看到报告标题/编号/工程名称，
+    # 必然判成封面，导致 LIMS 封面取数 + 封面审核空转并产出假的「不一致」。
+    single_page_reason: str = detect_single_page_body(picked)
+    if single_page_reason:
+        verdict_single: str = rule_verdict(primary)
+        logger.info(
+            "封面判定完成: hasCover=%s, 字段数=0, 首选页=%s, 规则分=%s, 规则结论=%s, 来源=single_page_guard, 原因=%s",
+            HAS_COVER_NO,
+            primary.get("page"),
+            primary.get("score"),
+            verdict_single,
+            single_page_reason,
+        )
+        return CoverExtractOutput(
+            coverData={},
+            coverStatus={
+                "status": "no_cover",
+                "message": single_page_reason,
+                "fieldCount": 0,
+                "hasCover": HAS_COVER_NO,
+                "hasCoverSource": "single_page_guard",
+                "judge": _evidence_of(primary, verdict_single, single_page_reason),
+                "pageCount": picked.get("pageCount"),
+                "candidatePages": [item.get("page") for item in candidates],
+                "recheckUsed": False,
+            },
+            hasCover=HAS_COVER_NO,
+        )
 
     try:
         # 提示词不再接收 hasCover：封面判定完全由模型依据片段文本自行完成

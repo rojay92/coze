@@ -9,6 +9,7 @@ from graphs.nodes._cover_detect_helper import (  # noqa: E402
     VERDICT_COVER,
     VERDICT_NOT_COVER,
     decide_verdict,
+    detect_single_page_body,
     extract_head_fields,
     pick_candidates,
     rule_verdict,
@@ -178,3 +179,72 @@ def test_english_cover_fields_backfilled() -> None:
     assert fields["engName"] == "XX Tunnel Project"
     assert fields["testUnit"] == "XX Testing Center"
     assert fields["issueDate"] == "2024-03-08"
+
+
+SINGLE_PAGE_REPORT = (
+    "【第1页】\n"
+    "检验检测报告\n"
+    "报告编号：BGLQ07241101\n"
+    "工程名称：XX市政道路工程\n"
+    "委托单位：XX建设投资有限公司\n"
+    "检测单位：XX建设工程质量检测中心  CMA\n"
+    "样品名称：混凝土试块\n"
+    "序号 检测项目 标准值 实测值 判定结果\n"
+    "1 抗压强度 30.0 32.5 合格\n"
+    "2 抗压强度 30.0 31.8 合格\n"
+    "3 抗压强度 30.0 33.1 合格\n"
+    "4 抗压强度 30.0 30.9 合格\n"
+    "5 抗压强度 30.0 32.2 合格\n"
+    "6 抗压强度 30.0 31.4 合格\n"
+    "检测结论：所检 6 组混凝土试块抗压强度均满足设计要求。\n"
+    "签发日期：2024年05月24日\n"
+)
+
+
+def test_single_page_marker_doc_is_not_head_sliced() -> None:
+    """单页 PDF（只有一个【第1页】标记）不能被当成「无页标记文档」截成标题块"""
+    picked = pick_candidates(SINGLE_PAGE_REPORT)
+    assert picked["hasPageMarker"] is True
+    assert picked["pageCount"] == 1
+    assert picked["headSliced"] is False
+    candidate = picked["candidates"][0]
+    # 整页内容（含数据表与结论）必须完整进入候选片段，而不是只剩标题块
+    assert "抗压强度" in candidate["text"]
+    assert "检测结论" in candidate["text"]
+
+
+def test_single_page_report_detected_as_body() -> None:
+    """单页即整份报告：含正文证据时判无独立封面页，短路封面审核"""
+    picked = pick_candidates(SINGLE_PAGE_REPORT)
+    reason = detect_single_page_body(picked)
+    assert "无独立封面页" in reason
+
+
+def test_single_page_pure_cover_not_treated_as_body() -> None:
+    """单页但内容只是封面（短文本、无数据表/页码）时仍按封面处理"""
+    text = f"【第1页】\n{COVER_PAGE}"
+    picked = pick_candidates(text)
+    assert picked["pageCount"] == 1
+    assert detect_single_page_body(picked) == ""
+    assert rule_verdict(picked["candidates"][0]) == VERDICT_COVER
+
+
+def test_multi_page_doc_not_affected_by_single_page_guard() -> None:
+    """多页报告不走单页短路，仍按原逐页择优逻辑判定"""
+    text = f"【第1页】\n{COVER_PAGE}\n【第2页】\n{BODY_PAGE}"
+    picked = pick_candidates(text)
+    assert picked["pageCount"] == 2
+    assert detect_single_page_body(picked) == ""
+
+
+def test_single_page_long_table_report_detected_by_length() -> None:
+    """表格类单页报告（文本多列拼接、字面证据不明显）用页文本长度兜底判整份报告"""
+    sentence = "本次检测范围包括混凝土结构实体强度、钢筋保护层厚度与楼板厚度等。\n"
+    text = "【第1页】\n报告编号：BGLQ07241101\n" + sentence * 45
+    picked = pick_candidates(text)
+    assert picked["pageCount"] == 1
+    reason = detect_single_page_body(picked)
+    assert "无独立封面页" in reason
+    assert "字" in reason
+
+

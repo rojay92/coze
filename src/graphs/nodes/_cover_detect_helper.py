@@ -14,7 +14,10 @@
   （`extract_head_fields`，避免「判有封面但零字段」导致封面审核空转）；
 - 「判为无封面」要求**正面证据**（能指出首页是哪类页：目录/声明/正文/签表），
   否则记为不确定：有候选页则触发复核，复核仍无法确认为封面则按「无封面」处理，
-  **不再按有封面保守翻转**（判定与抽取互斥，见 cover_extract_node）。
+  **不再按有封面保守翻转**（判定与抽取互斥，见 cover_extract_node）；
+- **单页报告优先**：整份文档只有 1 页（带【第1页】标记且切页数为 1）且该页含正文证据
+  （数据表 / 正文页码 / 结论句式）时，判为「无独立封面页」，由 `detect_single_page_body`
+  在调用大模型之前短路，避免正文首页被当成封面导致封面审核空转。
 """
 import re
 from typing import Any, Dict, List, Tuple
@@ -83,6 +86,18 @@ _BODY_FOOTER_RE = re.compile(r"第\s*([2-9]|\d{2,})\s*页\s*[，,、/]?\s*共\s*
 VERDICT_COVER = "cover"
 VERDICT_NOT_COVER = "not_cover"
 VERDICT_UNCERTAIN = "uncertain"
+
+# 「单页即整份报告」的页文本长度阈值：真封面页文本通常很短（几百字），
+# 整份单页报告（表头 + 数据表 + 结论 + 签署）普遍在千字以上
+SINGLE_PAGE_BODY_MIN_CHARS: int = 800
+# 单页页文本长度硬阈值：封面页不可能承载上千字，超过即按整份报告处理
+# （表格类报告抽出的文本常是多列拼接、字面证据不明显，长度是最稳的结构信号）
+SINGLE_PAGE_LONG_CHARS: int = 1500
+# 正文结论句式：用于识别单页报告里的正文段落（封面内偶有单行「检测结论：」标签值，故仅作辅助证据）
+_BODY_CONCLUSION_RE = re.compile(
+    r"检\s*测\s*结\s*论|检\s*验\s*结\s*论|试\s*验\s*结\s*论|所\s*检\s*(?:项\s*目|参\s*数)"
+    r"|判\s*定\s*依\s*据|经\s*(?:检\s*测|检\s*验|试\s*验)|满\s*足\s*[^\n]{0,10}要\s*求"
+)
 
 
 # 文首标题块结束标志（遇到「一、工程概况」「1. 检测项目」等正文章节即停）
@@ -336,7 +351,11 @@ def pick_candidates(text: str, limit: int = MAX_CANDIDATES) -> Dict[str, Any]:
     文字层仅页脚」的场景，需要模型看过之后才能下结论。
     """
     pages: List[Tuple[int, str]] = split_pages(text)
-    has_page_marker: bool = len(pages) > 1
+    # 「有无页标记」必须按**是否命中页标记**判断，不能用「切出多于一页」判断：
+    # 单页 PDF 只带一个【第1页】标记，按旧口径会被当成「无页标记文档」，
+    # 候选片段被 head_block 截成标题块（报告标题+编号+工程名称…），
+    # 模型必然判成封面 → 单页报告被误审封面（实测 BGLQ07241101）。
+    has_page_marker: bool = bool(PAGE_MARKER_RE.search(text)) if isinstance(text, str) else False
     if not has_page_marker and pages:
         # 无页标记（docx / 页脚无「第X页 共Y页」无法分页）：整份文档会被当作一页，
         # 送模片段截前 N 字必然混入正文（「检测结论」「检测过程记录」），命中提示词
@@ -409,6 +428,65 @@ def decide_verdict(
     if verdict == VERDICT_UNCERTAIN and score >= 3 and has_alternative:
         return {"action": "recheck", "reason": "模型判无封面，但该页规则分值偏高，触发复核"}
     return {"action": "accept_no", "reason": "模型判无封面，按无封面处理（不抽取封面字段）"}
+
+
+def _body_evidence(scored: Dict[str, Any], page_text: str) -> List[str]:
+    """正文证据：数据表 / 正文页码 / 结论句式（用于识别「单页即整份报告」）"""
+    evidence: List[str] = []
+    negatives: List[str] = [str(item) for item in (scored.get("negatives") or [])]
+    if any("数据表" in item for item in negatives):
+        evidence.append("数据表")
+    if any("页码" in item for item in negatives):
+        evidence.append("正文页码")
+    if isinstance(page_text, str) and _BODY_CONCLUSION_RE.search(page_text):
+        evidence.append("结论句式")
+    return evidence
+
+
+def detect_single_page_body(picked: Dict[str, Any]) -> str:
+    """识别「整份文档只有 1 页、且该页是完整报告（表头 + 正文）」的情形
+
+    背景：单页 PDF（1 页检测报告）同样会带【第1页】页标记。封面必须独立于正文，
+    整份文档只有 1 页时不存在独立封面页；若仍按封面送模，模型只看得到
+    报告标题 + 报告编号 + 工程名称 + 委托单位，必然判成封面，于是 LIMS 封面取数、
+    封面审核被无谓触发，产出假的「不一致 / 不通过」。
+
+    命中条件（任一）：① 正文证据 ≥2 类（数据表 / 正文页码 / 结论句式）；
+    ② 正文证据 ≥1 类且页文本 ≥800 字；③ 页文本 ≥1500 字（表格类报告字面证据不明显，
+    用长度作兜底结构信号——单页封面不可能承载上千字）。
+
+    Args:
+        picked: pick_candidates 的返回值（含 hasPageMarker / pageCount / pages）
+
+    Returns:
+        非空字符串 = 命中原因（调用方据此判无封面且不调用大模型）；
+        空字符串 = 未命中（可能是真的封面页，按原有逐页打分 + 模型互校逻辑判定）。
+    """
+    if not isinstance(picked, dict):
+        return ""
+    if not picked.get("hasPageMarker"):
+        return ""
+    if int(picked.get("pageCount") or 0) != 1:
+        return ""
+    pages: List[Dict[str, Any]] = list(picked.get("pages") or [])
+    if not pages:
+        return ""
+    page: Dict[str, Any] = pages[0]
+    text: str = str(page.get("text") or "")
+    evidence: List[str] = _body_evidence(page, text)
+    reason_prefix: str = "整份报告仅 1 页"
+    if len(evidence) >= 2:
+        return f"{reason_prefix}，且该页含正文证据（{'/'.join(evidence)}），判为无独立封面页（不审封面）"
+    if evidence and len(text) >= SINGLE_PAGE_BODY_MIN_CHARS:
+        return f"{reason_prefix}，且该页含正文证据（{'/'.join(evidence)}），判为无独立封面页（不审封面）"
+    if len(text) >= SINGLE_PAGE_LONG_CHARS:
+        # 表格类报告抽出的文本常是多列拼接、字面证据不明显，长度作为最后的结构信号：
+        # 单页封面不可能承载上千字，超长单页只能是「表头 + 正文」合一的整份报告
+        return (
+            f"{reason_prefix}，页文本 {len(text)} 字（超 {SINGLE_PAGE_LONG_CHARS} 字），"
+            f"判为无独立封面页（不审封面）"
+        )
+    return ""
 
 
 def head_block(text: str, max_lines: int = 40) -> str:

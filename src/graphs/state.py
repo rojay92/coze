@@ -409,7 +409,7 @@ class CoverExtractInput(BaseModel):
 class CoverExtractOutput(BaseModel):
     """报告封面抽取节点输出"""
     coverData: dict = Field(..., description="封面抽取结果：**判定为封面才有内容**（isCover/coverMessage 及 reportNo/engName/entrustUnit/sampleName/sampleNo/testCategory/issueDate/testUnit 等字段）；判定为非封面时为空字典 {}（不抽取任何字段，含报告编号）")
-    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_recheck|model_uncertain|fallback), recheckUsed(是否二次复核), candidatePages(候选页号), pageCount(总页数), judge{candidatePage/ruleScore/ruleVerdict/positives/negatives/reason/recheck/ruleFillFields(文首标题块规则回填的字段)}}")
+    coverStatus: dict = Field(..., description="封面抽取状态：{status: ok|no_cover|skipped|error, message, fieldCount, hasCover(是/否), hasCoverSource(model|model_recheck|model_uncertain|fallback|single_page_guard), recheckUsed(是否二次复核), candidatePages(候选页号), pageCount(总页数), judge{candidatePage/ruleScore/ruleVerdict/positives/negatives/reason/recheck/ruleFillFields(文首标题块规则回填的字段)}}；hasCoverSource=single_page_guard 表示整份报告仅 1 页且该页为「表头+正文」合一的完整报告，不存在独立封面页，判无封面（不调用大模型、不抽字段、不触发 LIMS 封面取数与封面审核）")
     hasCover: str = Field(..., description="封面判定结果（是/否）：由本节点按页择优送模自行判定（目录/声明/正文页被规则反向证据压低，冲突时二次复核）；为否时 coverData 为空且下游 LIMS 封面取数/封面审核整块跳过，供下游文档分片/格式审核使用")
 
 
