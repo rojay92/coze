@@ -12,14 +12,14 @@ from graphs.nodes._code_length import (
     VERDICT_FAIL,
     VERDICT_PASS,
     VERDICT_UNKNOWN,
-    allowed_lengths_by_type,
-    check_length,
-    domain_mismatch,
     extract_value_domain,
-    format_lengths,
-    rule_domains_by_type,
 )
-from graphs.nodes._code_structure import Segment, check_segments, segments_by_type
+from graphs.nodes._code_structure import (
+    RuleCase,
+    build_rule_cases,
+    check_rule_cases,
+)
+
 from graphs.nodes._llm_helper import safe_call_review_llm
 from graphs.nodes._file_item import build_grouped_result
 from graphs.nodes._field_state import STATE_BLANK
@@ -347,48 +347,40 @@ def _audit_side(
         logger.info(f"编码规则审核({side_name}): 无编号可审，输出通过")
         return _side_payload([], side_name=side_name)
 
-    # 长度 + 段位结构（段位/长度/类型/固定值）确定性校验
-    allowed_map: Dict[str, Set[int]] = allowed_lengths_by_type(rule_text)
-    domain_map: Dict[str, Set[str]] = rule_domains_by_type(rule_text)
-    segment_map: Dict[str, List[Segment]] = segments_by_type(rule_text)
+    # 编码规则候选套数：同一类型可能有多套（如"不使用工地代码/使用工地代码"），
+    # 按编号形态选表，避免两套段位表被合并后跨表错位比对（此前 17 位编号被 21 位表的
+    # 固定分隔符段位误判的根因）
+    case_map: Dict[str, List[RuleCase]] = build_rule_cases(rule_text)
     decided: List[Dict[str, Any]] = []
     length_ok_summary: Dict[str, str] = {}
     to_llm: List[Tuple[str, str]] = []
     for label, value in numbers:
-        rule_domains: Set[str] = domain_map.get(label, set())
-        length_verdict, length_summary = check_length(
-            allowed_map.get(label, set()), value, rule_domains
+        cases: List[RuleCase] = case_map.get(label, [])
+        if not cases:
+            logger.info(
+                f"编码规则审核({side_name}): {label} {value} 缺少该类型规则，交大模型"
+            )
+            to_llm.append((label, value))
+            continue
+
+        # 旧式流水号（第2-3位非字母）不遵循领域编码体系，只核长度、不判段位
+        check_structure: bool = bool(extract_value_domain(value))
+        verdict, summary = check_rule_cases(
+            cases, value, check_structure=check_structure
         )
-        if length_verdict == VERDICT_FAIL:
-            decided.append(_fail_item(label, value, length_summary))
-            logger.info(f"编码规则审核({side_name}): {label} {value} 长度不合规（{length_summary}）")
-            continue
-
-        # 段位表逐段核对固定值/类型；编号未采用领域代码体系或跨分册时跳过对应校验
-        mismatch: str = domain_mismatch(rule_domains, value)
-        if extract_value_domain(value):
-            seg_verdict, seg_detail = check_segments(
-                segment_map.get(label, []), value, ignore_domain=bool(mismatch)
+        if verdict == VERDICT_FAIL:
+            decided.append(_fail_item(label, value, summary))
+            logger.info(
+                f"编码规则审核({side_name}): {label} {value} 规则不符（{summary}）"
             )
-        else:
-            # 旧式流水号（第2-3位非字母）不遵循领域编码体系，只核长度，不按段位强判
-            seg_verdict, seg_detail = VERDICT_UNKNOWN, ""
-        if seg_verdict == VERDICT_FAIL:
-            decided.append(_fail_item(label, value, seg_detail))
-            logger.info(f"编码规则审核({side_name}): {label} {value} 段位不符（{seg_detail}）")
             continue
-
-        if length_verdict == VERDICT_PASS:
-            summary: str = (
-                f"长度与段位固定值均符合编码规则（{len(value)}位，合法位数 "
-                f"{format_lengths(allowed_map.get(label, set()))} 位；{seg_detail}）"
-                if seg_verdict == VERDICT_PASS
-                else length_summary
-            )
+        if verdict == VERDICT_PASS:
             decided.append(_pass_item(label, value, summary))
             length_ok_summary[value] = summary
             continue
-
+        logger.info(
+            f"编码规则审核({side_name}): {label} {value} 无法由规则确定性判定，交大模型"
+        )
         to_llm.append((label, value))
 
     base_details: List[Dict[str, Any]] = blank_items + decided

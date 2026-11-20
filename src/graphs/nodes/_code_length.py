@@ -43,6 +43,8 @@ _DOMAIN_ROW_RE = re.compile(
     r"第\s*2\s*[-—~至]\s*3\s*位[^\n]*?\|\s*([A-Za-z]{2})\s*\|"
 )
 _BASE_RE = re.compile(r"共\s*(\d+)\s*位")
+# 补充基准口径："一般情况下17位""通常为21位""一般为X位"（水利分册用这种写法，无"共X位"）
+_BASE_ALT_RE = re.compile(r"(?:一般情况下|通常情况下|通常为|一般为|基准为)\s*(\d+)\s*位")
 _DECLARED_RES: Tuple[re.Pattern[str], ...] = (
     re.compile(r"(\d+)\s*位完整示例"),
     re.compile(r"会有\s*(\d+)\s*位"),
@@ -87,6 +89,9 @@ def parse_allowed_lengths(section: str) -> Set[int]:
     values: Set[int] = set()
 
     for match in _BASE_RE.finditer(text):
+        values.add(int(match.group(1)))
+
+    for match in _BASE_ALT_RE.finditer(text):
         values.add(int(match.group(1)))
 
     for pattern in _DECLARED_RES:
@@ -215,3 +220,129 @@ def check_length(
     if actual in allowed:
         return VERDICT_PASS, f"长度符合编码规则（{actual}位，合法位数 {legal} 位）"
     return VERDICT_FAIL, f"长度应为 {legal} 位，实际 {actual} 位"
+
+
+def _is_table_header(line: str) -> bool:
+    """判断是否为段位表表头行（首列为「段位」）"""
+    stripped: str = (line or "").strip()
+    if not stripped.startswith("|"):
+        return False
+    cells: List[str] = [cell.strip() for cell in stripped.strip("|").split("|")]
+    return bool(cells) and cells[0].startswith("段位")
+
+
+def _split_span_by_header(
+    lines: List[str], start: int, end: int
+) -> List[Tuple[int, int]]:
+    """同一连续表格块内若再次出现表头行，说明是紧邻的另一张表（两表之间没有说明文字）"""
+    header_positions: List[int] = [
+        index for index in range(start + 1, end) if _is_table_header(lines[index])
+    ]
+    if not header_positions:
+        return [(start, end)]
+    result: List[Tuple[int, int]] = []
+    current: int = start
+    for position in header_positions:
+        if position > current:
+            result.append((current, position))
+        current = position
+    if end > current:
+        result.append((current, end))
+    return result
+
+
+def _table_spans(lines: List[str]) -> List[Tuple[int, int]]:
+    """定位连续的 Markdown 表格行区间，返回 [(起始行, 结束行)]（结束行不含）
+
+    连续表格块内出现新的表头行时会再次切分，避免两套紧邻的段位表被当成一张表。
+    """
+    spans: List[Tuple[int, int]] = []
+    index: int = 0
+    total: int = len(lines)
+    while index < total:
+        if not lines[index].lstrip().startswith("|"):
+            index += 1
+            continue
+        start: int = index
+        while index < total and (
+            lines[index].lstrip().startswith("|") or not lines[index].strip()
+        ):
+            index += 1
+        end: int = index
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        spans.extend(_split_span_by_header(lines, start, end))
+    return spans
+
+
+def split_rule_blocks(section: str) -> List[str]:
+    """把同一编号类型的规则段落按「独立段位表」切成多块（情况1/情况2 等）
+
+    背景：水利、铁路、机场、智能分册的报告编号规则把「不使用工地代码（17 位）」
+    与「使用工地代码（21 位）」两套段位表写在同一段正文里，两表之间只有说明文字、
+    没有类型标记。若把两表合并解析，段位基准长度会变成 17+21=38 位，导致情况 2 的
+    固定分隔符段位错位套用到情况 1 的编号上（线上 BSL-GCS032-260105 误判的根因）。
+
+    切分规则：
+    - 只有一张段位表：整段作为唯一块返回（单表规则行为完全不变）；
+    - 多张段位表：以「表前是否存在说明文字」判断是否为新的一套规则，
+      表前有文字 → 新块（文字归属新块）；表前无文字 → 视为同一套规则的续表，合并；
+    - 表格之后的尾部说明归入最后一块。
+    """
+    text: str = (section or "").strip()
+    if not text:
+        return []
+    lines: List[str] = text.splitlines()
+    spans: List[Tuple[int, int]] = _table_spans(lines)
+    if len(spans) < 2:
+        return [text]
+
+    blocks: List[str] = []
+    cursor: int = 0
+    for start, end in spans:
+        preface: List[str] = [line for line in lines[cursor:start] if line.strip()]
+        table_text: str = "\n".join(lines[start:end]).strip()
+        if not preface and blocks and not _is_table_header(lines[start]):
+            # 两表之间没有说明文字且不是新表头：同一套规则的续表，合并，避免把一张表拆成两套
+            blocks[-1] = f"{blocks[-1]}\n{table_text}"
+        else:
+            blocks.append("\n".join(preface + [table_text]).strip())
+        cursor = end
+    tail: List[str] = [line for line in lines[cursor:] if line.strip()]
+    if tail:
+        if blocks:
+            blocks[-1] = f"{blocks[-1]}\n" + "\n".join(tail)
+        else:
+            blocks.append("\n".join(tail))
+    return [block for block in blocks if block.strip()]
+
+
+def rule_blocks_by_type(rule_text: str) -> Dict[str, List[str]]:
+    """按【类型】分段，再把每类规则按「独立段位表」切成多块：{类型: [规则块, ...]}"""
+    result: Dict[str, List[str]] = {}
+    for code_type, section in split_sections(rule_text).items():
+        blocks: List[str] = split_rule_blocks(section)
+        if blocks:
+            result[code_type] = blocks
+    return result
+
+
+def extract_rule_examples(section: str) -> Set[str]:
+    """提取规则正文中出现的示例编号（大写），用于"编号与规则示例一致即合规"的判定
+
+    段位表无法覆盖全部特殊形态（如「工地代码只有 3 位」导致中间段位整体前移），
+    而规则正文给出的示例本身就是权威合规样本，命中示例即可直接放行。
+    """
+    examples: Set[str] = set()
+    text: str = section or ""
+    for pattern in (_EXAMPLE_RE, *_EXTRA_EXAMPLE_RES):
+        for match in pattern.finditer(text):
+            token: str = match.group(1).strip("-—").upper()
+            if (
+                _MIN_EXAMPLE_LENGTH <= len(token) <= _MAX_LENGTH
+                and any(char.isdigit() for char in token)
+            ):
+                examples.add(token)
+    return examples
+
+
