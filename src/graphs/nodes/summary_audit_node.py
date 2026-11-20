@@ -1251,8 +1251,9 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
         status_text = "不通过" if issues else ("通过" if payload else "待确认")
     if not issues and pending:
         status_text = "待确认"
-    if not issues and status_text == "待确认":
-        # B4：日期维度不产生待确认，直接按通过处理
+    if not issues and status_text == "待确认" and details:
+        # B4：日期规则因输入缺失无法执行时静默跳过并按通过处理；
+        # 但整维度未执行（无任何明细、带 reason）属于 C2 未执行 → 仍判待确认
         status_text = "通过"
 
     # 新格式已不含 tsummary，整体说明按 details 聚合生成
@@ -1313,7 +1314,9 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
                     continue
                 sub_status: str = str(detail.get("subStatus", "") or "").strip()
                 if sub_status and sub_status != "不通过":
-                    # B4：日期逻辑因输入缺失无法执行时静默跳过并按通过处理，不产生待确认
+                    # B4：日期逻辑因输入缺失无法执行时静默跳过并按通过处理，不产生待确认；
+                    # 仍记录该明细，用于区分「规则级跳过」与「整维度未执行」
+                    checks.append(detail)
                     continue
                 content: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
                 value: str = str(detail.get("reviewValue", "") or "").strip()
@@ -1332,11 +1335,12 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
         status_text = "不通过" if issues else "通过"
     if not issues and pending:
         status_text = "待确认"
-    if not issues and status_text == "待确认":
-        # B4：日期维度不产生待确认，直接按通过处理
+    if not issues and status_text == "待确认" and checks:
+        # B4：日期规则因输入缺失无法执行时静默跳过并按通过处理；
+        # 但整维度未执行（无任何明细、带 reason）属于 C2 未执行 → 仍判待确认
         status_text = "通过"
     if status_text == "待确认":
-        overall: str = "；".join(pending) or "原始记录日期逻辑审核无法判定，待人工确认"
+        overall: str = "；".join(pending) or "原始记录日期逻辑审核未执行或无法判定，待人工确认"
     elif issues:
         overall = "；".join(issues)
     else:
