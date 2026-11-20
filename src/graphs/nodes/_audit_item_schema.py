@@ -20,18 +20,37 @@ from typing import Any, Dict, List
 
 SUB_PASS = "通过"
 SUB_FAIL = "不通过"
+SUB_PENDING = "待确认"
 # 问题定位字段缺失时的内部占位：仅用于内部判重/分组，禁止对外展示
 UNNAMED_FIELD = "未命名审核项"
-# 比对型审核（封面审核）的子项取值：一致 / 不一致
+# 比对型审核（封面/一致性）的子项取值：一致 / 不一致 / 待确认
 MATCH_SAME = "一致"
 MATCH_DIFF = "不一致"
+MATCH_PENDING = "待确认"
 
 # 新结构 / 历史结构已知键，其余键视为扩展字段（如封面审核的 rptReviewValue），转换时原样保留
 _NEW_KEYS = {"index", "reviewContent", "reviewValue", "subStatus", "summary"}
 _OLD_KEYS = {"aNo", "field", "type", "match", "Summary"}
 
 # 失败语义关键词（同时覆盖 不通过/不合规/不一致/不符合 等旧写法）
-_FAIL_MARKERS = ("不通过", "未通过", "不符合", "不合格", "不一致", "不合规")
+_FAIL_MARKERS = ("不通过", "未通过", "不符合", "不合格", "不一致", "不合规", "未通过")
+# 非终态语义关键词：数据缺失 / 无法比对 / 跳过 / 未执行 → 统一「待确认」
+_PENDING_MARKERS = (
+    "待确认",
+    "需确认",
+    "无法判定",
+    "无法确认",
+    "无法比对",
+    "未比对",
+    "未确认",
+    "未执行",
+    "未审核",
+    "跳过",
+    "人工复核",
+    "待人工",
+    "部分一致",
+)
+
 
 
 def _extra_fields(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -43,28 +62,50 @@ def _extra_fields(item: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def normalize_sub_status(value: Any, default: str = SUB_FAIL, allow_empty: bool = False) -> str:
-    """子项结论归一：只保留 通过 / 不通过；待确认等非终态一律按通过处理
+def normalize_sub_status(value: Any, default: str = SUB_PENDING, allow_empty: bool = False) -> str:
+    """子项结论归一：通过 / 不通过 / 待确认
 
-    :param allow_empty: 为 True 时保留空结论（仪器无检定数据等「不给判定结论」场景），
-                        空结论既不算通过也不算不通过，聚合统计时不计入不通过。
+    口径（B1/B2）：
+    - 显式失败语义（不通过/不一致/不符合…）→ 不通过
+    - 非终态语义（待确认/无法判定/跳过/未执行…）→ 待确认
+    - 空值 → 待确认（数据缺失无法比对属于待确认），仅 allow_empty=True 时保留空结论
+      （空结论用于「有效性短路后的未执行占位」，不参与聚合）
+
+    :param allow_empty: 为 True 时保留空结论（仅用于内部占位判断，对外输出前须补成「待确认」）
     """
     text = str(value or "").strip()
     if not text:
         return "" if allow_empty else default
+    if any(marker in text for marker in _PENDING_MARKERS):
+        return SUB_PENDING
     if any(marker in text for marker in _FAIL_MARKERS):
         return SUB_FAIL
     return SUB_PASS
 
 
-def normalize_status(value: Any, default: str = SUB_PASS) -> str:
-    """顶层结论归一：只保留 通过 / 不通过（待确认/无法判定等非终态按通过处理）"""
+def normalize_match_status(value: Any, default: str = MATCH_PENDING) -> str:
+    """比对型子项归一：一致 / 不一致 / 待确认（缺失/无法比对一律待确认）"""
     text = str(value or "").strip()
     if not text:
         return default
+    if any(marker in text for marker in _PENDING_MARKERS):
+        return MATCH_PENDING
+    if any(marker in text for marker in _FAIL_MARKERS):
+        return MATCH_DIFF
+    return MATCH_SAME
+
+
+def normalize_status(value: Any, default: str = SUB_PENDING) -> str:
+    """顶层结论归一：通过 / 不通过 / 待确认（「不合规」等历史写法归并为不通过）"""
+    text = str(value or "").strip()
+    if not text:
+        return default
+    if any(marker in text for marker in _PENDING_MARKERS):
+        return SUB_PENDING
     if any(marker in text for marker in _FAIL_MARKERS):
         return SUB_FAIL
     return SUB_PASS
+
 
 
 def display_field(value: Any) -> str:
@@ -97,12 +138,20 @@ def item_is_fail(item: Dict[str, Any]) -> bool:
     注意：历史结构（non_compliant_items）里空结论代表「不合格条目」，按不通过处理；
     需要区分「空结论=未比对」的比对型契约（封面审核）请使用 item_is_diff。
     """
-    return normalize_sub_status(_text(item, "subStatus", "match")) == SUB_FAIL
+    return normalize_sub_status(_text(item, "subStatus", "match"), default=SUB_FAIL) == SUB_FAIL
+
+
+def item_is_pending(item: Dict[str, Any]) -> bool:
+    """条目是否为待确认（数据缺失 / 无法比对 / 跳过 / 无法判定）"""
+    if not isinstance(item, dict):
+        return False
+    return normalize_sub_status(_text(item, "subStatus", "match")) == SUB_PENDING
 
 
 def item_is_diff(item: Dict[str, Any]) -> bool:
     """比对型条目是否明确为「不一致」（空结论不算不一致，用于封面审核等可缺数据场景）"""
     return normalize_sub_status(_text(item, "subStatus", "match"), allow_empty=True) == SUB_FAIL
+
 
 
 def is_match_style(payload: Any) -> bool:
@@ -172,36 +221,40 @@ def to_legacy_item(item: Dict[str, Any]) -> Dict[str, Any]:
 def to_details(items: List[Dict[str, Any]], match_style: bool = False) -> List[Dict[str, Any]]:
     """内部条目 → 对外 details（键名转换、index 连续重排、结论归一）
 
-    match_style=True 时子项结论按「一致 / 不一致」输出并保留扩展字段
-    （封面审核契约），否则按「通过 / 不通过」输出。
+    match_style=True 时子项结论按「一致 / 不一致 / 待确认」输出并保留扩展字段
+    （封面审核契约），否则按「通过 / 不通过 / 待确认」输出。
+    空结论（数据缺失/未比对）统一输出为「待确认」，禁止对外留空。
     """
     details: List[Dict[str, Any]] = []
     for item in items:
         if not isinstance(item, dict):
             continue
         sub_status: str = normalize_sub_status(_text(item, "subStatus", "match"), allow_empty=True)
+        if not sub_status:
+            sub_status = SUB_PENDING
         failed: bool = sub_status == SUB_FAIL
+        pending: bool = sub_status == SUB_PENDING
         entry: Dict[str, Any] = {
             "index": len(details) + 1,
             "reviewContent": _text(item, "reviewContent", "field"),
             "reviewValue": _text(item, "reviewValue", "type"),
         }
         if match_style:
-            # 比对型契约（封面审核）需保留 rptReviewValue 等扩展字段，空结论保持空字符串
+            # 比对型契约（封面审核）需保留 rptReviewValue 等扩展字段
             entry.update(_extra_fields(item))
-            if not sub_status:
-                entry["subStatus"] = ""
+            if pending:
+                entry["subStatus"] = MATCH_PENDING
             else:
                 entry["subStatus"] = MATCH_DIFF if failed else MATCH_SAME
         else:
-            entry["subStatus"] = SUB_FAIL if failed else SUB_PASS
+            entry["subStatus"] = SUB_PENDING if pending else (SUB_FAIL if failed else SUB_PASS)
         entry["summary"] = _text(item, "summary", "Summary")
         details.append(entry)
     return details
 
 
 def to_payload(items: List[Dict[str, Any]], status: Any, label: str) -> Dict[str, Any]:
-    """组装对外审核结果对象：label + status + details"""
+    """组装对外审核结果对象：label + status + details（status 三态，空结论归一为待确认）"""
     return {
         "label": label,
         "status": normalize_status(status),
@@ -216,11 +269,19 @@ def entry_is_fail(entry: Any) -> bool:
     return normalize_sub_status(_text(entry, "subStatus", "match"), allow_empty=True) == SUB_FAIL
 
 
+def entry_is_pending(entry: Any) -> bool:
+    """单条明细是否为「待确认」"""
+    if not isinstance(entry, dict):
+        return False
+    return normalize_sub_status(_text(entry, "subStatus", "match")) == SUB_PENDING
+
+
 def keep_fail_only(payload: Any) -> Dict[str, Any]:
-    """只保留「不通过/不一致」明细，index 连续重排
+    """保留「不通过/不一致」与「待确认」明细，index 连续重排
 
     用途：明细输出策略登记为「仅保留不通过」的维度（rptDataAudit / originContextAudit），
     目的是防止前端与 checkpoint 被逐项通过明细撑爆。
+    待确认条目必须保留（人工需看到「哪一项没能审」），但不计入不通过。
     注意：rptContextAudit（报告基础信息审核）已改为按「审核项」全量输出，不再走本策略。
 
     支持两种对外结构：
@@ -236,18 +297,17 @@ def keep_fail_only(payload: Any) -> Dict[str, Any]:
     raw_details = payload.get("details")
     if isinstance(raw_details, list):
         kept_flat: List[Dict[str, Any]] = to_details(
-            [item for item in raw_details if entry_is_fail(item)]
+            [item for item in raw_details if entry_is_fail(item) or entry_is_pending(item)]
         )
         result["details"] = kept_flat
         # 过滤后必须同步结论，否则会出现「status=不通过 + details=[]」的矛盾
-        # 例外：空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
         if str(payload.get("status", "") or "").strip():
-            result["status"] = SUB_FAIL if kept_flat else SUB_PASS
+            result["status"] = _aggregate_details_status(kept_flat, fallback=payload.get("status"))
 
     raw_files = payload.get("fileItem")
     if isinstance(raw_files, list):
         files: List[Any] = []
-        any_fail: bool = False
+        file_statuses: List[str] = []
         for entry in raw_files:
             if not isinstance(entry, dict):
                 files.append(entry)
@@ -255,16 +315,48 @@ def keep_fail_only(payload: Any) -> Dict[str, Any]:
             file_entry: Dict[str, Any] = dict(entry)
             file_details = entry.get("details")
             if isinstance(file_details, list):
-                kept = [item for item in file_details if entry_is_fail(item)]
+                kept = [item for item in file_details if entry_is_fail(item) or entry_is_pending(item)]
                 file_entry["details"] = to_details(kept)
-                file_status: str = SUB_FAIL if kept else SUB_PASS
+                file_status: str = _aggregate_details_status(kept, fallback=entry.get("itemStatus"))
                 # 空 itemStatus（有效性短路剔除后的占位）保持原样不参与重算
                 if "itemStatus" in file_entry and str(file_entry.get("itemStatus", "") or "").strip():
                     file_entry["itemStatus"] = file_status
-                any_fail = any_fail or bool(kept)
+                file_statuses.append(file_status)
             files.append(file_entry)
         result["fileItem"] = files
-        # 空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
         if "details" not in payload and str(payload.get("status", "") or "").strip():
-            result["status"] = SUB_FAIL if any_fail else SUB_PASS
+            result["status"] = _aggregate_statuses(file_statuses, fallback=payload.get("status"))
     return result
+
+
+def _status_rank(value: Any) -> int:
+    """三态排序：不通过/不一致(3) > 待确认(2) > 通过/一致(1) > 空/未执行(0)"""
+    text: str = str(value or "").strip()
+    if not text:
+        return 0
+    if any(marker in text for marker in _PENDING_MARKERS):
+        return 2
+    if any(marker in text for marker in _FAIL_MARKERS):
+        return 3
+    return 1
+
+
+def _aggregate_details_status(details: List[Dict[str, Any]], fallback: Any = None) -> str:
+    """按明细聚合结论：任一条不通过 → 不通过；否则任一条待确认 → 待确认；否则通过
+
+    fallback：无明细时沿用原结论（避免「过滤后空明细」把不通过洗成通过）
+    """
+    if not details:
+        return normalize_status(fallback)
+    states: List[str] = [normalize_sub_status(_text(item, "subStatus", "match")) for item in details]
+    return _aggregate_statuses(states, fallback=fallback)
+
+
+def _aggregate_statuses(states: List[Any], fallback: Any = None) -> str:
+    """多状态聚合：不通过 > 待确认 > 通过（空状态不参与）"""
+    meaningful: List[str] = [str(state or "").strip() for state in states if str(state or "").strip()]
+    if not meaningful:
+        return normalize_status(fallback)
+    worst: str = max(meaningful, key=_status_rank)
+    return normalize_status(worst)
+

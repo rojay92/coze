@@ -19,6 +19,7 @@ from graphs.nodes._audit_item_schema import (
     MATCH_DIFF,
     MATCH_SAME,
     item_is_fail,
+    item_is_pending,
     to_details,
     to_legacy_item,
 )
@@ -1118,7 +1119,7 @@ def _iter_items(payload: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]
 def _recompute_status(payload: Dict[str, Any]) -> Dict[str, Any]:
     """条目被剔除/降级后重算外壳状态，避免出现「不通过但 0 条」的矛盾结论
 
-    兼容新结构 details（对外只允许 通过/不通过）与历史结构 non_compliant_items；
+    兼容新结构 details（对外允许 通过/不通过/待确认）与历史结构 non_compliant_items；
     「无法判定/未完成」等流程性状态保持原样。
     """
     new_style = False
@@ -1129,14 +1130,15 @@ def _recompute_status(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(items, list):
         return payload
     current = str(payload.get("status", "") or "").strip()
-    if current in ("无法判定", "未完成", "审核未完成", "跳过"):
+    if current in ("无法判定", "未完成", "审核未完成", "跳过", "待确认"):
         return payload
     dict_items = [item for item in items if isinstance(item, dict)]
     fail_items = [item for item in dict_items if item_is_fail(item)]
+    pending_items = [item for item in dict_items if item_is_pending(item)]
     if fail_items:
         status = "不通过"
-    elif dict_items and not new_style:
-        # 历史结构保留「有条目但均未确认」的待确认语义；新结构对外只输出通过/不通过
+    elif pending_items or (dict_items and not new_style):
+        # 新/旧结构均保留「有条目但未确认」的待确认语义（数据缺失无法比对）
         status = "待确认"
     else:
         status = "通过"

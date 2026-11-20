@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 _LABEL: str = "标准有效性审核"
 _STATUS_TEXT: Dict[str, str] = {"0": "现行", "1": "待实施", "2": "待废止", "3": "已废止"}
 _INVALID_KEYS: frozenset = frozenset(("1", "3"))
+_VALID_KEYS: frozenset = frozenset(("0", "2"))
 
 
 def _norm_status_key(value: Any) -> str:
@@ -62,10 +63,12 @@ def _review_content(name_value: Any, code_value: Any) -> str:
 
 
 def _sub_status(key: str) -> str:
-    """子项结论：现行、待废止 → 有效；待实施、已废止 → 无效；未识别按有效处理"""
+    """子项结论：现行、待废止 → 有效；待实施、已废止 → 无效；未识别 → 待确认（无法判定）"""
     if key in _INVALID_KEYS:
         return "无效"
-    return "有效"
+    if key in _VALID_KEYS:
+        return "有效"
+    return "待确认"
 
 
 def _summary_text(review_content: str, key: str, status_label: str) -> str:
@@ -78,7 +81,7 @@ def _summary_text(review_content: str, key: str, status_label: str) -> str:
         return f"标准「{review_content}」尚未实施（待实施），不得作为本次检测依据"
     if key == "3":
         return f"标准「{review_content}」已废止，不得作为本次检测依据"
-    return f"LIMS 未返回可识别的标准状态（原始值：{status_label}），按有效处理，建议人工复核"
+    return f"LIMS 未返回可识别的标准状态（原始值：{status_label}），无法判定标准有效性，请人工确认"
 
 
 def _build_details(standards: List[Dict[str, Any]], check_date: str) -> List[Dict[str, Any]]:
@@ -111,20 +114,51 @@ def _build_payload(
     """把 LIMS 标准台账转换为 rptStdAudit：仅 label / status / details，批次统计写日志"""
     details: List[Dict[str, Any]] = _build_details(standards, check_date)
     invalid_count: int = len([item for item in details if item.get("subStatus") == "无效"])
-    status_text: str = "不通过" if invalid_count > 0 else "通过"
+    pending_count: int = len([item for item in details if item.get("subStatus") == "待确认"])
+    status_text: str = "通过"
+    if invalid_count > 0:
+        status_text = "不通过"
+    elif pending_count > 0:
+        status_text = "待确认"
 
     if lims_status == "error":
-        logger.warning(
-            f"rptStdAudit：LIMS 标准台账取数失败（{message or '网络异常或返回错误码'}），未执行有效性判定，按通过处理"
-        )
+        reason: str = message or "网络异常或返回错误码"
+        logger.warning(f"rptStdAudit：LIMS 标准台账取数失败（{reason}），未执行有效性判定，判待确认")
+        details = [
+            {
+                "index": 1,
+                "reviewContent": "标准有效性审核",
+                "checkDate": check_date,
+                "standardStatus": "未获取",
+                "subStatus": "待确认",
+                "summary": f"LIMS 标准台账取数失败（{reason}），无法判定标准有效性，请人工确认",
+            }
+        ]
+        status_text = "待确认"
     elif not details:
-        detail_msg: str = f"，{message}" if message else ""
-        logger.warning(
-            f"rptStdAudit：LIMS 未返回标准台账数据（status={lims_status or 'empty'}{detail_msg}），未执行有效性判定，按通过处理"
-        )
+        if lims_status == "empty" and message and "缺少检测日期与标准编号" in message:
+            # 入参本身为空：不涉及标准有效性判定，不属于数据缺失
+            logger.info("rptStdAudit：检测日期与标准编号皆为空，不涉及标准有效性判定")
+        else:
+            detail_msg: str = f"，{message}" if message else ""
+            logger.warning(
+                f"rptStdAudit：LIMS 未返回标准台账数据（status={lims_status or 'empty'}{detail_msg}），未执行有效性判定，判待确认"
+            )
+            details = [
+                {
+                    "index": 1,
+                    "reviewContent": "标准有效性审核",
+                    "checkDate": check_date,
+                    "standardStatus": "未返回",
+                    "subStatus": "待确认",
+                    "summary": f"LIMS 未返回标准台账数据{detail_msg}，无法判定标准有效性，请人工确认",
+                }
+            ]
+            status_text = "待确认"
     else:
         logger.info(
-            f"rptStdAudit：共核对 {len(details)} 项标准，有效 {len(details) - invalid_count} 项、无效 {invalid_count} 项"
+            f"rptStdAudit：共核对 {len(details)} 项标准，有效 {len(details) - invalid_count - pending_count} 项、"
+            f"无效 {invalid_count} 项、待确认 {pending_count} 项"
         )
 
     return {"label": _LABEL, "status": status_text, "details": details}
@@ -137,7 +171,7 @@ def lims_fetch_standard_node(
 ) -> LimsFetchStandardOutput:
     """
     title: 标准数据获取(LIMS)
-    desc: 入参为 {checkDate, standardCodes}（由报告标准数据组装节点产出），据此调用 LIMS 工作流获取标准台账，并把台账每一项标准转换为 rptStdAudit 的一条明细（reviewContent=标准名称（标准号）、checkDate=入参检测日期、standardStatus=中文状态、subStatus=有效/无效、summary=说明）。standardStatus 为 0 现行 / 2 待废止判有效，1 待实施 / 3 已废止判无效，未识别按有效处理；全部有效→通过，任一无效→不通过；LIMS 无数据或接口失败→通过且 details 为空（原因写日志）。两者皆空时直接跳过不发起调用。
+    desc: 入参为 {checkDate, standardCodes}（由报告标准数据组装节点产出），据此调用 LIMS 工作流获取标准台账，并把台账每一项标准转换为 rptStdAudit 的一条明细（reviewContent=标准名称（标准号）、checkDate=入参检测日期、standardStatus=中文状态、subStatus=有效/无效、summary=说明）。standardStatus 为 0 现行 / 2 待废止判有效，1 待实施 / 3 已废止判无效，未识别→待确认；全部有效→通过，任一无效→不通过，无无效但存在待确认→待确认；LIMS 无数据或接口失败→待确认并产出一条待确认明细（原因同时写日志）。检测日期与标准编号两者皆空时直接跳过，不涉及有效性判定。
     integrations: Coze工作流
     """
     check_date: str = (state.checkDate or "").strip()

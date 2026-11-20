@@ -2,12 +2,12 @@
 
 业务口径（与需求确认一致）：
 - 多源数据审核分组下的并列分支，独立产出输出变量 `rptDataAudit`（JSON 字符串）；
-- 输出契约：`{label, status(通过/不通过), details[{index, reviewContent, rptReviewValue, originReviewValue, subStatus, summary}]}`，
+- 输出契约：`{label, status(通过/不通过/待确认), details[{index, reviewContent, rptReviewValue, originReviewValue, subStatus(通过/不通过/待确认), summary}]}`，
   `details` **只保留 subStatus=不通过 的条目**，无顶层 summary、无 fileItem 分组；
 - 有原始记录：各份原始记录的结果行合并后按「样品 + 检测参数」唯一对齐（同一样品同一参数合并取值并括注来源文件名），
   单侧缺失记为不通过；
 - 无原始记录：比对报告结果与「按报告内分项值重算」的代表值，`originReviewValue` 留空、重算值写入 `summary`；
-- **结果行完全抽取不到时直接判定通过**（details 为空，status 只允许 通过/不通过）；
+- **结果行完全抽取不到、或原始记录无可比结果行时判待确认**（数据缺失无法比对）；
 - **结果行抽取交给模型**（原文逐字片段 `raw` 回验，回验失败直接丢弃，防幻觉），
   对齐与数值一致性一律由 `tools.result_rows_extract` 确定性比对，模型不参与判定；
 - 输出固定带 `label=报告结果一致性审核`。
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 STATUS_PASS: str = "通过"
 STATUS_FAIL: str = "不通过"
+STATUS_PENDING: str = "待确认"
 # 输出变量固定标签（输出变量属性 label=报告结果一致性审核）
 OUTPUT_LABEL: str = "报告结果一致性审核"
 # 单次送模型的文本上限与分片上限（超长文档按行分片多次抽取）
@@ -134,6 +135,17 @@ def _fail_item(content: str, rpt_value: str, origin_value: str, summary: str) ->
     }
 
 
+def _pending_item(content: str, rpt_value: str, origin_value: str, summary: str) -> Dict[str, Any]:
+    """构造一条待确认明细（数据缺失无法比对，index 由 _renumber 统一编号）"""
+    return {
+        "reviewContent": content,
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": STATUS_PENDING,
+        "summary": summary,
+    }
+
+
 def _details_with_origin(
     rpt_rows: List[Dict[str, Any]],
     org_rows: List[Dict[str, Any]],
@@ -141,9 +153,9 @@ def _details_with_origin(
     """有原始记录：各份原始记录结果行合并后按「样品+检测参数」确定性比对
 
     - 同一样品同一参数在多份原始记录中出现时合并取值，并括注来源文件名；
-    - 两侧都有且一致 → 不输出；数值无法解析为可比值的按一致处理（不做无证据判罚）；
-    - 仅报告侧有 / 仅原始记录侧有 → 不通过，summary 说明缺失侧；
-    返回值只含 subStatus=不通过 的条目（index 由调用方统一编号）。
+    - 两侧都有且一致 → 不输出；数值无法解析为可比值的判待确认（无法比对）；
+    - 仅报告侧有 / 仅原始记录侧有 → 判待确认（数据缺失无法比对），summary 说明缺失侧；
+    返回值只含 subStatus=不通过/待确认 的条目（index 由调用方统一编号）。
     """
     # 原始记录按 样品|项目 与 项目 两种键归组，缺样品时退化为按项目对齐
     org_by_key: Dict[str, List[Dict[str, Any]]] = {}
@@ -168,7 +180,7 @@ def _details_with_origin(
             candidates = list(org_by_item.get(item, []))
         if not candidates:
             details.append(
-                _fail_item(content, rpt_value, "", f"原始记录中未找到{content}的检测结果")
+                _pending_item(content, rpt_value, "", f"原始记录中未找到{content}的检测结果，无法比对，请人工确认")
             )
             continue
         for candidate in candidates:
@@ -176,8 +188,18 @@ def _details_with_origin(
         org_text: str = _origin_text_of(candidates)
         org_values: List[str] = [str(candidate.get("value", "") or "") for candidate in candidates]
         verdict: Optional[bool] = match_result(rpt_value, org_values)
-        if verdict is None or verdict:
-            # 一致或两侧无法解析为可比数值：不输出（不做无证据判罚）
+        if verdict:
+            continue
+        if verdict is None:
+            # 两侧无法解析为可比数值 → 无法比对，判待确认（不做无证据判罚）
+            details.append(
+                _pending_item(
+                    content,
+                    rpt_value,
+                    org_text,
+                    f"报告结果 {rpt_value} 与原始记录结果 {org_text or '（空）'} 无法按数值比对，请人工确认",
+                )
+            )
             continue
         details.append(
             _fail_item(
@@ -199,7 +221,7 @@ def _details_with_origin(
             consumed.add(id(candidate))
         content = _content_label(sample, str(row.get("test_item", "") or ""))
         details.append(
-            _fail_item(content, "", _origin_text_of(candidates), f"报告中未找到{content}的检测结果")
+            _pending_item(content, "", _origin_text_of(candidates), f"报告中未找到{content}的检测结果，无法比对，请人工确认")
         )
     return _sort_details(details)
 
@@ -361,9 +383,11 @@ def _details_without_origin(rpt_rows: List[Dict[str, Any]]) -> List[Dict[str, An
 
 
 def _status_of(details: List[Dict[str, Any]]) -> str:
-    """details 只保留不通过项：有任一条目即整体不通过"""
+    """整体结论：任一不通过 → 不通过；否则任一待确认 → 待确认；否则通过"""
     if any(str(item.get("subStatus", "") or "").strip() == STATUS_FAIL for item in details):
         return STATUS_FAIL
+    if any(str(item.get("subStatus", "") or "").strip() == STATUS_PENDING for item in details):
+        return STATUS_PENDING
     return STATUS_PASS
 
 
@@ -395,7 +419,7 @@ def rpt_data_audit_node(
 ) -> RptDataAuditOutput:
     """
     title: 报告结果一致性审核
-    desc: 报告侧结果行只抽取一次（多份报告已合并），各份原始记录的结果行也逐份抽取后**合并比对**（同一样品同一检测参数唯一，取值括注来源文件名）；按「样品+检测参数」确定性判定，只输出不通过项，契约固定为 JSON 字符串「label=报告结果一致性审核 + status(通过/不通过) + details[{index,reviewContent(样品（检测参数）),rptReviewValue(报告结果),originReviewValue(原始记录结果（文件名）),subStatus(通过/不通过),summary(不通过原因)}]」；原始记录为空时退化为「报告结果 vs 报告内分项值重算」，originReviewValue 留空、重算值写入 summary；结果行完全抽取不到时按通过（details 为空）
+    desc: 报告侧结果行只抽取一次（多份报告已合并），各份原始记录的结果行也逐份抽取后**合并比对**（同一样品同一检测参数唯一，取值括注来源文件名）；按「样品+检测参数」确定性判定，只输出不通过项，契约固定为 JSON 字符串「label=报告结果一致性审核 + status(通过/不通过/待确认) + details[{index,reviewContent(样品（检测参数）),rptReviewValue(报告结果),originReviewValue(原始记录结果（文件名）),subStatus(通过/不通过/待确认),summary(不通过/待确认原因)}]」；原始记录为空时退化为「报告结果 vs 报告内分项值重算」，originReviewValue 留空、重算值写入 summary；结果行完全抽取不到、原始记录无可比结果行、两侧取值无法按数值比对、单侧缺失等无法比对的情形一律判待确认（不再按通过处理）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -422,8 +446,19 @@ def rpt_data_audit_node(
     )
 
     if not rpt_rows:
-        logger.info("报告结果一致性审核：未从报告中抽取到可解析的检测结果行，本次按通过处理")
-        return RptDataAuditOutput(rptDataAudit=_payload([]))
+        logger.info("报告结果一致性审核：未从报告中抽取到可解析的检测结果行，判待确认（无法比对）")
+        return RptDataAuditOutput(
+            rptDataAudit=_payload(
+                [
+                    _pending_item(
+                        "检测结果一致性审核",
+                        "",
+                        "",
+                        "未从报告中抽取到可解析的检测结果行，无法与原始记录比对，请人工确认",
+                    )
+                ]
+            )
+        )
 
     if not origin_records:
         details_none: List[Dict[str, Any]] = _details_without_origin(rpt_rows)
@@ -453,8 +488,19 @@ def rpt_data_audit_node(
             org_rows_all.append(merged_row)
 
     if not org_rows_all:
-        logger.info("报告结果一致性审核：原始记录均未解析出可比的检测结果行，本次按通过处理")
-        return RptDataAuditOutput(rptDataAudit=_payload([]))
+        logger.info("报告结果一致性审核：原始记录均未解析出可比的检测结果行，判待确认（无法比对）")
+        return RptDataAuditOutput(
+            rptDataAudit=_payload(
+                [
+                    _pending_item(
+                        "检测结果一致性审核",
+                        "",
+                        "",
+                        "原始记录均未解析出可比的检测结果行，无法比对，请人工确认",
+                    )
+                ]
+            )
+        )
 
     details: List[Dict[str, Any]] = _details_with_origin(rpt_rows, org_rows_all)
     logger.info(

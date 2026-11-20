@@ -15,30 +15,109 @@ from graphs.nodes._validity_flag import origin_file_indices, origin_invalid_indi
 
 logger = logging.getLogger(__name__)
 
-# 审核结论统一词表（对外只允许出现这四种取值）
+# 审核结论统一词表（对外只允许出现这三种取值；「不合规」等历史写法统一归并为「不通过」）
 STATUS_PASS: str = "通过"
 STATUS_FAIL: str = "不通过"
-STATUS_INVALID: str = "不合规"
+STATUS_INVALID: str = "不合规"  # 历史词表，仅做输入兼容，对外不再输出
 STATUS_PENDING: str = "待确认"
 
+# 一致性对比子项词表
+MATCH_SAME: str = "一致"
+MATCH_DIFF: str = "不一致"
+MATCH_PENDING: str = "待确认"
+
 # 非终态结论的各类历史写法，统一归一为「待确认」
-PENDING_ALIASES = {"待确认", "需确认", "无法判定", "无法确认", "未确认", "未执行", "未审核", "跳过"}
+# 注意：跳过/未执行按业务口径（C2）同样计入「待确认」，不再作为独立状态对外展示
+PENDING_ALIASES = {
+    "待确认",
+    "需确认",
+    "无法判定",
+    "无法确认",
+    "未确认",
+    "未执行",
+    "未审核",
+    "跳过",
+    "人工复核",
+    "待人工",
+}
+
+# 严重度权重：不通过/不一致 > 待确认 > 通过/一致；空串（无结论）不参与聚合
+STATUS_RANK: Dict[str, int] = {
+    "不通过": 3,
+    "不一致": 3,
+    "不合规": 3,
+    "不合格": 3,
+    "不符合": 3,
+    "待确认": 2,
+    "需确认": 2,
+    "通过": 1,
+    "一致": 1,
+    "符合": 1,
+    "合格": 1,
+    "": 0,
+}
 
 
 def normalize_status(value: Any, default: str = "") -> str:
-    """把各种历史写法统一为 通过/不通过/不合规/待确认 四态（无法识别时返回 default）"""
+    """把各种历史写法统一为 通过/不通过/待确认 三态（无法识别时返回 default）
+
+    - 「不合规 / 不一致 / 不合格 / 不符合」等失败语义统一归并为「不通过」
+    - 「未执行 / 跳过 / 无法判定 / 需确认」等非终态写法统一归并为「待确认」
+    """
     text = str(value or "").strip()
     if not text:
         return default
     if text in PENDING_ALIASES:
         return STATUS_PENDING
+    if any(marker in text for marker in ("无法判定", "无法确认", "待确认", "需确认", "未执行", "跳过")):
+        return STATUS_PENDING
     if text in ("通过", "符合", "合格", "一致"):
         return STATUS_PASS
-    if text == STATUS_INVALID:
-        return STATUS_INVALID
-    if text in ("不通过", "不符合", "不合格", "不一致"):
+    if text in (STATUS_INVALID, "不通过", "不符合", "不合格", "不一致", "未通过", "失败"):
         return STATUS_FAIL
     return default or text
+
+
+def normalize_match(value: Any, default: str = "") -> str:
+    """一致性比对子项归一为 一致/不一致/待确认（无法识别时返回 default）"""
+    text = str(value or "").strip()
+    if not text:
+        return default
+    if text in PENDING_ALIASES or any(
+        marker in text for marker in ("无法比对", "无法判定", "未比对", "部分一致")
+    ):
+        return MATCH_PENDING
+    if text in ("不一致", "不通过", "不符合", "不合格", "不合规", "未通过", "失败"):
+        return MATCH_DIFF
+    if text in ("一致", "通过", "符合", "合格"):
+        return MATCH_SAME
+    return default or text
+
+
+def aggregate_status(values: Any, style: str = "pass") -> str:
+    """多结论聚合：不通过/不一致 > 待确认 > 通过/一致；空串不参与聚合
+
+    :param values: 任意可迭代的状态集合
+    :param style: pass=输出 通过/不通过/待确认；match=输出 一致/不一致/待确认
+    :return: 聚合后的状态；全部为空时返回空串
+    """
+    items = values if isinstance(values, (list, tuple, set)) else [values]
+    worst: str = ""
+    worst_rank: int = -1
+    for raw in items:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        rank = STATUS_RANK.get(text, 0)
+        if rank > worst_rank:
+            worst_rank = rank
+            worst = text
+    if not worst:
+        return ""
+    normalized = normalize_status(worst)
+    if style == "match":
+        return normalize_match(worst)
+    return normalized if normalized in (STATUS_PASS, STATUS_FAIL, STATUS_PENDING) else STATUS_PENDING
 
 
 def pending_meta(reason: str) -> Dict[str, Any]:
@@ -391,10 +470,10 @@ ENTRUST_INVALID_SKIP_REASON: str = "委托单无效，跳过审核"
 
 
 def build_skipped_payload(label: str, reason: str = ENTRUST_INVALID_SKIP_REASON) -> Dict[str, Any]:
-    """构造「跳过审核」结果：skipped=True 供汇总节点识别为跳过（不计问题、不计待确认）"""
+    """构造「跳过审核」结果：status=待确认（未执行审核需人工确认），skipped=True 保留原因供展示"""
     return {
         "label": str(label or "").strip(),
-        "status": "",
+        "status": STATUS_PENDING,
         "skipped": True,
         "skippedReason": str(reason or "").strip(),
         "details": [],
@@ -404,17 +483,27 @@ def build_skipped_payload(label: str, reason: str = ENTRUST_INVALID_SKIP_REASON)
 # ---------------- 有效性短路（InvalidRpt / InvalidOrigin）共用工具 ----------------
 
 def build_empty_audit(label: str) -> Dict[str, Any]:
-    """构造空审核结论：仅保留 label，status 为空、details 为空
+    """构造未执行的审核结论：status=待确认、details 为空
 
     对外格式与原审核结果完全一致（不含 skipped / uncompared 等附加属性），
-    汇总节点按「status 为空 + details 为空」识别为「未执行」。
+    未执行不再视为通过，统一按待确认呈现。
     """
-    return {"label": str(label or "").strip(), "status": "", "details": []}
+    return {
+        "label": str(label or "").strip(),
+        "status": STATUS_PENDING,
+        "details": [],
+        "reason": "该维度未执行（前置有效性校验未通过），请人工确认",
+    }
 
 
 def build_empty_grouped_audit(label: str) -> Dict[str, Any]:
-    """构造带 fileItem 分组的空审核结论（原始记录侧维度使用）"""
-    return {"label": str(label or "").strip(), "status": "", "fileItem": []}
+    """构造带 fileItem 分组的未执行审核结论（原始记录侧维度使用）"""
+    return {
+        "label": str(label or "").strip(),
+        "status": STATUS_PENDING,
+        "fileItem": [],
+        "reason": "该维度未执行（前置有效性校验未通过），请人工确认",
+    }
 
 
 def parse_json_payload(raw: Any) -> Dict[str, Any]:

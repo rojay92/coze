@@ -252,7 +252,7 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → validi
 
 | 维度 | 输出形态 | 实现位置 |
 |------|---------|---------|
-| `rptContextAudit`（报告基础信息审核） | 按审核项固定全量铺行：13 类 = 格式审核 11 类 + 上下文一致性 2 类（编号不一致 / 字段不一致），**不论是否通过都占一行、顺序固定**；`reviewContent`=审核项、`reviewValue`=命中→该审核项下全部具体结果 / 未命中→`未发现`、`summary`=命中→`发现N处…需修订后复核` / 未命中→`未发现该类问题`；`status/subStatus` 仅通过/不通过（任一行命中即不通过） | `summary_audit._merge_content_audit`（13 槽位固定聚合）；上下文侧见 `context_audit._build_context_payload`、格式侧见 `_audit_kind_group.build_content_audit_payload` |
+| `rptContextAudit`（报告基础信息审核） | 按审核项固定全量铺行：13 类 = 格式审核 11 类 + 上下文一致性 2 类（编号不一致 / 字段不一致），**不论是否通过都占一行、顺序固定**；`reviewContent`=审核项、`reviewValue`=命中→该审核项下全部具体结果 / 未命中→`未发现`、`summary`=命中→`发现N处…需修订后复核` / 未命中→`未发现该类问题`；`status/subStatus` 取值为 通过/不通过/待确认（任一行命中即不通过；无命中但有待确认行则为待确认） | `summary_audit._merge_content_audit`（13 槽位固定聚合）；上下文侧见 `context_audit._build_context_payload`、格式侧见 `_audit_kind_group.build_content_audit_payload` |
 
 - 例外维度即使 `details=[]` 也必须返回**规范化结构**（`index` 从 1 连续、键齐全、`status` 与明细一致），不得回吐原始串。
 - 新增维度若需列入例外，必须同步修改本表与 `evidence_guard_node.FAIL_ONLY_FIELDS`。
@@ -267,6 +267,8 @@ join_basic ∥ join_multi ∥ join_compliance ∥ qualification_audit → validi
 | `blank` | 有字段标签但取值为空串/纯空白 | **判不通过**（"字段存在但空白未填写"） |
 | `placeholder` | 取值为 `/` `\` `／` `＼` `—` `无` | 不判定，视为通过，不输出条目 |
 | `value` | 有实际取值 | 按维度业务规则判定 |
+
+> 一致性比对类维度（`originStdAudit` / `originJudgAudit` / `originDevAudit` / `entrust*` / `rptCoverAudit` / `rptDataAudit`）中，`blank`（有栏位但未取到值、抽取到空白串、未抽到值）一律判**待确认**（数据缺失无法比对），仅两侧都有值且不同才判"不一致"。
 
 - **空字符串绝不属于占位符**（`_NA_TOKENS` 已移除空串），必须走 `blank`；
 - 抽取层（`structured_extract` / `aux_structured_extract`）对**全部抽取字段**在 `fieldState` 中输出三态；`record_origin_no_extract` 输出 `fileDataState`；两者均以原文行定位计算（不依赖模型自述）；
@@ -1672,3 +1674,34 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **提示词**：`chunk_scan`（判定程序①~⑤）、`format_audit`（S11 情形）、`origin_format_audit`（blank 例外）同步更新。
 - **代码守卫**：`format_audit_node._drop_placeholder_absence_items(items, report_text)` —— 对 `type=字段缺失` 且描述含「为空/空白/未填写」的条目，按序号/行号/姓名回查报告原文；定位行含独立占位符 → 按「不适用」丢弃并记日志；定位不到则不拦截（宁放过不误杀）。挂载在两条审核链（content payload / legacy）的过滤链中。
 - **测试**：新增 `src/tests/test_format_audit_placeholder_absence.py`（占位丢弃 / 真缺失保留 / 非字段缺失不拦 / 无原文不拦）；`test_prompt_configs.py` 断言三份 sp 含「覆盖区间」「占位符」「整列未填写」；`pytest src/tests` **886 项通过**；`test_run` 端到端通过。
+
+## 审核结论三态（通过 / 不通过 / 待确认）——本轮统一口径
+
+### 1. 值域与聚合
+- 通过性维度：`status` / `itemStatus` / `subStatus` ∈ {通过, 不通过, 待确认}；
+- 一致性维度：`status` / `itemStatus` ∈ {通过, 不通过, 待确认}，`subStatus` ∈ {一致, 不一致, 待确认}；
+- 聚合优先级：**不通过 / 不一致 > 待确认 > 通过 / 一致**；`subStatus` 任一待确认 → 父级待确认；同时存在不通过与待确认 → 不通过；
+- 「不合规」对外统一归并为「不通过」；「需确认」统一为「待确认」；
+- `InvalidRpt` / `InvalidOrigin` / `InvalidEntrust` 的 `status` / `itemStatus` 是有效性编码（0/1/2），**不参与本次三态改造**。
+
+### 2. 公共实现（唯一入口）
+| 文件 | 职责 |
+|------|------|
+| `nodes/_audit_utils.py` | `STATUS_PENDING`、`normalize_status`、`aggregate_status`、`build_skipped_payload`（skipped → status=待确认，保留 skipped 标记） |
+| `nodes/_audit_item_schema.py` | `normalize_sub_status` 三态、`to_details`（空结论 → 待确认，`allow_empty` 场景除外）、`item_is_pending`、`keep_fail_only`（保留不通过 + 待确认） |
+| `nodes/_audit_kind_group.py` | 固定槽位/`detail_all` 两种模式的 status 均按三态聚合，待确认不再被洗成通过或不通过 |
+| `nodes/_file_item.py` | `worst_status`（不通过>待确认>通过，空串不参与聚合）、相同条目合并、待确认原因保留 |
+| `nodes/_crosscheck_utils.py` | 三方比对 status/matched 三态，`pending_items` 收集 |
+
+### 3. 判定口径
+- 一致性对比：数据缺失无法比对（整侧缺失、字段级未提取到、LIMS 无值）→ 待确认；两侧均有值且不同 → 不一致；
+- 完全不比对：两侧均无该栏位、栏位为 `/` `\` `—` 等占位符、单侧多出的项 → 不判定、不产出明细、不判待确认；
+- 通过性审核：LIMS 无数据/接口失败/无法识别（仪器检定状态、标准有效性、资质范围）、编号规则取不到、大模型未参与/失败、报告或原始记录无有效正文 → 待确认；
+- 明确为空/明确无效（检定无效、标准废止、编号长度不符）→ 不通过；
+- **例外（业务确认不判待确认）**：报告/原始记录日期逻辑（`rptDateAudit` / `originDateAudit`）与温湿度逻辑（`originTepAudit`）中，规则所需输入缺失时静默跳过并按通过处理；编号字段不存在/占位符不判定、不输出条目。
+
+### 4. 展示与统计
+- 待确认条目保留在 `details` 中可见（`subStatus=待确认` + `summary` 说明原因）；
+- 待确认**不计问题处数**（`issue_places` / `total_issues` 口径不变），单独计入「N 项待确认」；
+- `skipped`（委托单无效）与未执行（有效性短路）在汇总层统一展示为「待确认」并计入待确认项，不再展示「跳过 / 未执行」；
+- `totalResult` 三档：存在不通过 → 「存在不通过项，需整改后重新审核」；无不通过有待确认 → 「存在待确认项，需人工复核后出具结论」；均无 → 「四类审核全部通过」。

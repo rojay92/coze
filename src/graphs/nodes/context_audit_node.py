@@ -134,16 +134,17 @@ def _context_kind(item: Dict[str, Any]) -> str:
 def _build_context_payload(
     items: List[Dict[str, Any]], status: str, label: str
 ) -> Dict[str, Any]:
-    """出口归并：固定输出 2 类审核项（不论是否命中），具体结果写入 reviewValue
+    """出口归并：固定输出多个审核项（不论是否命中），具体结果写入 reviewValue
 
     - reviewContent：CONTEXT_KIND_ORDER 中的审核项，未命中也占一行，index 从 1 连续；
     - reviewValue：命中 → 该审核项下全部具体结果（「字段：位置+两处取值」去重后「；」连接，不截断）；
       未命中 → 「未发现」；
-    - subStatus：命中 → 不通过；未命中 → 通过（只允许这两个值）；
-    - summary：命中 → 「发现 N 处{审核项}，需修订后复核」；未命中 → 「未发现该类问题」；
-    - status：任一行不通过 → 不通过，否则通过（只允许这两个值，不产出待确认/空串）。
+    - subStatus：命中 → 不通过；该审核项存在待确认项（数据缺失无法比对）→ 待确认；否则通过；
+    - summary：命中 → 「发现 N 处{审核项}，需修订后复核」；存在待确认 → 待确认说明；未命中 → 「未发现该类问题」；
+    - status：任一不通过 → 不通过；否则任一待确认 → 待确认；否则通过。
     """
     buckets: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
+    pending_buckets: Dict[str, List[str]] = {kind: [] for kind in CONTEXT_KIND_ORDER}
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -153,13 +154,20 @@ def _build_context_payload(
         text = f"{field}：{summary}" if field and summary else (field or summary)
         if not text:
             continue
+        grade: str = str(item.get("match", "") or item.get("status", "") or "").strip()
+        if grade == "待确认":
+            if text not in pending_buckets[kind]:
+                pending_buckets[kind].append(text)
+            continue
         if text not in buckets[kind]:
             buckets[kind].append(text)
 
     details: List[Dict[str, Any]] = []
     has_issue: bool = False
+    has_pending: bool = False
     for index, kind in enumerate(CONTEXT_KIND_ORDER, start=1):
         values: List[str] = buckets[kind]
+        pendings: List[str] = pending_buckets[kind]
         if values:
             has_issue = True
             details.append(
@@ -172,6 +180,18 @@ def _build_context_payload(
                 }
             )
             continue
+        if pendings:
+            has_pending = True
+            details.append(
+                {
+                    "index": index,
+                    "reviewContent": kind,
+                    "reviewValue": "；".join(pendings),
+                    "subStatus": "待确认",
+                    "summary": f"{len(pendings)} 处{kind}因数据缺失无法比对，请人工确认",
+                }
+            )
+            continue
         details.append(
             {
                 "index": index,
@@ -181,10 +201,15 @@ def _build_context_payload(
                 "summary": "未发现该类问题",
             }
         )
-    # status 仅由命中情况决定（通过/不通过）；上游待确认语义不再透出到 status
+    if has_issue:
+        final_status: str = "不通过"
+    elif has_pending or status == "待确认":
+        final_status = "待确认"
+    else:
+        final_status = "通过"
     return {
         "label": label,
-        "status": "不通过" if has_issue else "通过",
+        "status": final_status,
         "details": details,
     }
 
@@ -457,7 +482,7 @@ def context_audit_node(
 ) -> ContextAuditOutput:
     """
     title: 报告上下文一致性审核
-    desc: 核查报告中抽取的关键数据（编号/单位/名称/日期/数值等）在全文重复出现时取值是否保持一致，输出 rptContextAudit（JSON 字符串：{"label":"报告上下文一致性审核","status":"通过/不通过","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过","summary":说明}]}）
+    desc: 核查报告中抽取的关键数据（编号/单位/名称/日期/数值等）在全文重复出现时取值是否保持一致，输出 rptContextAudit（JSON 字符串：{"label":"报告上下文一致性审核","status":"通过/不通过/待确认","details":[{"index":序号,"reviewContent":审核内容,"reviewValue":审核内容的值,"subStatus":"通过/不通过/待确认","summary":说明}]}；数据缺失无法比对、大模型未参与、分片未全部扫描成功等情形一律判待确认；整体结论按 不通过>待确认>通过 取最差）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -465,15 +490,15 @@ def context_audit_node(
     report_text: str = read_doc_text(state.reportText)
     report_data = state.reportData if isinstance(state.reportData, dict) else {}
 
-    # 报告全文为空：无法审核，按契约只输出「通过/不通过」两值 → 全量 2 行未发现 + 通过
+    # 报告全文为空：无法审核 → 判待确认（不静默判通过）
     if not report_text.strip():
-        payload = _build_context_payload([], "通过", CONTEXT_AUDIT_LABEL)
+        payload = _build_context_payload([], "待确认", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 报告全文为空")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
-    # 无抽取到的关键数据：无可审核对象，不阻断
+    # 无抽取到的关键数据：无可审核对象，判待确认（不静默判通过）
     if not report_data:
-        payload = _build_context_payload([], "通过", CONTEXT_AUDIT_LABEL)
+        payload = _build_context_payload([], "待确认", CONTEXT_AUDIT_LABEL)
         logger.info("上下文一致性审核跳过: 未抽取到关键数据")
         return ContextAuditOutput(rptContextAudit=json.dumps(payload, ensure_ascii=False))
 
@@ -579,7 +604,7 @@ def context_audit_node(
     else:
         payload_failed_note = False
 
-    # 对外结构：label + status(仅通过/不通过) + details
+    # 对外结构：label + status(通过/不通过/待确认) + details
     # 明细按 2 类审核项归并：reviewContent=审核项、reviewValue=该类全部具体结果、summary=结论说明
     payload: Dict[str, Any] = _build_context_payload(items, status, CONTEXT_AUDIT_LABEL)
     if payload_failed_note:

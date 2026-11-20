@@ -35,6 +35,20 @@ SIDE_ENTRUST = "entrust"
 # 标准编号（如 GB 50204-2015 / JGJ/T 23-2011 / GB/T 50081-2019）提取正则
 _STD_CODE_RE = re.compile(r"[A-Za-z]{2,}(?:/[A-Za-z])?\s*\d+(?:\.\d+)?\s*[-—–]\s*\d{4}")
 
+# 占位符取值（业务口径 B2）：仅含这类符号的单元格视为「未填写占位」，不参与比对
+_PLACEHOLDER_VALUES = {"/", "／", "\\", "＼", "—", "——", "－", "-", "--", "……", "…", "、", "。"}
+
+
+def is_placeholder(value: Any) -> bool:
+    """是否为占位符取值（/、\\、— 等），占位符不参与比对"""
+    text: str = str(value or "").strip()
+    return bool(text) and text in _PLACEHOLDER_VALUES
+
+
+def _drop_placeholder(values: List[str]) -> List[str]:
+    """剔除占位符取值，返回真正可比对的值列表"""
+    return [value for value in values if not is_placeholder(value)]
+
 
 def std_code_of(text: str) -> str:
     """从标准文本中提取标准编号并归一化，提取失败返回空串"""
@@ -130,11 +144,16 @@ def compare_dimension(
     - key_extractor：比对键提取器（如标准编号），默认使用归一化原文
     - skip_sides：不参与比对的侧（如原始记录无该字段），既不计差异也不计缺失
     命中判定采用双向包含匹配，兼容同一内容的不同写法/字段顺序。
+
+    口径（B1/B2/B3）：
+    - 单侧缺失（一侧无值、另一侧有值）→ 待确认（无法比对）
+    - 占位符（/、\\、—）视为未填写，不参与比对
+    - 单侧多出的项不判定、不计待确认（只校验两侧都有值的项是否一致）
     """
     skip = set(skip_sides)
-    rpt_list: List[str] = [] if SIDE_REPORT in skip else rpt_values
-    org_list: List[str] = [] if SIDE_ORIGIN in skip else org_values
-    entrust_list: List[str] = [] if SIDE_ENTRUST in skip else entrust_values
+    rpt_list: List[str] = [] if SIDE_REPORT in skip else _drop_placeholder(rpt_values)
+    org_list: List[str] = [] if SIDE_ORIGIN in skip else _drop_placeholder(org_values)
+    entrust_list: List[str] = [] if SIDE_ENTRUST in skip else _drop_placeholder(entrust_values)
 
     if not rpt_list and not org_list and not entrust_list:
         return pending_dimension(dimension, "三方均未提取到该项信息，无法比对")
@@ -149,27 +168,21 @@ def compare_dimension(
     diffs: List[str] = []
     pending_sides: List[str] = []
 
-    # 报告侧 vs 原始记录侧
+    # 报告侧 vs 原始记录侧：只校验两侧都有值的项；多出项不判定
     if rpt_norm and org_norm:
         miss = [orig for orig, n in zip(rpt_list, rpt_norm) if not _hit(n, org_norm)]
         if miss:
-            diffs.append(f"报告侧 {miss} 未在原始记录中体现")
-        extra = [orig for orig, n in zip(org_list, org_norm) if not _hit(n, rpt_norm)]
-        if extra:
-            diffs.append(f"原始记录侧 {extra} 未在报告中体现")
+            diffs.append(f"报告侧 {miss} 与原始记录不一致")
     elif rpt_norm and SIDE_ORIGIN not in skip:
         pending_sides.append(missing_side("原始记录"))
     elif org_norm and SIDE_REPORT not in skip:
         pending_sides.append(missing_side("报告"))
 
-    # 报告侧 vs 委托单侧
+    # 报告侧 vs 委托单侧：同上
     if rpt_norm and entrust_norm:
         miss_es = [orig for orig, n in zip(rpt_list, rpt_norm) if not _hit(n, entrust_norm)]
         if miss_es:
-            diffs.append(f"报告侧 {miss_es} 未在委托单中体现")
-        extra_es = [orig for orig, n in zip(entrust_list, entrust_norm) if not _hit(n, rpt_norm)]
-        if extra_es:
-            diffs.append(f"委托单侧 {extra_es} 未在报告中体现")
+            diffs.append(f"报告侧 {miss_es} 与委托单不一致")
     elif rpt_norm and SIDE_ENTRUST not in skip:
         pending_sides.append(missing_side("委托单"))
 

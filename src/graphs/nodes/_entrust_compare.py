@@ -39,11 +39,13 @@ _SIDE_MISSING_TEXT: Dict[str, str] = {
     "entrust": "委托单文件不存在",
 }
 
-# 结论取值：子项只有一致/不一致，整体只有通过/不通过
+# 结论取值：子项为 一致/不一致/待确认，整体为 通过/不通过/待确认
 _SUB_SAME: str = "一致"
 _SUB_DIFF: str = "不一致"
+_SUB_PENDING: str = "待确认"
 STATUS_PASS: str = "通过"
 STATUS_FAIL: str = "不通过"
+STATUS_PENDING: str = "待确认"
 
 
 def _is_blank_marker(text: Any) -> bool:
@@ -172,7 +174,7 @@ def _sample_missing_entry(
     values: Dict[str, Tuple[bool, List[str]]],
     file_name: str,
 ) -> Dict[str, Any] | None:
-    """原始记录未提供样品信息时的子项：报告/委托单均无取值则不产出，否则按一致处理、不产出问题"""
+    """原始记录未提供样品信息时的子项：报告/委托单均无取值则不产出，否则判待确认（无法比对）"""
     others: List[str] = ["report", "entrust"]
     if not any(values[side][0] for side in others):
         return None
@@ -182,8 +184,8 @@ def _sample_missing_entry(
         "rptReviewValue": _side_display("report", values["report"], True, file_name),
         "originReviewValue": origin_text,
         "entrustReviewValue": _side_display("entrust", values["entrust"], True, file_name),
-        "subStatus": _SUB_SAME,
-        "summary": f"原始记录未提供样品信息（现场检测等无样品记录），「{label}」按一致处理",
+        "subStatus": _SUB_PENDING,
+        "summary": f"原始记录未提供样品信息（现场检测等无样品记录），无法比对「{label}」，需人工确认",
     }
 
 
@@ -215,11 +217,24 @@ def _detail_entry(
     side_exists: Dict[str, bool],
     file_name: str,
 ) -> Dict[str, Any] | None:
-    """产出单条明细（「原始记录份数 × 字段」平铺），三方均无该字段时返回 None（不审核）"""
+    """产出单条明细（「原始记录份数 × 字段」平铺）
+
+    口径（B1/B2/B3）：
+    - 三方均无该字段（没有栏位）→ 返回 None，不进行比对、不产出条目
+    - 单侧缺文件 / 字段级未提取到 / 有栏位但取值空白 → 待确认（数据缺失无法比对）
+    - 三方都有值且不同 → 不一致；相同 → 一致
+    """
     missing_file_sides: List[str] = [side for side in _SIDES if not side_exists[side]]
     present_sides: List[str] = [side for side in _SIDES if values[side][0]]
-    if not missing_file_sides and not present_sides:
+    if not present_sides:
+        # 三方均没有该栏位：不比对、不出条目
         return None
+    # 有栏位但取值为空白（抽取到空字符串/未抽到值）
+    blank_sides: List[str] = [
+        side
+        for side in present_sides
+        if not any(str(text or "").strip() for text in values[side][1])
+    ]
 
     report_text: str = _side_display("report", values["report"], side_exists["report"], file_name)
     origin_text: str = _side_display("origin", values["origin"], side_exists["origin"], file_name)
@@ -235,12 +250,16 @@ def _detail_entry(
             _SIDE_MISSING_TEXT[side] + (f"（{file_name}）" if side == "origin" and file_name else "")
             for side in missing_file_sides
         )
-        sub_status = _SUB_SAME
-        summary = f"{missing_text}，该侧未提供数据，未参与「{label}」比对，按一致处理"
-    elif len(present_sides) < len(_SIDES):
-        missing_names: str = "、".join(_SIDE_LABEL[side] for side in _SIDES if not values[side][0])
-        sub_status = _SUB_DIFF
-        summary = f"{missing_names}未提取到「{label}」数据，判为不一致"
+        sub_status = _SUB_PENDING
+        summary = f"{missing_text}，该侧未提供数据，无法比对「{label}」，需人工确认"
+    elif blank_sides or len(present_sides) < len(_SIDES):
+        missing_names: str = "、".join(
+            _SIDE_LABEL[side]
+            for side in _SIDES
+            if (not values[side][0]) or side in blank_sides
+        )
+        sub_status = _SUB_PENDING
+        summary = f"{missing_names}未提取到「{label}」的有效取值，无法比对，需人工确认"
     else:
         base: List[str] = _norm_values(values[present_sides[0]][1])
         diff_sides: List[str] = [
@@ -320,7 +339,7 @@ def build_payload(
     label: str,
     sample_missing_same: bool = False,
 ) -> Dict[str, Any]:
-    """产出完整审核 JSON：label + status（任一子项不一致即不通过）+ details（index 连续）"""
+    """产出完整审核 JSON：label + status（不一致→不通过；否则有待确认→待确认；否则通过）+ details（index 连续）"""
     entries: List[Dict[str, Any]] = build_details(
         report_data, entrust_data, views, fields, sample_missing_same
     )
@@ -329,5 +348,10 @@ def build_payload(
         row: Dict[str, Any] = {"index": position}
         row.update(entry)
         details.append(row)
-    status: str = STATUS_FAIL if any(row.get("subStatus") == _SUB_DIFF for row in details) else STATUS_PASS
+    if any(row.get("subStatus") == _SUB_DIFF for row in details):
+        status: str = STATUS_FAIL
+    elif any(row.get("subStatus") == _SUB_PENDING for row in details):
+        status = STATUS_PENDING
+    else:
+        status = STATUS_PASS
     return {"label": label, "status": status, "details": details}

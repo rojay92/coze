@@ -10,6 +10,7 @@ from coze_coding_utils.runtime_ctx.context import Context
 from graphs.nodes._audit_item_schema import (
     item_is_diff,
     item_is_fail,
+    item_is_pending,
     keep_fail_only,
     read_items,
     to_payload,
@@ -82,33 +83,53 @@ def _ensure_label(raw: Any, label: str) -> str:
 
 
 def _qualification_dim(raw: Any) -> Dict[str, Any]:
-    """资质范围审核结果（{label, status, details}）→ 汇总维度结构"""
+    """资质范围审核结果（{label, status, details}）→ 汇总维度结构（三态：通过 / 不通过 / 待确认）"""
     payload: Dict[str, Any] = raw if isinstance(raw, dict) else {}
     if not payload:
         return {}
     details_raw: Any = payload.get("details")
     details: list = [item for item in details_raw if isinstance(item, dict)] if isinstance(details_raw, list) else []
     issues: list = []
+    pending: list = []
+    status: str = str(payload.get("status") or "").strip()
     for item in details:
-        if str(item.get("subStatus") or "").strip() == "通过":
+        sub_status: str = str(item.get("subStatus") or "").strip()
+        if sub_status == "通过":
             continue
         content: str = str(item.get("reviewContent") or "").strip()
         summary: str = str(item.get("summary") or "").strip()
-        if content and summary:
-            issues.append(f"{content}：{summary}")
-        elif content or summary:
-            issues.append(content or summary)
-    status: str = str(payload.get("status") or "").strip()
+        body: str = f"{content}：{summary}" if content and summary else (content or summary)
+        if sub_status in ("不通过", "不符合", "不满足"):
+            issues.append(body)
+        elif _is_pending_status(sub_status) or not sub_status:
+            pending.append(body)
+    if status == "不合规":
+        status = "不通过"
     if not status:
-        status = "不通过" if issues else "通过"
+        status = "不通过" if issues else ("待确认" if pending else "通过")
+    if issues:
+        status = "不通过"
+    elif _is_pending_status(status):
+        status = "待确认"
+        if not pending:
+            reason_text: str = str(payload.get("reason", "") or "").strip()
+            pending.append(reason_text or "资质范围无法核验（LIMS 未提供资质数据），待确认")
     passed: bool = status == "通过" and not issues
+    if status == "待确认":
+        overall = "；".join(pending)
+    elif issues:
+        overall = f"{status}（共审核 {len(details)} 项，不通过 {len(issues)} 项）"
+    else:
+        overall = f"{status}（共审核 {len(details)} 项）"
     return {
         "label": payload.get("label") or DIM_QUALIFICATION,
         "status": status,
         "passed": passed,
         "issues": issues,
+        "pending": pending,
+        "reason": overall if status == "待确认" else "",
         "details": details,
-        "overall_summary": f"{status}（共审核 {len(details)} 项，不通过 {len(issues)} 项）",
+        "overall_summary": overall,
     }
 
 
@@ -215,7 +236,7 @@ def _coding_status(payloads: List[Dict[str, Any]]) -> str:
 
 _COVER_OK_MATCHED = {"一致", "匹配", "通过", "相同", "符合"}
 # 非终态结论：既不算通过，也不计入问题数，需人工复核
-PENDING_STATUSES = {"待确认", "需确认", "无法判定", "跳过"}
+PENDING_STATUSES = {"待确认", "需确认", "无法判定", "跳过", "未执行"}
 
 
 def _parse_cover_audit(raw: Any) -> Dict[str, Any]:
@@ -251,17 +272,20 @@ def _cover_issues(payload: Dict[str, Any]) -> List[str]:
 
 
 def _cover_status(payload: Dict[str, Any], issues: List[str]) -> str:
-    """封面内容审核状态：不通过 / 通过 / 空字符串
+    """封面内容审核状态：不通过 / 待确认 / 通过
 
-    空字符串表示未完成比对（LIMS 未取到封面数据或报告未抽到封面字段），不再按通过处理。
+    无法完成比对（LIMS 未取到封面数据或报告未抽到封面字段）统一判「待确认」，
+    不再返回空字符串，也不按通过处理。
     """
     if issues:
         return "不通过"
     status = str(payload.get("status", "") or "").strip()
     if status in ("不通过", "不合规", "不合格", "不符合", "失败", "不一致"):
         return "不通过"
+    if _is_pending_status(status):
+        return "待确认"
     if not status:
-        return ""
+        return "待确认"
     return "通过"
 
 
@@ -307,10 +331,10 @@ def _content_issues(payload: Dict[str, Any]) -> List[str]:
 
 
 def _content_pending(payload: Dict[str, Any]) -> List[str]:
-    """基础信息类审核待确认清单（历史结构 match=待确认 的条目；新结构已归一为通过/不通过）"""
+    """基础信息类审核待确认清单（兼容新结构 subStatus=待确认 与历史结构 match=待确认）"""
     pending: List[str] = []
     for item in _content_items(payload):
-        if str(item.get("match", "") or "").strip() != "待确认":
+        if not item_is_pending(item):
             continue
         text = _item_text(item)
         if text:
@@ -585,22 +609,33 @@ def _merge_content_audit(
     context_items: List[Dict[str, Any]] = _content_items(context_payload)
 
     # 2.1 上下文一致性审核结论为「含 status 键的空串」时，是有效性短路（InvalidRpt=0）
-    #     置空的结构化空结论，属于权威跳过信号；直接返回空结论，不参与合并与状态重算。
+    #     置空的结构化空结论，属于权威跳过信号；按「待确认」输出，不参与合并与状态重算。
     #     注意与 State 默认空串 "" 区分："" 解析后无 status 键，走原有合并逻辑。
     if "status" in context_payload and not str(context_payload.get("status", "") or "").strip():
-        empty_result = {"label": CONTENT_MERGE_LABEL, "status": "", "details": []}
+        empty_result = {
+            "label": CONTENT_MERGE_LABEL,
+            "status": "待确认",
+            "reason": "报告不可用，基础信息审核未执行，待人工确认",
+            "details": [],
+        }
         return json.dumps(empty_result, ensure_ascii=False), 0
 
     # 3. 按 13 类审核项固定落槽（顺序固定，index 从 1 连续）
     buckets: Dict[str, List[str]] = {kind: [] for kind in KIND_ORDER}
+    pending_by_kind: Dict[str, List[str]] = {kind: [] for kind in KIND_ORDER}
     places_by_kind: Dict[str, int] = {kind: 0 for kind in KIND_ORDER}
     for item in format_items + context_items:
-        if not item_is_fail(item):
-            continue
         field_text: str = str(item.get("field", "") or "").strip()
         kind: str = field_text if field_text in KIND_ORDER else _resolve_kind(item)
         if kind not in buckets:
             kind = "其他"
+        if item_is_pending(item):
+            pending_text: str = _content_item_detail(item) if field_text == kind else _item_text(item)
+            if pending_text and pending_text not in pending_by_kind[kind]:
+                pending_by_kind[kind].append(pending_text)
+            continue
+        if not item_is_fail(item):
+            continue
         text: str = _content_item_detail(item) if field_text == kind else _item_text(item)
         if text and text not in buckets[kind]:
             buckets[kind].append(text)
@@ -609,9 +644,11 @@ def _merge_content_audit(
     details: List[Dict[str, Any]] = []
     total_places: int = 0
     has_issue: bool = False
+    has_pending: bool = False
     for index, kind in enumerate(KIND_ORDER, start=1):
         parts: List[str] = buckets[kind]
-        if not parts:
+        pending_parts: List[str] = pending_by_kind[kind]
+        if not parts and not pending_parts:
             details.append(
                 {
                     "index": index,
@@ -619,6 +656,18 @@ def _merge_content_audit(
                     "reviewValue": "未发现",
                     "subStatus": "通过",
                     "summary": "未发现该类问题",
+                }
+            )
+            continue
+        if not parts:
+            has_pending = True
+            details.append(
+                {
+                    "index": index,
+                    "reviewContent": kind,
+                    "reviewValue": "；".join(pending_parts),
+                    "subStatus": "待确认",
+                    "summary": f"发现 {len(pending_parts)} 项无法确认，需人工复核（不计入问题处数）",
                 }
             )
             continue
@@ -636,13 +685,20 @@ def _merge_content_audit(
             }
         )
 
-    # 4. 顶层状态：无命中即通过（条目被复核闸门全部剔除时不再出现「0 条却不通过」）
-    merged_status: str = "不通过" if has_issue else "通过"
+    # 4. 顶层状态：有命中即不通过；仅有待确认项则待确认；否则通过
+    if has_issue:
+        merged_status: str = "不通过"
+    elif has_pending:
+        merged_status = "待确认"
+    else:
+        merged_status = "通过"
     result: Dict[str, Any] = {
         "label": CONTENT_MERGE_LABEL,
         "status": merged_status,
         "details": details,
     }
+    if merged_status == "待确认":
+        result["reason"] = "基础信息审核存在无法确认的审核项，需人工复核"
     return json.dumps(result, ensure_ascii=False), total_places
 
 
@@ -725,16 +781,36 @@ _STATUS_RANK: Dict[str, int] = {"通过": 0, "待确认": 1, "不合规": 2, "�
 
 
 def _worse_status(*statuses: str) -> str:
-    """多侧审核状态取最差：不通过 > 不合规 > 待确认 > 通过；全为空返回空串"""
+    """多侧审核状态取最差：不通过 > 待确认 > 通过；全为空返回空串
+
+    「不合规」为历史词表，对外统一归并为「不通过」（词表统一：待确认 / 不通过 / 通过）。
+    """
     valid = [item.strip() for item in statuses if isinstance(item, str) and item.strip()]
     if not valid:
         return ""
-    return max(valid, key=lambda item: _STATUS_RANK.get(item, 1))
+    worst: str = max(valid, key=lambda item: _STATUS_RANK.get(item, 1))
+    if worst == "不合规":
+        return "不通过"
+    if worst in ("需确认", "无法判定"):
+        return "待确认"
+    return worst
+
+
+_PENDING_SUB_STATUS: set = {"待确认", "需确认", "无法判定", "未执行", "跳过", "未比对", "未提供"}
+
+
+def _is_pending_status(value: Any) -> bool:
+    """判断状态文本是否为待确认语义（含历史别名）"""
+    return str(value or "").strip() in _PENDING_SUB_STATUS
 
 
 def _parse_std_audit(std_raw: str) -> Dict[str, Any]:
-    """解析报告侧标准有效性审核（rptStdAudit）：按 details 的 subStatus 判定，与原始记录标准一致性互不相关"""
+    """解析报告侧标准有效性审核（rptStdAudit）：按 details 的 subStatus 判定，与原始记录标准一致性互不相关
+
+    三态：subStatus=无效 → 不通过；subStatus=待确认（LIMS 无数据/无法判定）→ 待确认。
+    """
     issues: List[str] = []
+    pending: List[str] = []
 
     std_obj: Dict[str, Any] = {}
     if isinstance(std_raw, str) and std_raw.strip().startswith("{"):
@@ -751,30 +827,51 @@ def _parse_std_audit(std_raw: str) -> Dict[str, Any]:
         for row in details:
             if not isinstance(row, dict):
                 continue
-            if str(row.get("subStatus", "") or "").strip() != "无效":
-                continue
+            sub_status: str = str(row.get("subStatus", "") or "").strip()
             content: str = str(row.get("reviewContent", "") or "").strip()
             note: str = str(row.get("summary", "") or "").strip()
-            body: str = note or "标准有效性审核判定无效"
-            issues.append(f"{content}：{body}" if content else body)
+            if sub_status == "无效" or sub_status == "不通过":
+                body: str = note or "标准有效性审核判定无效"
+                issues.append(f"{content}：{body}" if content else body)
+            elif _is_pending_status(sub_status):
+                body = note or "无法确认标准有效性"
+                pending.append(f"{content}：{body}" if content else body)
     if not issues and std_status == "不通过":
         issues.append("标准有效性审核不通过（未提供无效明细）")
+    if not issues and not pending and _is_pending_status(std_status):
+        reason_text: str = str(std_obj.get("reason", "") or "").strip()
+        pending.append(reason_text or "标准有效性审核待确认（LIMS 未提供标准数据）")
 
-    overall: str = "；".join(issues) if issues else "标准均现行有效且适配检测项目"
+    if issues:
+        status_text = "不通过"
+    elif pending:
+        status_text = "待确认"
+    else:
+        status_text = "通过"
+    if status_text == "不通过":
+        overall: str = "；".join(issues)
+    elif status_text == "待确认":
+        overall = "；".join(pending) or "标准有效性审核待确认（LIMS 未提供标准数据）"
+    else:
+        overall = "标准均现行有效且适配检测项目"
     return {
-        "passed": not issues,
+        "passed": status_text == "通过",
         "issues": issues,
-        "status": "不通过" if issues else "通过",
+        "status": status_text,
         "overall_summary": overall,
-        "reason": "",
-        "pending": [],
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
         "checks": [],
     }
 
 
 def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
-    """解析原始记录检测标准一致性审核（originStdAudit）：与报告侧标准有效性审核互不相关，单独构成一个维度"""
+    """解析原始记录检测标准一致性审核（originStdAudit）：与报告侧标准有效性审核互不相关，单独构成一个维度
+
+    三态：subStatus=不一致 → 不通过；subStatus=待确认（原始记录未提取到/无法比对）→ 待确认。
+    """
     issues: List[str] = []
+    pending: List[str] = []
 
     rpt_obj: Dict[str, Any] = {}
     if isinstance(rpt_raw, str) and rpt_raw.strip().startswith("{"):
@@ -786,34 +883,55 @@ def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
             logger.warning("originStdAudit（原始记录检测标准一致性审核）非合法 JSON，忽略该维度结果")
 
     rpt_status: str = str(rpt_obj.get("status", "") or "").strip()
+    rpt_reason: str = str(rpt_obj.get("reason", "") or "").strip()
     rpt_details: Any = rpt_obj.get("details")
     added_issue: bool = False
+    added_pending: bool = False
     if isinstance(rpt_details, list):
         for row in rpt_details:
             if not isinstance(row, dict):
                 continue
-            if str(row.get("subStatus", "") or "").strip() != "不一致":
-                continue
+            sub_status: str = str(row.get("subStatus", "") or "").strip()
             note: str = str(row.get("summary", "") or "").strip()
             rpt_value: str = str(row.get("rptReviewValue", "") or "").strip()
             org_value: str = str(row.get("originReviewValue", "") or "").strip()
             file_name: str = str(row.get("fileName", "") or "").strip()
-            body: str = note or f"报告「{rpt_value}」与原始记录「{org_value}」检测依据标准不一致"
-            if file_name:
-                body = f"{file_name}｜{body}"
-            issues.append(body)
-            added_issue = True
+            if sub_status == "不一致":
+                body: str = note or f"报告「{rpt_value}」与原始记录「{org_value}」检测依据标准不一致"
+                if file_name:
+                    body = f"{file_name}｜{body}"
+                issues.append(body)
+                added_issue = True
+            elif _is_pending_status(sub_status):
+                body = note or f"报告「{rpt_value or '未提取'}」与原始记录「{org_value or '未提取'}」检测依据标准无法比对"
+                if file_name:
+                    body = f"{file_name}｜{body}"
+                pending.append(body)
+                added_pending = True
     if not added_issue and rpt_status == "不通过":
         issues.append("原始记录检测依据标准与报告不一致")
+    if not added_issue and not added_pending and _is_pending_status(rpt_status):
+        pending.append(rpt_reason or "原始记录检测依据标准无法比对，待确认")
 
-    overall: str = "；".join(issues) if issues else "原始记录检测依据标准与报告一致"
+    if issues:
+        status_text = "不通过"
+    elif pending:
+        status_text = "待确认"
+    else:
+        status_text = "通过"
+    if status_text == "不通过":
+        overall: str = "；".join(issues)
+    elif status_text == "待确认":
+        overall = "；".join(pending)
+    else:
+        overall = "原始记录检测依据标准与报告一致"
     return {
-        "passed": not issues,
+        "passed": status_text == "通过",
         "issues": issues,
-        "status": "不通过" if issues else "通过",
+        "status": status_text,
         "overall_summary": overall,
-        "reason": "",
-        "pending": [],
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
         "checks": [],
     }
 
@@ -834,6 +952,8 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
     dev_tag = str(dev_obj.get("label", "") or "仪器有效性审核").strip()
     dev_status = str(dev_obj.get("status", "") or "").strip()
+    if dev_status == "不合规":
+        dev_status = "不通过"
     raw_dev_details: Any = dev_obj.get("details")
     dev_detail_rows: List[Dict[str, Any]] = (
         [row for row in raw_dev_details if isinstance(row, dict)] if isinstance(raw_dev_details, list) else []
@@ -870,7 +990,12 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         if len(issues) == issues_before:
             # rptDevAudit 仅保留 label/status/details，无明细可引用时使用固定兜底文案
             issues.append(f"{dev_tag}｜仪器有效性审核不通过（未获取到可判定明细）")
-    elif dev_status in ("待确认", "需确认", "不合规"):
+    elif _is_pending_status(dev_status):
+        pending = True
+    elif dev_detail_rows and any(
+        not str(row.get("subStatus", "") or "").strip() for row in dev_detail_rows
+    ):
+        # B6：LIMS 未提供仪器检定状态的台次属于「无法审核」，判待确认
         pending = True
 
     rpt_obj: Dict[str, Any] = {}
@@ -884,6 +1009,8 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
 
     rpt_tag = str(rpt_obj.get("label", "") or "原始记录仪器一致性审核").strip()
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
+    if rpt_status == "不合规":
+        rpt_status = "不通过"
     # 新契约：fileItem.details[{index,rptReviewValue,originReviewValue,subStatus,summary}]
     # 已按文件折叠，明细按 fileIndex 顺序拼接并携带 fileName
     raw_details: Any = rpt_obj.get("details")
@@ -895,6 +1022,11 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
     diff_rows: List[Dict[str, Any]] = [
         row for row in detail_rows if str(row.get("subStatus", "") or "").strip() == "不一致"
     ]
+    pending_rows: List[Dict[str, Any]] = [
+        row for row in detail_rows if _is_pending_status(row.get("subStatus"))
+    ]
+    if pending_rows or _is_pending_status(rpt_status):
+        pending = True
     rpt_pass_summary: str = ""
     for row in diff_rows:
         summary_text: str = str(row.get("summary", "") or "").strip()
@@ -923,8 +1055,19 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
             reason_text = str(obj.get("reason", "") or obj.get("overall_summary", "") or obj.get("summary", "") or "").strip()
             tag = dev_tag if obj is dev_obj else rpt_tag
             text_tagged = f"{tag}｜{reason_text}"
-            if obj.get("status") in ("待确认", "需确认", "无法判定") and reason_text and text_tagged not in reasons:
+            if (_is_pending_status(obj.get("status")) or obj.get("status") in ("", None)) and reason_text and text_tagged not in reasons:
                 reasons.append(text_tagged)
+        if not reasons:
+            for row in pending_rows:
+                note: str = str(row.get("summary", "") or "").strip()
+                if note and note not in reasons:
+                    reasons.append(f"{rpt_tag}｜{note}")
+        if not reasons:
+            for row in dev_detail_rows:
+                if str(row.get("subStatus", "") or "").strip():
+                    continue
+                content: str = str(row.get("reviewContent", "") or "").strip() or "未知仪器"
+                reasons.append(f"{dev_tag}｜{content}：未取得检定状态，无法判定有效性")
         overall = "；".join(reasons) or "仪器设备审核无法确认（缺少原始记录仪器数据或 LIMS 检定信息），建议人工复核"
     else:
         status_text = "通过"
@@ -982,10 +1125,17 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
         details = [row for row in raw_details if isinstance(row, dict)]
 
     issues: List[str] = []
+    pending: List[str] = []
     failed_count: int = 0
     for row in details:
         sub_status = str(row.get("subStatus", "") or "").strip()
-        if sub_status == "通过":
+        if _is_pending_status(sub_status):
+            content_p: str = str(row.get("reviewContent", "") or "").strip()
+            summary_p: str = str(row.get("summary", "") or "").strip()
+            pending.append(f"{content_p}：{summary_p}" if content_p and summary_p else (summary_p or content_p or "日期逻辑无法判定，待确认"))
+            continue
+        if sub_status != "不通过":
+            # B4：输入缺失导致规则无法执行时静默跳过并按通过处理
             continue
         failed_count += 1
         content = str(row.get("reviewContent", "") or "").strip()
@@ -995,13 +1145,19 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
         issues.append(f"{content}：{detail}" if content else detail)
 
     status_text = str(payload.get("status", "") or "").strip()
+    if _is_pending_status(status_text):
+        status_text = "待确认"
+    elif status_text == "不合规":
+        status_text = "不通过"
     if not status_text:
-        status_text = "不通过" if issues else ("未执行" if not payload else "通过")
-    if status_text in ("无法判定", "待确认"):
+        status_text = "不通过" if issues else ("通过" if payload else "待确认")
+    if not issues and pending:
         status_text = "待确认"
 
     # 新格式已不含 tsummary，整体说明按 details 聚合生成
-    if details:
+    if status_text == "待确认":
+        overall = "；".join(pending) or "日期逻辑审核未执行或无法判定，待人工确认"
+    elif details:
         if failed_count:
             overall = f"共审核 {len(details)} 项日期逻辑，不通过 {failed_count} 项：" + "；".join(issues)
         else:
@@ -1009,13 +1165,15 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     elif payload:
         overall = "无可比日期组合，本次不进行日期逻辑审核"
     else:
-        overall = "日期逻辑审核未执行"
+        overall = "日期逻辑审核未执行，待人工确认"
 
     return {
         "passed": status_text == "通过",
         "issues": issues,
         "status": status_text,
         "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
         "checks": details,
     }
 
@@ -1038,6 +1196,7 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
         return {}
 
     issues: List[str] = []
+    pending: List[str] = []
     checks: List[Dict[str, Any]] = []
     file_items: Any = payload.get("fileItem")
     if isinstance(file_items, list):
@@ -1053,6 +1212,10 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
                     continue
                 sub_status: str = str(detail.get("subStatus", "") or "").strip()
                 if sub_status and sub_status != "不通过":
+                    if _is_pending_status(sub_status):
+                        content_p: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
+                        summary_p: str = str(detail.get("summary", "") or "").strip()
+                        pending.append(f"{prefix}{content_p}：{summary_p}" if summary_p else f"{prefix}{content_p}：待确认")
                     continue
                 content: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
                 value: str = str(detail.get("reviewValue", "") or "").strip()
@@ -1063,17 +1226,28 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
                 checks.append(detail)
 
     status_text: str = str(payload.get("status", "") or "").strip()
+    if _is_pending_status(status_text):
+        status_text = "待确认"
+    elif status_text == "不合规":
+        status_text = "不通过"
     if not status_text:
         status_text = "不通过" if issues else "通过"
-    if status_text in ("无法判定", "待确认"):
+    if not issues and pending:
         status_text = "待确认"
-    overall: str = "；".join(issues) if issues else "原始记录日期逻辑审核已完成"
+    if status_text == "待确认":
+        overall: str = "；".join(pending) or "原始记录日期逻辑审核无法判定，待人工确认"
+    elif issues:
+        overall = "；".join(issues)
+    else:
+        overall = "原始记录日期逻辑审核已完成"
 
     return {
         "passed": status_text == "通过",
         "issues": issues,
         "status": status_text,
         "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
         "checks": checks,
     }
 
@@ -1148,9 +1322,18 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
 
     fail_items: List[Dict[str, Any]] = []
     issues: List[str] = []
+    pending: List[str] = []
     seen_content: set = set()
     for item in sorted(items, key=_result_item_index):
         sub_status: str = str(item.get("subStatus", "") or "").strip()
+        if _is_pending_status(sub_status):
+            content_p: str = str(item.get("reviewContent", "") or "").strip() or "检测结果"
+            summary_p: str = str(item.get("summary", "") or "").strip()
+            if content_p in seen_content:
+                continue
+            seen_content.add(content_p)
+            pending.append(f"{content_p}：{summary_p}" if summary_p else f"{content_p}：结果无法比对，待确认")
+            continue
         if sub_status and "不通过" not in sub_status and "不符合" not in sub_status and "不一致" not in sub_status:
             continue
         content: str = str(item.get("reviewContent", "") or "").strip() or "检测结果"
@@ -1161,16 +1344,22 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
         issues.append(_result_issue_text(item))
 
     status_text: str = str(payload.get("status", "") or "").strip()
-    if status_text not in ("通过", "不通过", "待确认", "不合规"):
-        status_text = "不通过" if issues else "通过"
+    if status_text == "不合规":
+        status_text = "不通过"
+    if _is_pending_status(status_text):
+        status_text = "待确认"
+    if status_text not in ("通过", "不通过", "待确认"):
+        status_text = "不通过" if issues else ("待确认" if pending else "通过")
     if issues and status_text == "通过":
         status_text = "不通过"
-    # 结论不通过但明细缺失：补一条可见原因，避免「不通过却无问题条目」
-    if status_text in ("不通过", "不合规") and not issues:
+    if status_text == "不通过" and not issues:
         issues.append("检测结果一致性审核未通过（明细缺失）")
+    if status_text == "待确认" and not pending:
+        reason_text: str = str(payload.get("reason", "") or "").strip()
+        pending.append(reason_text or "检测结果一致性审核无法比对，待确认")
 
     overall: str
-    if issues:
+    if status_text == "不通过":
         samples: List[str] = []
         for item in fail_items:
             content: str = str(item.get("reviewContent", "") or "").strip()
@@ -1180,22 +1369,26 @@ def _parse_result_audit(raw: Any) -> Dict[str, Any]:
         overall = f"检测结果一致性审核不通过：共 {len(issues)} 项不一致"
         if samples:
             overall = f"{overall}（涉及 {len(samples)} 个样品）"
+    elif status_text == "待确认":
+        overall = "；".join(pending)
     else:
         overall = "检测结果与原始记录一致"
     return {
-        "passed": not issues and status_text == "通过",
+        "passed": status_text == "通过",
         "status": status_text,
         "issues": issues,
         "items": fail_items,
         "place_count": len(issues),
         "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
     }
 
 
 def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[str, Any]:
     """解析三方交叉比对审核 JSON（新契约：status + details；兼容旧契约：status + matched + comparisons）
     新契约下 details[{reviewContent,rptReviewValue,originReviewValue,entrustReviewValue,subStatus,summary}]
-    只按 subStatus=不一致 取问题，结论只有 通过 / 不通过（待确认已归一为通过）
+    只按 subStatus=不一致 取问题，subStatus=待确认 进待确认清单；结论三态 通过/不通过/待确认
     """
     if isinstance(raw, dict):
         payload: Dict[str, Any] = raw
@@ -1216,28 +1409,49 @@ def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[st
     if isinstance(details, list):
         detail_items: List[Dict[str, Any]] = [item for item in details if isinstance(item, dict)]
         issues: List[str] = []
+        pending: List[str] = []
         for item in detail_items:
-            if str(item.get("subStatus", "") or "").strip() != "不一致":
-                continue
+            sub_status: str = str(item.get("subStatus", "") or "").strip()
             content = str(item.get("reviewContent", "") or "").strip()
             summary = str(item.get("summary", "") or "").strip()
-            if content and summary:
-                issues.append(f"{content}：{summary}")
-            elif summary or content:
-                issues.append(summary or content)
+            if sub_status == "不一致" or sub_status == "不通过":
+                if content and summary:
+                    issues.append(f"{content}：{summary}")
+                elif summary or content:
+                    issues.append(summary or content)
+            elif _is_pending_status(sub_status):
+                if content and summary:
+                    pending.append(f"{content}：{summary}")
+                elif summary or content:
+                    pending.append(summary or content)
         status_text = str(payload.get("status", "") or "").strip()
-        if status_text not in ("通过", "不通过"):
-            status_text = "不通过" if issues else "通过"
-        overall = "；".join(issues) if issues else "三方关键信息一致性审核已完成"
+        if status_text == "不合规":
+            status_text = "不通过"
+        if _is_pending_status(status_text):
+            status_text = "待确认"
+        if status_text not in ("通过", "不通过", "待确认"):
+            status_text = "不通过" if issues else ("待确认" if pending else "通过")
         if issues and status_text == "通过":
             status_text = "不通过"
+        if status_text == "待确认" and not pending:
+            reason_text: str = str(payload.get("reason", "") or "").strip()
+            pending.append(reason_text or "三方关键信息无法比对，待确认")
+        if issues:
+            status_text = "不通过"
+        if status_text == "不通过":
+            overall = "；".join(issues)
+        elif status_text == "待确认":
+            overall = "；".join(pending)
+        else:
+            overall = "三方关键信息一致性审核已完成"
         return {
-            "passed": status_text == "通过" and not issues,
+            "passed": status_text == "通过",
             "issues": issues,
             "status": status_text,
-            "matched": "不一致" if issues else "一致",
+            "matched": "不一致" if issues else ("待确认" if status_text == "待确认" else "一致"),
             "overall_summary": overall,
-            "reason": "",
+            "reason": overall if status_text == "待确认" else "",
+            "pending": pending,
             "details": detail_items,
             "comparisons": [],
         }
@@ -1248,22 +1462,37 @@ def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[st
     )
 
     issues: List[str] = []
+    pending_old: List[str] = []
     for item in items:
         item_status = str(item.get("status", "") or "").strip()
-        if item_status not in ("不一致", "不通过"):
-            continue
         dimension = str(item.get("dimension", "") or "").strip()
         summary = str(item.get("summary", "") or "").strip()
-        if dimension and summary:
-            issues.append(f"{dimension}：{summary}")
-        elif summary or dimension:
-            issues.append(summary or dimension)
+        text: str = f"{dimension}：{summary}" if dimension and summary else (summary or dimension)
+        if item_status in ("不一致", "不通过", "不合规"):
+            if text:
+                issues.append(text)
+        elif _is_pending_status(item_status):
+            if text:
+                pending_old.append(text)
 
     status_text = str(payload.get("status", "") or "").strip()
-    if status_text not in ("通过", "不通过", "待确认", "不合规"):
-        status_text = "不通过" if issues else ("待确认" if items else "通过")
+    if status_text == "不合规":
+        status_text = "不通过"
+    if _is_pending_status(status_text):
+        status_text = "待确认"
+    if status_text not in ("通过", "不通过", "待确认"):
+        status_text = "不通过" if issues else ("待确认" if pending_old else "通过")
+    if issues:
+        status_text = "不通过"
+    elif status_text == "待确认" and not pending_old:
+        reason_old: str = str(payload.get("reason", "") or "").strip()
+        pending_old.append(reason_old or "三方关键信息无法比对，待确认")
 
     matched = str(payload.get("matched", "") or "").strip()
+    if matched == "不合规":
+        matched = "不一致"
+    if _is_pending_status(matched):
+        matched = "待确认"
     overall = str(payload.get("summary", "") or "").strip()
     if not issues and status_text in ("不通过", "不合规"):
         if overall:
@@ -1271,63 +1500,80 @@ def _parse_crosscheck_audit(raw: Any, label: str = "一致性审核") -> Dict[st
         elif matched:
             issues.append(matched)
     if not overall:
-        overall = "；".join(issues) if issues else "三方关键信息一致性审核已完成"
+        if issues:
+            overall = "；".join(issues)
+        elif status_text == "待确认":
+            overall = "；".join(pending_old)
+        else:
+            overall = "三方关键信息一致性审核已完成"
 
     return {
         "passed": status_text == "通过" and not issues,
         "issues": issues,
         "status": status_text,
-        "matched": matched,
+        "matched": matched if matched else ("不一致" if issues else ("待确认" if status_text == "待确认" else "一致")),
         "overall_summary": overall,
-        "reason": str(payload.get("reason", "") or "").strip(),
+        "reason": overall if status_text == "待确认" else str(payload.get("reason", "") or "").strip(),
+        "pending": pending_old,
         "comparisons": items,
     }
 
 
 def _dim_status(result: Dict[str, Any]) -> str:
-    """子维度展示状态：通过 / 不通过 / 跳过 / 待确认 / 未执行"""
+    """子维度展示状态：通过 / 不通过 / 待确认
+
+    三态口径：跳过（skipped）与未执行（有效性短路置空结论）统一并入「待确认」，
+    不再单独展示「跳过 / 未执行」，避免人工复核遗漏。
+    """
     if not isinstance(result, dict) or not result:
-        return "未执行"
-    if result.get("skipped") is True:
-        return "跳过"
-    # 未完成比对（状态为空字符串，如 LIMS 无封面数据）：展示为空结论，不当成通过/不通过
-    if result.get("uncompared") is True:
-        return ""
+        return "待确认"
     issues = _extract_issues(result)
     if issues:
         return "通过" if result.get("passed") is True else "不通过"
+    if result.get("skipped") is True:
+        return "待确认"
+    # 未完成比对（状态为空字符串，如 LIMS 无封面数据）→ 待确认
+    if result.get("uncompared") is True:
+        return "待确认"
     status_raw = str(result.get("status", "") or "").strip()
-    # 未执行（有效性短路置空结论：status 为空且无问题明细）：展示「未执行」，不计通过/不通过/待确认
+    # 未执行（有效性短路置空结论：status 为空且无问题明细）→ 待确认
     if not status_raw:
-        return "未执行"
-    if status_raw == "待确认":
+        return "待确认"
+    if status_raw == "不合规":
+        return "不通过"
+    if _is_pending_status(status_raw):
         return "待确认"
     if status_raw == "不通过":
         return "不通过"
     checks = result.get("checks", [])
     if isinstance(checks, list):
         for c in checks:
-            if isinstance(c, dict) and str(c.get("status", "") or "").strip() == "待确认":
+            if isinstance(c, dict) and _is_pending_status(c.get("status")):
                 return "待确认"
     if result.get("passed") is False:
-        return "不通过"
+        return "待确认"
     return "通过"
 
 
 def _pending_list(result: Dict[str, Any], issues: List[str]) -> List[str]:
-    """待确认清单：显式 pending 列表 + 非终态结论的维度摘要（不计入问题数）"""
+    """待确认清单：显式 pending 列表 + 跳过/未执行/非终态结论的维度摘要（不计入问题数）"""
     if not isinstance(result, dict) or not result:
-        return []
-    # 跳过维度（如入参声明无封面）：不计入待确认，避免把整类审核拉成「需确认」
-    if result.get("skipped") is True:
-        return []
+        return ["该维度未执行审核，待人工确认"]
     pending: List[str] = []
     raw_pending = result.get("pending", [])
     if isinstance(raw_pending, list):
         pending.extend([str(item).strip() for item in raw_pending if str(item).strip()])
+    summary_text = str(result.get("overall_summary") or result.get("tsummary") or "").strip()
+    # 跳过维度（如入参声明无封面/委托单无效）：按待确认展示并计入待确认项
+    if result.get("skipped") is True:
+        skip_text = str(result.get("skippedReason", "") or "").strip()
+        pending.append(summary_text or skip_text or "该维度已跳过审核，待人工确认")
+        return pending
     status = str(result.get("status", "") or "").strip()
+    if not status and not issues and not pending:
+        pending.append(summary_text or "该维度未执行审核，待人工确认")
+        return pending
     if result.get("passed") is not True and not issues and not pending and status in PENDING_STATUSES:
-        summary_text = str(result.get("overall_summary") or result.get("tsummary") or "").strip()
         pending.append(summary_text or f"该维度结论为{status}，需人工复核")
     return pending
 
@@ -1348,28 +1594,41 @@ def _parse_judg_audit(raw: Any) -> Dict[str, Any]:
 
 
 def _judg_dim_parts(payload: Dict[str, Any]) -> Tuple[List[str], List[str], str]:
-    """判定依据审核派生：问题清单 / 待确认项 / 子维度状态（结论已二值化，无待确认）"""
+    """判定依据审核派生：问题清单 / 待确认项 / 子维度状态（三态：通过 / 不通过 / 待确认）"""
     if not payload:
         return [], [], ""
     status: str = str(payload.get("status", "") or "").strip()
     issues: List[str] = []
+    pending: List[str] = []
     details = payload.get("details")
     if isinstance(details, list):
         for row in details:
             if not isinstance(row, dict):
                 continue
-            if str(row.get("subStatus", "") or "").strip() != "不一致":
+            sub_status: str = str(row.get("subStatus", "") or "").strip()
+            if sub_status != "不一致" and not _is_pending_status(sub_status):
                 continue
             summary = str(row.get("summary", "") or "").strip()
             rpt_value = str(row.get("rptReviewValue", "") or "").strip()
             org_value = str(row.get("originReviewValue", "") or "").strip()
             file_name = str(row.get("fileName", "") or "").strip()
-            body = summary or f"报告「{rpt_value}」与原始记录「{org_value}」判定依据标准不一致"
+            if sub_status == "不一致":
+                body = summary or f"报告「{rpt_value}」与原始记录「{org_value}」判定依据标准不一致"
+            else:
+                body = summary or f"报告「{rpt_value or '未提取'}」与原始记录「{org_value or '未提取'}」判定依据标准无法比对"
             if file_name:
                 body = f"{file_name}｜{body}"
-            issues.append(f"判定依据：{body}")
+            if sub_status == "不一致":
+                issues.append(f"判定依据：{body}")
+            else:
+                pending.append(f"判定依据：{body}")
     if issues or status == "不通过":
-        return issues or ["判定依据：原始记录判定依据标准与报告不一致"], [], "不通过"
+        return issues or ["判定依据：原始记录判定依据标准与报告不一致"], pending, "不通过"
+    if pending or _is_pending_status(status):
+        if not pending:
+            reason_text: str = str(payload.get("reason", "") or "").strip()
+            pending.append(reason_text or "判定依据：无法比对，待确认")
+        return [], pending, "待确认"
     if status == "通过":
         return [], [], "通过"
     return [], [], ""
@@ -1463,9 +1722,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             "passed": cover_status == "通过",
             "status": cover_status,
             "issues": cover_issues,
-            "pending": [],
-            # 未完成比对（LIMS 无封面数据 / 报告未抽到封面字段）：状态为空字符串，不计问题
-            "uncompared": cover_status == "",
+            "pending": [] if cover_status != "待确认" else ["封面字段无法比对（LIMS 未取到封面数据或报告未抽到封面字段），待确认"],
+            # 未完成比对（LIMS 无封面数据 / 报告未抽到封面字段）：待确认，不计问题
+            "uncompared": cover_status == "待确认",
         }
 
     # 文档内容格式审核结果（原始记录侧 + 报告侧）：派生问题清单
@@ -1578,22 +1837,22 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             cat_summaries[cat_name]["passed"] = False
             cat_summaries[cat_name]["status"] = "不通过"
         elif dim_pending and cat_summaries[cat_name]["status"] == "通过":
-            cat_summaries[cat_name]["status"] = "需确认"
+            cat_summaries[cat_name]["status"] = "待确认"
 
         # 存储到全局 sub_details
         sub_details_all[dim_name] = dim_result
 
     failed_cats = [name for name, s in cat_summaries.items() if s["status"] == "不通过"]
-    pending_cats = [name for name, s in cat_summaries.items() if s["status"] == "需确认"]
+    pending_cats = [name for name, s in cat_summaries.items() if s["status"] == "待确认"]
     all_passed = not failed_cats and not pending_cats
-    # 因资料无效（报告无效 / 原始记录无效）被有效性短路改写成空结论的维度
+    # 因资料无效（报告无效 / 原始记录无效）被有效性短路改写成空结论的维度（统一按待确认展示）
     dim_names_all: List[str] = list(sub_details_all.keys())
-    not_run_dims: List[str] = [name for name in dim_names_all if _dim_status(sub_details_all[name]) == "未执行"]
+    not_run_dims: List[str] = [name for name in dim_names_all if _dim_status(sub_details_all[name]) == "待确认"]
     invalid_reason: str = _invalid_reason(state.InvalidRpt, state.InvalidOrigin)
     if failed_cats:
         conclusion = "存在不通过项，需整改后重新审核"
     elif pending_cats:
-        conclusion = "存在需人工确认项，请复核后出具结论"
+        conclusion = "存在待确认项，需人工复核后出具结论"
     else:
         conclusion = "四类审核全部通过"
 
@@ -1625,32 +1884,30 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     issue_classes = content_classes + other_issues + result_classes
     issue_places = content_places + other_issues + result_places
 
-    if pending_items and failed_cats:
+    # 资料无效导致维度被有效性短路：不得对外呈现「全部通过」，统一按待确认展示
+    rpt_unusable: bool = is_rpt_broken(state.InvalidRpt)
+    if rpt_unusable:
         total_result = (
-            f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
-            f"另有 {len(pending_items)} 项待确认）"
+            f"审核未执行（{invalid_reason or '报告不可用'}），"
+            f"共 {issue_classes} 类问题、合计 {issue_places} 处，{len(pending_items)} 项待确认"
         )
     elif failed_cats:
-        total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
+        total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处"
+        total_result = (
+            f"{total_result}，另有 {len(pending_items)} 项待确认）"
+            if pending_items
+            else f"{total_result}）"
+        )
     elif pending_cats:
         total_result = (
-            f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处，"
-            f"{len(pending_items)} 项待确认）"
+            f"{conclusion}（{len(pending_items)} 项待确认，"
+            f"共 {issue_classes} 类问题、合计 {issue_places} 处）"
         )
     else:
         total_result = f"{conclusion}（共 {issue_classes} 类问题、合计 {issue_places} 处）"
 
-    # 资料无效导致维度被有效性短路：不得对外呈现「全部通过」，需显式说明未执行范围
-    rpt_unusable: bool = is_rpt_broken(state.InvalidRpt)
-    if all_passed:
-        if rpt_unusable:
-            # 报告不可用 → 报告侧及依赖报告的维度整体未执行，结论不能出现「全部通过」
-            total_result = (
-                f"未执行审核（{invalid_reason or '报告不可用'}，"
-                f"共 {issue_classes} 类问题、合计 {issue_places} 处）"
-            )
-        elif invalid_reason and not_run_dims:
-            total_result = f"{total_result[:-1]}，部分维度因{invalid_reason}未执行）"
+    if not rpt_unusable and invalid_reason and not_run_dims:
+        total_result = f"{total_result[:-1]}，部分维度因{invalid_reason}无法审核，已标记待确认）"
 
     if number_conflict_notice:
         total_result = f"{total_result}；{number_conflict_notice}"

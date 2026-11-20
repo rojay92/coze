@@ -50,8 +50,10 @@ logger = logging.getLogger(__name__)
 
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
+_STATUS_PENDING: str = "待确认"
 _SUB_SAME: str = "一致"
 _SUB_DIFF: str = "不一致"
+_SUB_PENDING: str = "待确认"
 
 _LABEL_STD: str = "原始记录检测标准一致性审核"
 _LABEL_JUDG: str = "原始记录判定标准一致性审核"
@@ -273,6 +275,16 @@ def _same_row(rpt_value: str, origin_value: str, summary: str) -> _Row:
     }
 
 
+def _pending_row(rpt_value: str, origin_value: str, summary: str) -> _Row:
+    """构造一条待确认明细（数据缺失/空白导致无法比对）"""
+    return {
+        "rptReviewValue": rpt_value,
+        "originReviewValue": origin_value,
+        "subStatus": _SUB_PENDING,
+        "summary": summary,
+    }
+
+
 def _with_index(rows: List[_Row]) -> List[_Row]:
     """补 1 起始的序号"""
     indexed: List[_Row] = []
@@ -284,11 +296,14 @@ def _with_index(rows: List[_Row]) -> List[_Row]:
 
 
 def _item_status(details: List[_Row]) -> str:
-    """明细里只要有一条不一致，该份文件即不通过"""
+    """该份文件结论：任一不一致 → 不通过；否则任一待确认 → 待确认；否则通过"""
+    has_pending: bool = False
     for row in details:
         if row.get("subStatus") == _SUB_DIFF:
             return _STATUS_FAIL
-    return _STATUS_PASS
+        if row.get("subStatus") == _SUB_PENDING:
+            has_pending = True
+    return _STATUS_PENDING if has_pending else _STATUS_PASS
 
 
 def _file_item(details: List[_Row]) -> _Row:
@@ -344,14 +359,14 @@ def _audit_rows(org_items: List[_Basis], index: _Index, unit: str) -> List[_Row]
                 )
                 continue
             rows.append(
-                _diff_row("", label, f"原始记录引用了「{label}」，报告中未标注该{unit}")
+                _pending_row("", label, f"原始记录引用了「{label}」，报告中未标注该{unit}，无法比对，请人工确认")
             )
             continue
         # 无标准号：只按名称比对
         if _name_hits(by_name, aliases):
             continue
         rows.append(
-            _diff_row("", label, f"原始记录引用了「{label}」（未写标准号），报告中未登记该标准")
+            _pending_row("", label, f"原始记录引用了「{label}」（未写标准号），报告中未登记该标准，无法比对，请人工确认")
         )
     return rows
 
@@ -390,22 +405,23 @@ def _std_payload(rpt_items: List[_Basis], file_data: Dict[str, Any]) -> _Row:
     org_items: List[_Basis] = _dedupe_in_file(_basis_list(file_data.get("detectionStandards")))
     if not org_items:
         if not rpt_items:
-            return _file_item(
-                _note_details("报告与该份原始记录均未解析出检测依据标准文本，未完成比对，按一致处理")
-            )
+            # B2：两侧均无检测依据栏位 → 不进行比对，不产出明细
+            return _file_item([])
         if _field_state(file_data, "detectionStandards") == STATE_VALUE:
+            # B2：原文含栏位但未抽到标准值 → 无法比对，待确认
             return _file_item(
-                _note_details(
-                    "该份原始记录原文含检测依据栏位但未抽取到标准，未完成比对，按通过处理，建议人工复核",
-                    _labels_of(rpt_items),
+                _with_index(
+                    [
+                        _pending_row(
+                            _labels_of(rpt_items),
+                            "",
+                            "该份原始记录原文含检测依据栏位但未抽取到标准，无法比对，待人工确认",
+                        )
+                    ]
                 )
             )
-        return _file_item(
-            _note_details(
-                "该份原始记录未标注检测依据，未进行检测依据一致性比对，按通过处理",
-                _labels_of(rpt_items),
-            )
-        )
+        # B2：无该栏位或占位符 → 不进行比对
+        return _file_item([])
     return _file_item(_compare_details(org_items, rpt_items, "检测依据"))
 
 
@@ -418,22 +434,15 @@ def _judg_compare(
     """单份文件的判定依据审核核心（含栏位三态）"""
     if org_items:
         if rpt_state == JUDG_STATE_ABSENT:
-            rows: List[_Row] = [
-                _diff_row(
-                    "",
-                    str(item.get("label") or ""),
-                    f"该份原始记录引用判定依据「{item.get('label') or ''}」，"
-                    f"报告未标注「判定依据」栏（或栏内为占位符），判为不一致",
-                )
-                for item in org_items
-            ]
-            return _file_item(_with_index(rows))
+            # B3：报告侧无「判定依据」栏（单侧多出）→ 不判定、不出明细
+            return _file_item([])
         if rpt_state == JUDG_STATE_EMPTY:
+            # B2：报告侧有栏位但未填写 → 无法比对，待确认
             rows = [
-                _diff_row(
+                _pending_row(
                     "",
                     str(item.get("label") or ""),
-                    f"报告「判定依据」栏存在但未填写，该份原始记录引用「{item.get('label') or ''}」，判为不一致",
+                    f"报告「判定依据」栏存在但未填写，该份原始记录引用「{item.get('label') or ''}」，无法比对，待人工确认",
                 )
                 for item in org_items
             ]
@@ -441,28 +450,35 @@ def _judg_compare(
         return _file_item(_compare_details(org_items, rpt_items, "判定依据"))
 
     if org_state == JUDG_STATE_EMPTY and rpt_items:
+        # B2：原始记录有栏位但未填写 → 无法比对，待确认
         rows = [
-            _diff_row(
+            _pending_row(
                 str(item.get("label") or ""),
                 "",
-                f"该份原始记录「判定依据」栏存在但未填写，报告引用「{item.get('label') or ''}」，判为不一致",
+                f"该份原始记录「判定依据」栏存在但未填写，报告引用「{item.get('label') or ''}」，无法比对，待人工确认",
             )
             for item in rpt_items
         ]
         return _file_item(_with_index(rows))
 
     if not rpt_items:
-        return _file_item(
-            _note_details("报告与该份原始记录均没有判定依据内容，未完成比对，按一致处理")
-        )
+        # B2：两侧均无判定依据内容 → 不进行比对
+        return _file_item([])
     if org_state == JUDG_STATE_ABSENT:
-        return _file_item(
-            _note_details(
-                "该份原始记录未标注「判定依据」（或栏内为占位符），视为没有判定依据，不进行一致性比对",
-                _labels_of(rpt_items),
-            )
+        # B2：原始记录无该栏位或为占位符 → 不进行比对
+        return _file_item([])
+    # B2：原始记录有栏位但未填写 → 无法比对，待确认
+    return _file_item(
+        _with_index(
+            [
+                _pending_row(
+                    _labels_of(rpt_items),
+                    "",
+                    "该份原始记录「判定依据」栏未填写，无法比对，待人工确认",
+                )
+            ]
         )
-    return _file_item(_note_details("该份原始记录未填写判定依据，按通过处理", _labels_of(rpt_items)))
+    )
 
 
 def _judg_payload(
@@ -532,10 +548,10 @@ def rpt_standard_audit_node(
     if not origin_items:
         return RptStandardAuditOutput(
             originStdAudit=build_grouped_result(
-                _LABEL_STD, [], default_status=_STATUS_PASS
+                _LABEL_STD, [], default_status=_STATUS_PENDING
             ),
             originJudgAudit=build_grouped_result(
-                _LABEL_JUDG, [], default_status=_STATUS_PASS
+                _LABEL_JUDG, [], default_status=_STATUS_PENDING
             ),
         )
 
@@ -566,9 +582,9 @@ def rpt_standard_audit_node(
 
     return RptStandardAuditOutput(
         originStdAudit=build_grouped_result(
-            _LABEL_STD, std_results, default_status=_STATUS_PASS
+            _LABEL_STD, std_results, default_status=_STATUS_PENDING
         ),
         originJudgAudit=build_grouped_result(
-            _LABEL_JUDG, judg_results, default_status=_STATUS_PASS
+            _LABEL_JUDG, judg_results, default_status=_STATUS_PENDING
         ),
     )

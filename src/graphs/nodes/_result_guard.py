@@ -2,13 +2,13 @@
 
 与其它审核结果不同，本结果的 `details` **只保留 subStatus=不通过 的条目**（该维度在
 「明细输出策略登记表」中登记为唯一限制项，目的是防止前端 / checkpoint 撑爆），且契约只允许
-`status=通过/不通过`，因此单独实现复核（不改动审核节点本身）：
+`status=通过/不通过/待确认`，因此单独实现复核（不改动审核节点本身）：
 
 1. **数值实际一致 → 移除**：条目被判不通过，但报告侧与原始记录侧数值实际相等（容差内）时，
    该不通过项不成立，直接剔除；
 2. **缺原文证据 → 移除**：报告侧数值必须在报告全文中出现、原始记录侧数值必须在原始记录全文中出现
    （原始记录取值带「（文件名）」括注，取数值前先剥离），取不到证据的条目不成立，直接剔除；
-3. **状态重算并规范化**：剔除后按剩余条目重算 status（仍有不通过项 → 不通过，否则通过），
+3. **状态重算并规范化**：剔除后按剩余条目重算 status（仍有不通过项 → 不通过；无不合格但存在待确认 → 待确认；否则通过），
    并重新连续编号；即使没有任何修正动作也返回规范化结构，不回吐原始串，
    保持契约不变（label + status + details，无顶层 summary）。
 """
@@ -87,6 +87,17 @@ def _is_fail(item: Dict[str, Any]) -> bool:
     return True
 
 
+def _is_pending(item: Dict[str, Any]) -> bool:
+    """条目是否为待确认（数据缺失无法比对，需保留在明细中供人工复核）"""
+    sub_status: str = str(item.get("subStatus", "") or "").strip()
+    if sub_status:
+        return ("待确认" in sub_status) or ("需确认" in sub_status)
+    match_value: Any = item.get("match")
+    if isinstance(match_value, str):
+        return match_value.strip() in ("待确认", "需确认", "人工复核")
+    return False
+
+
 def _numeric_equal(rpt_value: Any, origin_value: Any) -> bool:
     """两侧取值中是否存在容差内相等的数值（原始记录多值时任一命中即视为一致）"""
     rpt_numbers: List[float] = _value_numbers(rpt_value)
@@ -136,8 +147,14 @@ def guard_result_audit_json(
         rpt_value: Any = current.get("rptReviewValue", "")
         org_value: Any = current.get("originReviewValue", "")
 
+        if _is_pending(current) and not _is_fail(current):
+            # 待确认条目（数据缺失无法比对）必须保留在明细中供人工复核，不做假阳性校验
+            kept.append(current)
+            stats["kept"] += 1
+            continue
+
         if not _is_fail(current):
-            # rptDataAudit 的明细输出策略登记为「仅保留不通过项」（防止前端/checkpoint 撑爆），
+            # rptDataAudit 的明细输出策略登记为「仅保留不通过/待确认项」（防止前端/checkpoint 撑爆），
             # 通过项按策略过滤，不计入假阳性（stats.filtered 单独留痕）
             stats["filtered"] += 1
             continue
@@ -195,7 +212,14 @@ def guard_result_audit_json(
     # 直接回吐原始串会导致 index 不连续、键缺失、status 与 details 不一致。
     # 例外：空 status 是有效性短路的「未执行」空结论，保持原样不参与重算
     if str(payload.get("status", "") or "").strip():
-        status: str = "不通过" if kept else "通过"
+        has_fail: bool = any(_is_fail(item) for item in kept)
+        has_pending: bool = any(_is_pending(item) for item in kept)
+        if has_fail:
+            status = "不通过"
+        elif has_pending or str(payload.get("status", "") or "").strip() == "待确认":
+            status = "待确认"
+        else:
+            status = "通过"
     else:
         status = ""
     # 剔除条目后重编 index，保持「从 1 开始连续」的契约

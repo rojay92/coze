@@ -142,24 +142,27 @@ def _audit_single(
         or ("无效原始记录" in overall)
     )
     status = _normalize_status(raw_status, bool(items))
-    # 条目级"待确认/无法判定"统一降级为通过（避免以不确定为由判不通过）
-    if status == STATUS_PENDING:
-        status = STATUS_PASS
+    # 不合规统一归并为不通过（对外不再出现「不合规」）
+    if status == STATUS_INVALID:
+        status = STATUS_FAIL
     if invalid_file:
-        status = STATUS_PASS
+        # 无效原始记录文件缺少检测数据，本份无法审核 → 待确认（有效性标记仍由 InvalidOrigin 承载）
+        status = STATUS_PENDING
         items = []
         logger.info(
-            "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据），结论按通过处理",
+            "第 %d 份原始记录判定为无效原始记录文件（缺少检测数据），本份审核结论判待确认",
             record.fileIndex,
         )
-    if not items:
+    elif not items:
         # 不通过条目被全部剔除（或本就为空）时，结论不得仍为不通过
-        status = STATUS_PASS
-    if status == STATUS_PASS and any(
-        str(row.get("subStatus", "")) == STATUS_FAIL
-        for row in to_payload(items, status, _LABEL).get("details", [])
-    ):
+        status = STATUS_PASS if status != STATUS_PENDING else STATUS_PENDING
+    payload_details: List[Dict[str, Any]] = to_payload(items, status, _LABEL).get("details", [])
+    if any(str(row.get("subStatus", "")) == STATUS_FAIL for row in payload_details):
         status = STATUS_FAIL
+    elif status == STATUS_PASS and any(
+        str(row.get("subStatus", "")) == STATUS_PENDING for row in payload_details
+    ):
+        status = STATUS_PENDING
     return status, items, invalid_file
 
 
@@ -170,7 +173,7 @@ def origin_format_audit_node(
 ) -> OriginFormatAuditOutput:
     """
     title: 原始记录内容格式审核
-    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（不再判不合规，该份结论按通过处理）；没有原始记录时 originContextAudit 输出空、InvalidOrigin 输出 {"status":"1","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrigin 为 {"status":"0","message":"正常","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"0"|"1","itemMessage":""|"原始记录无效"}]}，顶层 status=0 表示已获取到文件（无论里面有没有有效文件），文件有效性只看子项 itemStatus（0=正常 / 1=无效），全部无效同样是 status=0 + 全部 itemStatus=1。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过","summary":说明}]}]}）
+    desc: 对 originTexts 中的每一份原始记录文件分别单独审核（一份文件一次大模型调用，结果不跨文件合并），逐份审核基本信息完整性、检测数据完整性、记录规范性（编号/划改/签名/页码/表格/有效数字）及错别字与语言逻辑；文件无检测数据与样品信息时判定为「无效原始记录文件」（该份审核结论判待确认，有效性标记仍由 InvalidOrigin 承载）；没有原始记录时 originContextAudit 输出空、InvalidOrigin 输出 {"status":"1","message":"未获取到原始记录"} 且不含 fileItem；有原始记录时 InvalidOrigin 为 {"status":"0","message":"正常","fileItem":[{"fileIndex":序号,"fileName":名称,"itemStatus":"0"|"1","itemMessage":""|"原始记录无效"}]}，顶层 status=0 表示已获取到文件（无论里面有没有有效文件），文件有效性只看子项 itemStatus（0=正常 / 1=无效），全部无效同样是 status=0 + 全部 itemStatus=1。输出 originContextAudit（JSON 字符串：{"label":"原始记录内容审核","status":各份最差,"fileItem":[{"fileIndex":文件序号,"fileName":文件名称,"itemStatus":该份结论,"details":[{"index":序号,"reviewContent":审核内容,"reviewValue":值,"subStatus":"通过/不通过/待确认","summary":说明}]}]}；status/itemStatus 取值为 通过/不通过/待确认，各份取最差（不通过>待确认>通过），未提供有效原始记录时输出待确认且 fileItem 为空）
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -178,9 +181,15 @@ def origin_format_audit_node(
     # 上游（原始记录侧抽取汇聚节点）已定稿原始记录有效性：未获取到文件时不审核，原样透传标记
     # status=0 表示已获取到文件（有效性看 fileItem.itemStatus：0=正常 / 1=无效），全部无效时会走下方「无有效记录」分支
     if origin_missing(state.InvalidOrigin):
-        logger.warning("未获取到原始记录（InvalidOrigin.status=1），跳过原始记录内容格式审核")
+        logger.warning("未获取到原始记录（InvalidOrigin.status=1），原始记录内容格式审核未执行，判待确认")
+        missing_payload: Dict[str, Any] = {
+            "label": _LABEL,
+            "status": STATUS_PENDING,
+            "fileItem": [],
+            "reason": "未获取到原始记录，未执行内容格式审核，请人工确认",
+        }
         return OriginFormatAuditOutput(
-            originContextAudit="",
+            originContextAudit=json.dumps(missing_payload, ensure_ascii=False),
             InvalidOrigin=state.InvalidOrigin,
         )
     invalid_indexes: List[int] = read_invalid_origin_indices(state.InvalidOrigin)
@@ -191,9 +200,15 @@ def origin_format_audit_node(
         if item.hasText and item.fileIndex not in invalid_indexes
     ]
     if not records:
-        logger.info("未提供有效原始记录，跳过原始记录内容格式审核且不输出结果")
+        logger.info("未提供有效原始记录，原始记录内容格式审核未执行，结论判待确认")
+        absent_payload: Dict[str, Any] = {
+            "label": _LABEL,
+            "status": STATUS_PENDING,
+            "fileItem": [],
+            "reason": "未提供有效原始记录，未执行内容格式审核，请人工确认",
+        }
         return OriginFormatAuditOutput(
-            originContextAudit="",
+            originContextAudit=json.dumps(absent_payload, ensure_ascii=False),
             InvalidOrigin=state.InvalidOrigin or '{"status": "1", "message": "未获取到原始记录"}',
         )
 

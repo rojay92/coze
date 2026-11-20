@@ -136,6 +136,17 @@ def _invalid_count(details: Any) -> int:
     )
 
 
+def _pending_count(details: Any) -> int:
+    """统计明细中待确认项数"""
+    if not isinstance(details, list):
+        return 0
+    return sum(
+        1
+        for item in details
+        if isinstance(item, dict) and str(item.get("subStatus", "")).strip() == "待确认"
+    )
+
+
 _LENGTH_HINT_WORDS: Tuple[str, ...] = ("长度", "位数")
 # 段位/结构类关键词：出现则说明不通过理由不止"长度"，不能被长度纠正覆盖
 _STRUCTURE_HINT_WORDS: Tuple[str, ...] = (
@@ -215,7 +226,11 @@ def _override_length_claims(
 
 def _detail_status(details: List[Dict[str, Any]]) -> str:
     """明细结论：任一子项不通过 → 不通过，否则通过"""
-    return "不通过" if _invalid_count(details) else "通过"
+    if _invalid_count(details):
+        return "不通过"
+    if _pending_count(details):
+        return "待确认"
+    return "通过"
 
 
 def _side_payload(
@@ -224,17 +239,21 @@ def _side_payload(
     reason: str = "",
     side_name: str = "",
 ) -> Dict[str, Any]:
-    """单侧结果：status 二值化（通过/不通过），失败原因只写日志不进产物"""
+    """单侧结果：status 三态（通过/不通过/待确认），失败原因只写日志不进产物"""
     if pending:
         if reason:
-            logger.warning(f"编码规则审核({side_name})未能完成审核：{reason}，按通过处理")
-        return {"details": [], "status": "通过"}
+            logger.warning(f"编码规则审核({side_name})未能完成审核：{reason}，判待确认")
+        return {"details": [], "status": "待确认"}
     return {"details": details, "status": _detail_status(details)}
 
 
 def _file_status(details: Any) -> str:
-    """单份原始记录结论：明细任一不通过 → 不通过，否则通过"""
-    return "不通过" if _invalid_count(details) else "通过"
+    """单份原始记录结论：明细任一不通过 → 不通过；否则任一待确认 → 待确认；否则通过"""
+    if _invalid_count(details):
+        return "不通过"
+    if _pending_count(details):
+        return "待确认"
+    return "通过"
 
 
 def _to_json(payload: Dict[str, Any], label: str) -> str:
@@ -417,7 +436,7 @@ def coding_audit_node(
 ) -> CodingAuditOutput:
     """
     title: 编码规则审核
-    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 只有通过/不通过，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（编号字段存在但值为空白→直接判不通过「字段存在但为空白未填写」，不调大模型；字段不存在或取值为占位符 / \\ ／ ＼ — 无→判通过、不输出条目；仅余下真实校验的编号才交给大模型）（label=原始记录编号合规性审核 + status(各份最差，仅 通过/不通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=通过、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空；**长度由代码确定性校验**：从规则【类型】段落解析合法位数集合（基准位数+特殊情况说明的扩位/缩位/叠加变体+示例长度），命中即长度合规，未命中直接产出不通过明细且不再送大模型；大模型以"长度/位数"为由的不通过结论会被确定性校验结果纠正，大模型只负责固定字符与段位语义比对
+    desc: 将知识库检索到的编码规则与 reportNoData（报告侧编号对象）和 originNoData（原始记录侧编号对象）分别交给大模型审核；两侧统一契约：status 取值为 通过/不通过/待确认，details[{index,reviewContent(编号类型),reviewValue(编号值),subStatus(通过/不通过/待确认),summary}] 全量列出含通过项，汇总侧只统计不通过项；报告侧结果输出到 rptNoAudit（label=报告编号合规性审核 + status + details）；原始记录侧逐份审核后按文件分组输出到 originNoAudit（编号字段存在但值为空白→直接判不通过「字段存在但为空白未填写」，不调大模型；字段不存在或取值为占位符 / \\ ／ ＼ — 无→判通过、不输出条目；仅余下真实校验的编号才交给大模型）（label=原始记录编号合规性审核 + status(各份最差：不通过>待确认>通过) + fileItem[{fileIndex,fileName,itemStatus,details}]，不含 reason 与每份文件级 status）；无规则/大模型失败时 status=待确认（无法审核）、details 为空、失败原因仅写日志；每侧独立调用 LLM；没有原始记录或原始记录全部无效时原始记录侧不审核、originNoAudit 输出空；**长度由代码确定性校验**：从规则【类型】段落解析合法位数集合（基准位数+特殊情况说明的扩位/缩位/叠加变体+示例长度），命中即长度合规，未命中直接产出不通过明细且不再送大模型；大模型以"长度/位数"为由的不通过结论会被确定性校验结果纠正，大模型只负责固定字符与段位语义比对
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -428,7 +447,7 @@ def coding_audit_node(
 
     rule_text = str(state.codingRulesText or "").strip()
 
-    # 编码规则获取失败 → 有编号的一侧按通过处理（原因只写日志）
+    # 编码规则获取失败 → 有编号的一侧判待确认（原因只写日志）
     if not rule_text:
         rule_status: Dict[str, Any] = state.codingRuleStatus if isinstance(state.codingRuleStatus, dict) else {}
         failed_reasons: Any = rule_status.get("failed_reasons")
@@ -447,7 +466,7 @@ def coding_audit_node(
             rptNoAudit=_to_json(pending, _LABEL_RPT),
             originNoAudit=(
                 build_grouped_result(
-                    _LABEL_ORIGIN, [], default_status="通过", emit_reason=False
+                    _LABEL_ORIGIN, [], default_status="待确认", emit_reason=False
                 )
                 if origin_available
                 else ""

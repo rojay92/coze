@@ -20,8 +20,9 @@ _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
 _SUB_VALID: str = "有效"
 _SUB_INVALID: str = "无效"
-# 空结论：未取得检定数据 / 无法识别状态时不给出判定（既不算通过也不算不通过）
-_SUB_EMPTY: str = ""
+# 未取得检定数据 / 无法识别状态 → 待确认（数据缺失无法判定，不再视为通过）
+_SUB_PENDING: str = "待确认"
+_STATUS_PENDING: str = "待确认"
 _EMPTY_LABEL: str = "未知仪器"
 _SUMMARY_NO_DATA: str = "LIMS 台账未提供检定状态"
 _SUMMARY_UNRECOGNIZED: str = "LIMS系统未返回有效检定数据"
@@ -80,17 +81,17 @@ def _norm_measure_status(value: Any) -> Tuple[str, str]:
     结论三态：
     - 命中无效词/否值 → 「无效」
     - 命中有效词/是值 → 「有效」
-    - 取值为空（LIMS 未返回检定状态）或非空但无法识别 → **空字符串（不给判定结论）**
+    - 取值为空（LIMS 未返回检定状态）或非空但无法识别 → 返回空字符串（由调用方映射为「待确认」）
     """
     raw: str = _text(value)
     normalized: str = raw.lower().replace(" ", "")
     if not normalized:
-        return _SUB_EMPTY, raw
+        return "", raw
     if any(word in normalized for word in _INVALID_WORDS) or normalized in _INVALID_VALUES:
         return _SUB_INVALID, raw
     if any(word in normalized for word in _VALID_WORDS) or normalized in _VALID_VALUES:
         return _SUB_VALID, raw
-    return _SUB_EMPTY, raw
+    return "", raw
 
 
 def _norm_date(value: Any) -> str:
@@ -270,7 +271,7 @@ def _detail_row(
             "reviewContent": _review_content(report_text, code),
             "checkDate": check_date,
             "validityDate": "",
-            "subStatus": _SUB_EMPTY,
+            "subStatus": _SUB_PENDING,
             "summary": _SUMMARY_NO_DATA,
         }
     ledger_name: str = _record_name(record)
@@ -291,7 +292,7 @@ def _detail_row(
         "reviewContent": _review_content(name, final_code),
         "checkDate": check_date,
         "validityDate": validity_date,
-        "subStatus": sub_status,
+        "subStatus": sub_status or _SUB_PENDING,
         "summary": _detail_summary(sub_status, validity_date, raw_status, ledger_note),
     }
 
@@ -303,8 +304,8 @@ def _detail_row_no_code(name: str, index: int, check_date: str) -> Dict[str, Any
         "reviewContent": f"{name}（报告未提供唯一性编号）",
         "checkDate": check_date,
         "validityDate": "",
-        "subStatus": _SUB_EMPTY,
-        "summary": "报告未提供唯一性编号，无法查询 LIMS 台账，建议人工核实",
+        "subStatus": _SUB_PENDING,
+        "summary": "报告未提供唯一性编号，无法查询 LIMS 台账，请人工核实",
     }
 
 
@@ -386,10 +387,16 @@ def _build_details(
 
 
 def _overall_status(details: List[Dict[str, Any]]) -> str:
-    """批次结论：存在任一「无效」即不通过；无明细时按通过处理（不阻断）"""
+    """批次结论：存在任一「无效」→ 不通过；无「无效」但存在待确认（未取得检定状态）→ 待确认；否则通过"""
+    has_pending: bool = False
     for row in details:
-        if str(row.get("subStatus", "") or "") == _SUB_INVALID:
+        sub_status: str = str(row.get("subStatus", "") or "")
+        if sub_status == _SUB_INVALID:
             return _STATUS_FAIL
+        if sub_status == _SUB_PENDING:
+            has_pending = True
+    if not details or has_pending:
+        return _STATUS_PENDING
     return _STATUS_PASS
 
 
@@ -422,11 +429,11 @@ def _log_summary(
         return summary
     if lims_status == "error":
         reason: str = message or "网络异常或返回错误码"
-        return f"LIMS 仪器台账取数失败（{reason}），未获取到仪器数据，未执行仪器有效性判定，需人工复核；按通过处理（不阻断）"
+        return f"LIMS 仪器台账取数失败（{reason}），未获取到仪器数据，未执行仪器有效性判定，判待确认"
     detail_text: str = f"status={lims_status or 'empty'}"
     if message:
         detail_text = f"{detail_text}，{message}"
-    return f"LIMS 未返回仪器台账数据（{detail_text}），未执行仪器有效性判定，需人工复核；按通过处理（不阻断）"
+    return f"LIMS 未返回仪器台账数据（{detail_text}），未执行仪器有效性判定，判待确认"
 
 
 def _build_payload(
@@ -454,7 +461,7 @@ def lims_fetch_instrument_node(
 ) -> LimsFetchInstrumentOutput:
     """
     title: 仪器获取(LIMS)
-    desc: 入参为 {checkDate, equipmentCodes, equipmentList}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串，仅含三个字段：label=仪器有效性审核 + status(通过/不通过) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效/空字符串),summary]）。**reviewContent 的名称取「报告侧 equipmentList 的仪器名称优先、LIMS 台账名称兜底」**（报告名称为空/占位符时才用台账名称；名称已含编号则不再重复拼接），编号仍为报告编号优先、台账编号兜底，因此 LIMS 未返回该设备时也能显示「名称（编号）」而非只有编号。明细以报告侧设备清单 equipmentCodes 为主键逐台出行：LIMS 未返回该设备（接口失败或部分设备缺数据）时仍出一行，subStatus 为空字符串（不给判定结论）、summary 为「LIMS 台账未提供检定状态」；返回了状态但无法识别时 subStatus 为空字符串、summary 为「LIMS系统未返回有效检定数据」；**台账命中且台账名称与报告名称主体不一致时，summary 末尾追加「；台账名称：XXX」供审核员比对差异**；只有命中明确无效词才判「无效」。status 只要有任一设备检定无效即为不通过，空结论不计入不通过（不阻断）；失败原因仅记录运行日志、不写入产物。
+    desc: 入参为 {checkDate, equipmentCodes, equipmentList}（由报告仪器数据组装节点产出），据此调用 LIMS 工作流获取仪器台账（含 measureStatus、measureValidityDate），并转换为仪器有效性审核结果 rptDevAudit（JSON 字符串，仅含三个字段：label=仪器有效性审核 + status(通过/不通过/待确认) + details[index,reviewContent(仪器名称（仪器编号）),checkDate(入参检测日期),validityDate(LIMS 检定有效期),subStatus(有效/无效/待确认),summary]）。**reviewContent 的名称取「报告侧 equipmentList 的仪器名称优先、LIMS 台账名称兜底」**（报告名称为空/占位符时才用台账名称；名称已含编号则不再重复拼接），编号仍为报告编号优先、台账编号兜底，因此 LIMS 未返回该设备时也能显示「名称（编号）」而非只有编号。明细以报告侧设备清单 equipmentCodes 为主键逐台出行：LIMS 未返回该设备（接口失败或部分设备缺数据）时仍出一行，subStatus 为「待确认」、summary 为「LIMS 台账未提供检定状态」；返回了状态但无法识别时 subStatus 为「待确认」、summary 为「LIMS系统未返回有效检定数据」；**台账命中且台账名称与报告名称主体不一致时，summary 末尾追加「；台账名称：XXX」供审核员比对差异**；只有命中明确无效词才判「无效」。status 只要有任一设备检定无效即为不通过；无无效但有任一台未取得检定状态（待确认）时 status 为待确认；失败原因仅记录运行日志、不写入产物。
     integrations: Coze工作流
     """
     check_date: str = (state.checkDate or "").strip()

@@ -5,17 +5,42 @@ from typing import Any, Dict, Iterable, List, Tuple
 # 分组结果的固定键名
 FILE_ITEM_KEY: str = "fileItem"
 
-# 结论严重度权重：数值越大越差（不通过 > 待确认 > 通过 > 其他）
+# 结论严重度权重：数值越大越差（不通过/不一致 > 待确认 > 通过/一致 > 空/未执行）
 _STATUS_RANK: Dict[str, int] = {
     "不通过": 3,
+    "不一致": 3,
     "不符合": 3,
-    "需确认": 2,
+    "不合规": 3,
+    "不合格": 3,
     "待确认": 2,
+    "需确认": 2,
     "无法判定": 2,
+    "无法确认": 2,
+    "未执行": 2,
+    "跳过": 2,
     "通过": 1,
+    "一致": 1,
     "符合": 1,
+    "合格": 1,
     "": 0,
 }
+
+# 待确认的各类历史写法（输出统一为「待确认」）
+_PENDING_VALUES: tuple = ("待确认", "需确认", "无法判定", "无法确认", "未执行", "跳过", "未审核")
+
+
+def _normalize(value: Any) -> str:
+    """把历史写法归并为 通过/不通过/待确认（空串保留）"""
+    text: str = str(value or "").strip()
+    if not text:
+        return ""
+    if text in _PENDING_VALUES or any(marker in text for marker in _PENDING_VALUES):
+        return "待确认"
+    if any(marker in text for marker in ("不通过", "不一致", "不符合", "不合规", "不合格", "未通过")):
+        return "不通过"
+    if any(marker in text for marker in ("通过", "一致", "符合", "合格")):
+        return "通过"
+    return text
 
 
 def worst_status(statuses: Iterable[str]) -> str:
@@ -28,7 +53,9 @@ def worst_status(statuses: Iterable[str]) -> str:
         if rank > worst_rank:
             worst_rank = rank
             worst = text
-    return worst
+    if not worst:
+        return ""
+    return _normalize(worst)
 
 
 def build_grouped_result(
@@ -59,7 +86,8 @@ def build_grouped_result(
     normalized.sort(key=lambda row: int(row.get("fileIndex", 0) or 0))
     status: str = worst_status([str(row.get("itemStatus", "")) for row in normalized])
     if not status:
-        status = default_status
+        # 无文件可审 / 全部未执行：按业务口径（C2）输出「待确认」，不臆造通过
+        status = default_status or "待确认"
     payload: Dict[str, Any] = {
         "label": label,
         "status": status,
@@ -132,8 +160,10 @@ def collapse_grouped_payload(payload: Any) -> str:
     if not isinstance(rows, list) or not rows:
         collapsed_empty: Dict[str, Any] = {
             "label": str(data.get("label", "") or ""),
-            "status": str(data.get("status", "") or ""),
+            "status": str(data.get("status", "") or "") or "待确认",
         }
+        if data.get("reason"):
+            collapsed_empty["reason"] = str(data.get("reason", "") or "")
         return json.dumps(collapsed_empty, ensure_ascii=False)
 
     statuses: List[str] = []

@@ -94,7 +94,7 @@ def qualification_audit_node(
 ) -> QualificationAuditOutput:
     """
     title: 资质范围审核
-    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「开始节点入参 lyName/入参 testName/报告检测参数」，值为 LIMS 报告印章值，子项结论仅「通过/不通过」。reviewContent 前两段固定取入参（仅展示，不参与资质判定；领域与检测项目允许重复），第三段仅取报告抽取的检测参数且已去重（不做检测项目类字段兜底）；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、待确认、规则未定义等因数据缺失无法判定的场景一律判定通过并说明原因
+    desc: 按报告印章组合（R1/R2/R3a/R3b/M27）逐参数判定，输出统一审核项结构 {label, status, details}：每条明细为「开始节点入参 lyName/入参 testName/报告检测参数」，值为 LIMS 报告印章值，子项结论取「通过/不通过/待确认」。reviewContent 前两段固定取入参（仅展示，不参与资质判定；领域与检测项目允许重复），第三段仅取报告抽取的检测参数且已去重（不做检测项目类字段兜底）；仅当参数确实超出资质范围时判不通过，印章取数失败、M27 无有效印章、资质范围无数据、参数未抽取、规则未定义等因数据缺失无法判定的场景一律判定为「待确认」并说明原因（不判通过、不判不通过）；整体结论按 不通过>待确认>通过 取最差
     integrations: 无（读取 reportData 与 qualifScopeData、limsSealData，资质数据由 qualification_search_v1 / lyName_mapping_v1 / LIMS 报告印章接口提供）
     """
     _ = config
@@ -130,26 +130,26 @@ def qualification_audit_node(
     display_domain: str = first_str(state.lyName) or _UNKNOWN_DOMAIN
     display_item: str = first_str(state.testName) or _UNKNOWN_TEST_NAME
 
-    # 数据缺失/无法判定：不再产生“待确认”，按业务口径一律判通过，并在说明中留痕
+    # 数据缺失/无法判定：判待确认（无法审核），并在说明中留痕
     blocker: str = ""
     if seal_state == "error":
         blocker = (f"LIMS 报告印章取数失败（{seal_message or '未知错误'}），"
-                   "无法判定印章组合与资质范围，按通过处理，建议排查 LIMS 后人工复核")
+                   "无法判定印章组合与资质范围，判待确认，建议排查 LIMS 后人工复核")
     elif combo == "M27":
         if seal_state == "empty":
             blocker = ("LIMS 未返回报告印章数据（可能是报告编号不在系统中或报告未盖章），"
-                       "无法判定资质范围，按通过处理，建议人工复核")
+                       "无法判定资质范围，判待确认，建议人工复核")
         else:
-            blocker = "未识别到任何有效印章（M27 规则未定义），无法判定资质范围，按通过处理，建议人工复核"
+            blocker = "未识别到任何有效印章（M27 规则未定义），无法判定资质范围，判待确认，建议人工复核"
     elif not domain_rows:
         scope_reason: str = first_str(scope_status.get("message")) or "未获取到机构资质范围数据"
-        blocker = f"{scope_reason}，无法核验检测参数是否超出资质范围，按通过处理，建议人工复核"
+        blocker = f"{scope_reason}，无法核验检测参数是否超出资质范围，判待确认，建议人工复核"
     elif not params:
         blocker = ("报告未抽取到检测参数，检测内容与检测项目/鉴定项目亦未抽取到，"
-                   "无法核验资质范围，按通过处理，建议人工复核")
+                   "无法核验资质范围，判待确认，建议人工复核")
 
     if blocker:
-        logger.warning(f"资质范围审核按通过处理：{blocker}")
+        logger.warning(f"资质范围审核判待确认：{blocker}")
         details: List[Dict[str, Any]] = _blocked_details(
             domains, params, seal_ctx, seal_texts, blocker, display_domain, display_item
         )
@@ -557,7 +557,7 @@ def _blocked_details(domains: List[str], params: List[str],
                      seal_ctx: Dict[str, Any], seal_texts: List[str],
                      reason: str, display_domain: str,
                      display_item: str) -> List[Dict[str, Any]]:
-    """数据缺失场景：逐参数输出明细，子项结论按通过处理并留痕
+    """数据缺失场景：逐参数输出明细，子项结论判待确认并留痕
 
     reviewContent 前两段固定取开始节点入参（lyName / testName），第三段为报告检测参数。
     """
@@ -569,7 +569,7 @@ def _blocked_details(domains: List[str], params: List[str],
             details.append({
                 "reviewContent": "/".join([display_domain, display_item, param]),
                 "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
-                "subStatus": "通过",
+                "subStatus": "待确认",
                 "summary": reason,
             })
     return details
@@ -585,7 +585,10 @@ def _detail_from_check(check: Dict[str, Any], seal_ctx: Dict[str, Any],
     """
     domain: str = first_str(check.get("领域名称")) or _UNKNOWN_DOMAIN
     param: str = first_str(check.get("检测参数")) or _UNKNOWN_PARAM
-    sub_status: str = "不通过" if first_str(check.get("判定")) == _FAIL_STATUS else "通过"
+    check_status: str = first_str(check.get("判定"))
+    sub_status: str = "不通过" if check_status == _FAIL_STATUS else (
+        "待确认" if check_status == "待确认" else "通过"
+    )
     return {
         "reviewContent": "/".join([display_domain, display_item, param]),
         "reviewValue": _seal_value_of(domain, seal_ctx, seal_texts),
@@ -693,7 +696,10 @@ def _build_output(details: List[Dict[str, Any]], seal_value: str,
     """生成最终输出 {label, status, details}；任一子项不通过即整体不通过"""
     rows: List[Dict[str, Any]] = []
     for index, item in enumerate(details, start=1):
-        sub_status: str = "通过" if first_str(item.get("subStatus")) == "通过" else "不通过"
+        item_status: str = first_str(item.get("subStatus"))
+        sub_status: str = (
+            "不通过" if item_status == "不通过" else ("待确认" if item_status == "待确认" else "通过")
+        )
         rows.append({
             "index": index,
             "reviewContent": first_str(item.get("reviewContent")),
@@ -706,13 +712,18 @@ def _build_output(details: List[Dict[str, Any]], seal_value: str,
             "index": 1,
             "reviewContent": "/".join([display_domain, display_item, _UNKNOWN_PARAM]),
             "reviewValue": seal_value,
-            "subStatus": "通过",
-            "summary": "未抽取到可审核的检测参数，无法核验资质范围，按通过处理，建议人工复核",
+            "subStatus": "待确认",
+            "summary": "未抽取到可审核的检测参数，无法核验资质范围，判待确认，建议人工复核",
         }]
-    status: str = "通过" if all(item.get("subStatus") == "通过" for item in rows) else "不通过"
-    fail_count: int = len([item for item in rows if item.get("subStatus") != "通过"])
+    has_fail: bool = any(item.get("subStatus") == "不通过" for item in rows)
+    has_pending: bool = any(item.get("subStatus") == "待确认" for item in rows)
+    status: str = "不通过" if has_fail else ("待确认" if has_pending else "通过")
+    fail_count: int = len([item for item in rows if item.get("subStatus") == "不通过"])
+    pending_count: int = len([item for item in rows if item.get("subStatus") == "待确认"])
     result: Dict[str, Any] = {"label": _LABEL, "status": status, "details": rows}
-    logger.info(f"资质范围审核输出: status={status} details={len(rows)} 不通过={fail_count}")
+    logger.info(
+        f"资质范围审核输出: status={status} details={len(rows)} 不通过={fail_count} 待确认={pending_count}"
+    )
     return QualificationAuditOutput(rptQualificationAudit=result)
 
 

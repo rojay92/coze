@@ -16,17 +16,20 @@ logger = logging.getLogger(__name__)
 
 _STATUS_PASS: str = "通过"
 _STATUS_FAIL: str = "不通过"
+_STATUS_PENDING: str = "待确认"
 
-# 子项结论只有两个取值
+# 子项结论三态：一致 / 不一致 / 待确认
 _SUB_SAME: str = "一致"
 _SUB_DIFF: str = "不一致"
+_SUB_PENDING: str = "待确认"
 
 _LABEL: str = "原始记录仪器一致性审核"
 
-# 记录侧没有仪器时的说明（三种情况均按通过处理）
-_EMPTY_NO_FIELD: str = "该份原始记录未登记仪器设备，未进行仪器一致性比对，按通过处理"
-_EMPTY_NOT_EXTRACTED: str = "该份原始记录原文含仪器栏位但未抽取到仪器数据，未完成比对，按通过处理，建议人工复核"
-_EMPTY_BOTH_SIDES: str = "报告与该份原始记录均未解析出仪器设备数据，未完成比对，按一致处理"
+# 记录侧没有仪器时的说明
+# 「无栏位」「两侧均无数据」属于不参与比对，不产出明细；「有栏位未抽取到」属于数据缺失，判待确认
+_EMPTY_NOT_EXTRACTED: str = (
+    "该份原始记录原文含仪器栏位但未抽取到仪器数据，无法比对，请人工确认仪器一致性"
+)
 
 
 def _first_value(record: Dict[str, Any], keys: List[str]) -> str:
@@ -197,21 +200,22 @@ def _audit_rows(
                     _norm(str(item.get("instrument_name", "") or "")) for item in candidates
                 }
                 report_names.discard("")
-                # 任一侧没写名称 → 名称无法比对，按一致处理（只核编号）
-                if not report_names or not names or any(value in report_names for value in names):
+                # 任一侧没写名称 → 名称无法比对，判待确认（只核编号）
+                if not report_names or not names:
+                    rows.append(
+                        {
+                            "rptReviewValue": _device_labels(candidates),
+                            "originReviewValue": org_text,
+                            "subStatus": _SUB_PENDING,
+                            "summary": (
+                                f"同一编号仪器任一侧未填写名称，无法比对名称，请人工确认："
+                                f"原始记录为「{org_text}」，报告为「{_device_labels(candidates)}」"
+                            ),
+                        }
+                    )
                     continue
-                rows.append(
-                    {
-                        "rptReviewValue": _device_labels(candidates),
-                        "originReviewValue": org_text,
-                        "subStatus": _SUB_DIFF,
-                        "summary": (
-                            f"同一编号仪器名称不一致：原始记录为「{org_text}」，"
-                            f"报告为「{_device_labels(candidates)}」"
-                        ),
-                    }
-                )
-                continue
+                if any(value in report_names for value in names):
+                    continue
             name_hits: List[Dict[str, str]] = _name_hits(by_name, names)
             if name_hits:
                 rows.append(
@@ -238,7 +242,18 @@ def _audit_rows(
 
         name_hits = _name_hits(by_name, names)
         if name_hits:
-            # 原始记录未写编号，名称一致即视为一致（无可比编号）
+            # 原始记录未写编号 → 编号无法比对，判待确认
+            rows.append(
+                {
+                    "rptReviewValue": _device_labels(name_hits),
+                    "originReviewValue": org_text,
+                    "subStatus": _SUB_PENDING,
+                    "summary": (
+                        f"原始记录未填写仪器编号，无法比对编号，请人工确认：原始记录为「{org_text}」，"
+                        f"报告同名仪器为「{_device_labels(name_hits)}」"
+                    ),
+                }
+            )
             continue
         rows.append(
             {
@@ -260,21 +275,21 @@ def _with_index(rows: List[Dict[str, str]]) -> List[Dict[str, Any]]:
                 "index": offset,
                 "rptReviewValue": str(row.get("rptReviewValue", "") or "").strip(),
                 "originReviewValue": str(row.get("originReviewValue", "") or "").strip(),
-                "subStatus": str(row.get("subStatus", "") or "").strip() or _SUB_SAME,
+                "subStatus": str(row.get("subStatus", "") or "").strip() or _SUB_PENDING,
                 "summary": str(row.get("summary", "") or "").strip(),
             }
         )
     return details
 
 
-def _exec_details(summary: str) -> List[Dict[str, Any]]:
-    """单条执行情况明细（无法比对 / 未登记仪器，结论按一致处理，原因写入 summary）"""
+def _pending_details(summary: str) -> List[Dict[str, Any]]:
+    """单条待确认明细（数据缺失无法比对，原因写入 summary）"""
     return _with_index(
         [
             {
                 "rptReviewValue": "",
                 "originReviewValue": "",
-                "subStatus": _SUB_SAME,
+                "subStatus": _SUB_PENDING,
                 "summary": summary,
             }
         ]
@@ -303,25 +318,32 @@ def _compare_details(
     )
 
 
-def _empty_summary(file_data: Dict[str, Any], rpt_dev: List[Dict[str, str]]) -> str:
-    """原始记录侧没有仪器时的说明（结论统一按通过，只区分原因）"""
+def _empty_details(file_data: Dict[str, Any], rpt_dev: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """原始记录侧没有仪器时的处理
+
+    - 原文含仪器栏位但未抽取到 → 数据缺失无法比对，产出「待确认」明细
+    - 未登记仪器设备 / 两侧均无数据 → 不参与比对，不产出明细
+    """
     states: Any = file_data.get("fieldState")
     state: str = ""
     if isinstance(states, dict):
         state = str(states.get("equipment", "") or "")
-    if not rpt_dev:
-        return _EMPTY_BOTH_SIDES
     if state == "value":
-        return _EMPTY_NOT_EXTRACTED
-    return _EMPTY_NO_FIELD
+        return _pending_details(_EMPTY_NOT_EXTRACTED)
+    _ = rpt_dev
+    return []
 
 
 def _item_status(details: List[Dict[str, Any]]) -> str:
-    """文件项结论：存在不一致明细即不通过，其余一律通过"""
+    """文件项结论：存在不一致 → 不通过；存在待确认 → 待确认；否则通过"""
+    has_pending: bool = False
     for row in details:
-        if str(row.get("subStatus", "") or "") == _SUB_DIFF:
+        sub_status: str = str(row.get("subStatus", "") or "")
+        if sub_status == _SUB_DIFF:
             return _STATUS_FAIL
-    return _STATUS_PASS
+        if sub_status == _SUB_PENDING:
+            has_pending = True
+    return _STATUS_PENDING if has_pending else _STATUS_PASS
 
 
 def _file_item(details: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -336,7 +358,7 @@ def _audit_single(rpt_dev: List[Dict[str, str]], file_data: Dict[str, Any]) -> D
     org_dev, alias_map = _dedupe_in_file(_device_list(file_data.get("equipment")))
 
     if not org_dev:
-        return _file_item(_exec_details(_empty_summary(file_data, rpt_dev)))
+        return _file_item(_empty_details(file_data, rpt_dev))
     return _file_item(_compare_details(org_dev, rpt_dev, alias_map))
 
 
@@ -347,7 +369,7 @@ def rpt_instrument_audit_node(
 ) -> RptInstrumentAuditOutput:
     """
     title: 原始记录仪器一致性审核
-    desc: 以原始记录文件为主侧，逐份核对每份原始记录文件抽到的仪器设备是否在报告中存在且名称一致：① 比对粒度——按文件逐份独立审核，各份结论互不参考、互不补全，单份文件内按「编号优先、无编号退回名称」去重（不跨文件去重，同一台仪器在多份文件出现则各份各自判定）；② 判定规则——原始记录侧每台仪器到报告清单中查找：编号命中且名称（归一化后，仅格式层：去空白/全角转半角/括号统一/裁首尾孤立括号/大写）严格相等 → 一致；同编号名称不同（含简称、型号混写）→ 不一致；编号未命中但报告有同名仪器（编号不同或未写编号）→ 不一致；编号与名称都未命中 → 不一致；任一侧未写名称时只核编号，按一致处理；③ 报告侧有、原始记录侧没有的仪器不判定、不计数、不输出任何明细；④ 原始记录侧没有仪器时该份按通过处理（区分「未登记仪器设备」「原文有栏位但未抽取到，建议人工复核」「两侧均无数据」三种说明）；⑤ 无效文件（valid=False）不产出明细，由有效性收口节点统一剔除；输出 originDevAudit（JSON 字符串：label + status(各份最差) + fileItem[{fileIndex,fileName,itemStatus,details[{index,rptReviewValue,originReviewValue,subStatus,summary}]}]），rptReviewValue 为报告侧「名称（编号）」、originReviewValue 为原始记录侧「名称（编号）」，subStatus 只有一致/不一致，status/itemStatus 只有通过/不通过；未提供任何原始记录时输出通过且 fileItem 为空；比对为纯确定性逻辑，不调用大模型
+    desc: 以原始记录文件为主侧，逐份核对每份原始记录文件抽到的仪器设备是否在报告中存在且名称一致：① 比对粒度——按文件逐份独立审核，各份结论互不参考、互不补全，单份文件内按「编号优先、无编号退回名称」去重（不跨文件去重，同一台仪器在多份文件出现则各份各自判定）；② 判定规则——原始记录侧每台仪器到报告清单中查找：编号命中且名称（归一化后，仅格式层：去空白/全角转半角/括号统一/裁首尾孤立括号/大写）严格相等 → 一致；同编号名称不同（含简称、型号混写）→ 不一致；编号未命中但报告有同名仪器（编号不同或未写编号）→ 不一致；编号与名称都未命中 → 不一致；任一侧未填写名称、或原始记录未填写编号等「字段有栏位但值缺失」导致无法比对的情形 → 待确认；③ 报告侧有、原始记录侧没有的仪器不判定、不计数、不输出任何明细；④ 原始记录侧没有仪器时：无仪器栏位、或两侧均无仪器数据属于不参与比对，不产出任何明细；原文含仪器栏位但未抽取到仪器数据属于数据缺失，判待确认；⑤ 无效文件（valid=False）不产出明细，由有效性收口节点统一剔除；输出 originDevAudit（JSON 字符串：label + status(各份最差：不通过>待确认>通过) + fileItem[{fileIndex,fileName,itemStatus,details[{index,rptReviewValue,originReviewValue,subStatus,summary}]}]），rptReviewValue 为报告侧「名称（编号）」、originReviewValue 为原始记录侧「名称（编号）」，subStatus 取值为 一致/不一致/待确认，status/itemStatus 取值为 通过/不通过/待确认；未提供任何原始记录时输出待确认且 fileItem 为空；比对为纯确定性逻辑，不调用大模型
     """
     _ = config, runtime
 
@@ -356,10 +378,10 @@ def rpt_instrument_audit_node(
 
     items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     if not items:
-        logger.info("仪器一致性审核：未提供原始记录结构化数据，结论按通过处理（不进行审核）")
+        logger.info("仪器一致性审核：未提供原始记录结构化数据，结论标记待确认（未执行审核）")
         payload_absent: Dict[str, Any] = {
             "label": _LABEL,
-            "status": _STATUS_PASS,
+            "status": _STATUS_PENDING,
             "fileItem": [],
         }
         return RptInstrumentAuditOutput(originDevAudit=json.dumps(payload_absent, ensure_ascii=False))
@@ -379,7 +401,7 @@ def rpt_instrument_audit_node(
         conclusion["fileName"] = item.fileName
         file_items.append(conclusion)
 
-    payload: str = build_grouped_result(_LABEL, file_items, default_status=_STATUS_PASS)
+    payload: str = build_grouped_result(_LABEL, file_items, default_status=_STATUS_PENDING)
     logger.info(
         "仪器一致性审核完成：报告仪器 %d 台，审核 %d 份，各份结论 %s",
         len(rpt_dev),

@@ -13,8 +13,8 @@
     - build_content_audit_payload：报告文档内容格式审核（rptContentAudit）专用，11 类、
       "detail_all" 风格：reviewContent=审核项、reviewValue=该类全部具体结果或「未发现」、
       summary=结论说明；不论是否通过都占一行，index 从 1 连续；
-    - subStatus/status 仅「通过/不通过」（有明细即不通过，未命中即通过），不产出「待确认」；
-    - summary 不写「其中 K 处待人工确认」。
+    - subStatus/status 为三态：通过 / 不通过 / 待确认（有 fail → 不通过；仅待确认 → 待确认；
+      未命中 → 通过）；上游未执行（空结论）→ 待确认，不臆造通过。
 """
 
 import re
@@ -79,7 +79,19 @@ _KEYWORD_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 
 _MAX_LISTED = 3
 _MAX_SUMMARY_LEN = 200
-_PENDING_MARKERS = ("待确认", "需确认", "无法判定", "待人工")
+_PENDING_MARKERS = (
+    "待确认",
+    "需确认",
+    "无法判定",
+    "无法确认",
+    "无法比对",
+    "未比对",
+    "未执行",
+    "未审核",
+    "跳过",
+    "待人工",
+    "部分一致",
+)
 
 
 def _item_state(item: Dict[str, Any]) -> str:
@@ -155,13 +167,15 @@ def _build_detail_value(hits: List[Dict[str, Any]], kind: str = "") -> str:
     return "；".join(parts)
 
 
-def _build_detail_summary(kind: str, hits: List[Dict[str, Any]]) -> str:
-    """该审核项的结论说明（问题处数 + 处置要求；待人工确认只在明细中体现，不再写进 summary）
+def _build_detail_summary(kind: str, hits: List[Dict[str, Any]], kind_state: str = "不通过") -> str:
+    """该审核项的结论说明（问题处数 + 处置要求）
 
-    处数取条目的实际问题数（`places`）：同一审核项可能已由上游聚合成一条
-    「全文发现 3 处错别字：…」，此时不能再按「1 条 = 1 处」计数。
+    - 不通过：发现 N 处，需修订后复核
+    - 待确认：该项数据缺失/无法判断，需人工确认（不计入问题处数）
     """
     places: int = sum(max(1, int(hit.get("places", 1) or 1)) for hit in hits)
+    if kind_state == "待确认":
+        return f"{places} 处{kind}无法判定（数据缺失/无法比对），需人工确认"
     return f"发现 {places} 处{kind}，需修订后复核"
 
 
@@ -202,25 +216,26 @@ def group_audit_kinds(
             - "detail"：reviewValue=该审核项下**全部**问题明细（"定位：表现"，不省略），
               summary=结论说明；**只输出命中的审核项**（未命中不占行）
             - "detail_all"：明细口径同 "detail"，但**未命中的审核项也占一行**
-              （reviewValue="未发现"/subStatus="通过"），且 status/subStatus 只产出
-              通过/不通过两值（有明细即不通过），不产出待确认与空串
+              （reviewValue="未发现"/subStatus="通过"）；status/subStatus 为三态
+              （通过/不通过/待确认），上游未执行时整表输出待确认
 
     Returns:
-        {"label": ..., "status": 通过/不通过（count/detail 另可为待确认/空串）, "details": [...]}
+        {"label": ..., "status": 通过/不通过/待确认, "details": [...]}
     """
     kind_order: Tuple[str, ...] = tuple(kinds) if kinds else KIND_ORDER
     kind_set: set = set(kind_order)
     detail_mode: bool = value_style in ("detail", "detail_all")
     all_mode: bool = value_style == "detail_all"
-    # 「含 status 键的空串」是有效性短路的「未执行」空结论，原样透出不参与归并
-    # （detail_all 例外：对外固定列出全部审核项，不再产出空结论）
-    if (
-        not all_mode
-        and isinstance(payload, dict)
+    # 「含 status 键的空串」是有效性短路的「未执行」空结论：
+    # 非 detail_all 原样透出（由汇总层显示为待确认）；detail_all 需固定列出全部审核项，
+    # 逐行输出「待确认」，避免未执行被误读为通过。
+    unexecuted: bool = (
+        isinstance(payload, dict)
         and "status" in payload
         and not str(payload.get("status", "") or "").strip()
-    ):
-        return {"label": label, "status": "", "details": []}
+    )
+    if unexecuted and not all_mode:
+        return {"label": label, "status": "待确认", "details": [], "reason": "该维度未执行（报告无效或跳过）"}
     items = read_items(payload)
     buckets: Dict[str, List[Dict[str, str]]] = {kind: [] for kind in kind_order}
     for item in items:
@@ -240,7 +255,7 @@ def group_audit_kinds(
         )
 
     details: List[Dict[str, Any]] = []
-    status = "通过"
+    kind_states: List[str] = []
     index = 0
     for kind in kind_order:
         hits = buckets[kind]
@@ -248,21 +263,37 @@ def group_audit_kinds(
             if detail_mode and not all_mode:
                 continue
             index += 1
-            details.append(
-                {
-                    "index": index,
-                    "reviewContent": kind,
-                    "reviewValue": "未发现",
-                    "subStatus": "通过",
-                    "summary": "未发现该类问题",
-                }
-            )
+            if unexecuted:
+                details.append(
+                    {
+                        "index": index,
+                        "reviewContent": kind,
+                        "reviewValue": "未审核",
+                        "subStatus": "待确认",
+                        "summary": "该维度未执行（报告无效或跳过），需人工确认",
+                    }
+                )
+                kind_states.append("待确认")
+            else:
+                details.append(
+                    {
+                        "index": index,
+                        "reviewContent": kind,
+                        "reviewValue": "未发现",
+                        "subStatus": "通过",
+                        "summary": "未发现该类问题",
+                    }
+                )
+                kind_states.append("通过")
             continue
         index += 1
-        kind_state = "不通过" if any(hit["state"] == "fail" for hit in hits) else "待确认"
-        if all_mode:
-            # detail_all 对外只允许通过/不通过：有明细即判不通过
+        # 三态：有 fail → 不通过；仅有待确认 → 待确认
+        if any(hit["state"] == "fail" for hit in hits):
             kind_state = "不通过"
+        elif any(hit["state"] == "pending" for hit in hits):
+            kind_state = "待确认"
+        else:
+            kind_state = "通过"
         details.append(
             {
                 "index": index,
@@ -271,24 +302,31 @@ def group_audit_kinds(
                 if detail_mode
                 else f"发现 {sum(max(1, int(hit.get('places', 1) or 1)) for hit in hits)} 处",
                 "subStatus": kind_state,
-                "summary": _build_detail_summary(kind, hits)
+                "summary": _build_detail_summary(kind, hits, kind_state)
                 if detail_mode
                 else _build_summary([hit["summary"] for hit in hits]),
             }
         )
-        if kind_state == "不通过":
-            status = "不通过"
-        elif status == "通过" and not all_mode:
-            status = "待确认"
+        kind_states.append(kind_state)
+
+    status: str = "通过"
+    if any(state == "不通过" for state in kind_states):
+        status = "不通过"
+    elif any(state == "待确认" for state in kind_states):
+        status = "待确认"
 
     source_status = ""
     if isinstance(payload, dict):
         source_status = str(payload.get("status") or "").strip()
     if "不通过" in source_status:
         status = "不通过"
+    elif source_status and not items:
+        # 上游给出通过/待确认但无明细：以更差者为准，不臆造通过
+        if "待确认" in source_status:
+            status = "待确认"
     elif not source_status and not items and not all_mode:
-        # 上游未产出结论（如维度未执行）：不臆造通过
-        status = ""
+        # 上游未产出结论（如维度未执行）：不臆造通过，按待确认
+        status = "待确认"
 
     return {"label": label, "status": status, "details": details}
 
@@ -304,17 +342,19 @@ def build_content_audit_payload(
         - reviewContent：审核项，11 类枚举之一（CONTENT_KIND_ORDER），**固定 11 行全量列出**；
         - reviewValue：该审核项下的**全部**具体审核结果，逐条「定位：表现」用「；」连接，
           不省略、不截断（仅去掉完全重复的文本）；未命中 → 「未发现」；
-        - subStatus：命中 → 不通过；未命中 → 通过（只允许这两个值）；
-        - summary：命中 → 「发现 N 处{审核项}，需修订后复核」；未命中 → 「未发现该类问题」；
-        - 顶层 status 只允许通过/不通过：存在不通过条目或上游判不通过 → 不通过，否则通过。
+        - subStatus：命中且有不通过 → 不通过；仅有待确认 → 待确认；未命中 → 通过；
+          维度未执行 → 待确认；
+        - summary：不通过 → 「发现 N 处{审核项}，需修订后复核」；待确认 → 「N 处…无法判定，需人工确认」；
+          未命中 → 「未发现该类问题」；未执行 → 「该维度未执行…需人工确认」；
+        - 顶层 status 为三态：不通过 > 待确认 > 通过。
 
     Args:
         items: 归并前的逐处问题列表（保留原始 match 语义）
-        status: 上游结论（通过/不通过；其余值按通过处理，不再产出待确认/空串）
+        status: 上游结论（通过/不通过/待确认；空串表示未执行，按待确认输出）
         label: 输出 label
 
     Returns:
-        {"label": ..., "status": 通过/不通过, "details": [...11 行...]}
+        {"label": ..., "status": 通过/不通过/待确认, "details": [...11 行...]}
     """
     raw_items: List[Any] = list(items) if isinstance(items, (list, tuple)) else []
     return group_audit_kinds(
