@@ -529,7 +529,7 @@ class EntrustConsistencyInput(BaseModel):
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据（标准字段：engNameNew/constructionUnit/buildUnit/supervisionUnit/entrustUnit/entrustDate/entrustSign/entrustPhone/receiverSign/sampleReceiveTime/partSampleNumber/parName/sampleName/specificationModel/batchEntrance/sampleAmount/productQualityLevel/sampleShape/representativeParts/manufacturer/entryBatch/maintenanceConditions/agePeriod/moldingDate）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与委托单比对）")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单基础信息一致性与检测项目参数一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单基础信息一致性与检测项目参数一致性审核，输出 status=待确认 的 skipped 结果（保留 skipped 标记，汇总计入待确认、不计问题）")
 
 
 class EntrustConsistencyOutput(BaseModel):
@@ -903,7 +903,7 @@ class StageMultiEntrustSyncInput(BaseModel):
     """多源数据审核-委托单样品信息一致性审核节点输入（三方比对所需结构化数据）"""
     reportData: dict = Field(default={}, description="报告结构化数据")
     entrustData: dict = Field(default={}, description="委托单结构化数据")
-    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单样品信息一致性审核，输出 skipped 结果（汇总显示「跳过」，不计问题、不计待确认）")
+    InvalidEntrust: str = Field(default="", description="委托单有效性标记（JSON 字符串）：status 为 1（未获取到委托单文件）或 2（委托单无效）时本节点跳过委托单样品信息一致性审核，输出 status=待确认 的 skipped 结果（保留 skipped 标记，汇总计入待确认、不计问题）")
     originBaseData: List[OriginBaseDataItem] = Field(default=[], description="各原始记录文件的基础数据（按文件分组，逐份与报告/委托单比对样品信息）")
 
 

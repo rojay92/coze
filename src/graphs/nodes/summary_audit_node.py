@@ -106,7 +106,18 @@ def _qualification_dim(raw: Any) -> Dict[str, Any]:
     if status == "不合规":
         status = "不通过"
     if not status:
-        status = "不通过" if issues else ("待确认" if pending else "通过")
+        if issues:
+            status = "不通过"
+        elif pending or "status" in payload:
+            # 无问题但存在待确认项，或上游为空串（未执行）→ 待确认
+            status = "待确认"
+            if not pending:
+                pending.append(
+                    str(payload.get("reason", "") or "").strip()
+                    or "资质范围审核未执行（前置有效性校验未通过或数据缺失），请人工确认"
+                )
+        else:
+            status = "通过"
     if issues:
         status = "不通过"
     elif _is_pending_status(status):
@@ -601,21 +612,38 @@ def _merge_content_audit(
       - 顶层 status 只允许通过/不通过；返回合并后的问题处数（按明细「；」计数）。
     不添加 _audit_source 等内部标识字段。
     """
-    # 1. 取格式审核的审核明细（11 类，固定全量）
-    format_items: List[Dict[str, Any]] = _content_items(rpt_content_payload)
+    # 1. 取格式审核的审核明细（11 类，固定全量）；兼容 dict / JSON 字符串入参，避免解析失败被静默判通过
+    format_payload: Dict[str, Any] = _as_dict(rpt_content_payload)
+    format_items: List[Dict[str, Any]] = _content_items(format_payload)
 
     # 2. 解析上下文一致性审核 JSON（2 类，固定全量）
     context_payload: Dict[str, Any] = _parse_content_audit(rpt_context_audit_raw)
     context_items: List[Dict[str, Any]] = _content_items(context_payload)
 
-    # 2.1 上下文一致性审核结论为「含 status 键的空串」时，是有效性短路（InvalidRpt=0）
-    #     置空的结构化空结论，属于权威跳过信号；按「待确认」输出，不参与合并与状态重算。
+    # 2.1 未执行短路：任一侧结论为「待确认 + 无明细 + 带原因」或「含 status 键的空串」时，
+    #     说明该维度因前置有效性校验未执行（InvalidRpt/原始记录不可用），属于权威未执行信号；
+    #     按「待确认」输出，不参与合并与状态重算（不得呈现为 13 类全部通过）。
     #     注意与 State 默认空串 "" 区分："" 解析后无 status 键，走原有合并逻辑。
-    if "status" in context_payload and not str(context_payload.get("status", "") or "").strip():
+    context_status_text: str = str(context_payload.get("status", "") or "").strip()
+    context_not_run: bool = (
+        context_status_text in PENDING_STATUSES
+        and not context_items
+        and bool(str(context_payload.get("reason", "") or "").strip())
+    )
+    format_status_text: str = str(format_payload.get("status", "") or "").strip()
+    format_not_run: bool = (
+        format_status_text in PENDING_STATUSES
+        and not format_items
+        and bool(str(format_payload.get("reason", "") or "").strip())
+    )
+    if ("status" in context_payload and not context_status_text) or context_not_run or format_not_run:
+        not_run_reason: str = str(context_payload.get("reason", "") or "").strip() or str(
+            format_payload.get("reason", "") or ""
+        ).strip() or "报告不可用，基础信息审核未执行"
         empty_result = {
             "label": CONTENT_MERGE_LABEL,
             "status": "待确认",
-            "reason": "报告不可用，基础信息审核未执行，待人工确认",
+            "reason": not_run_reason,
             "details": [],
         }
         return json.dumps(empty_result, ensure_ascii=False), 0
@@ -885,6 +913,28 @@ def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
     rpt_status: str = str(rpt_obj.get("status", "") or "").strip()
     rpt_reason: str = str(rpt_obj.get("reason", "") or "").strip()
     rpt_details: Any = rpt_obj.get("details")
+    raw_file_items: Any = rpt_obj.get("fileItem")
+    file_items: List[Dict[str, Any]] = (
+        [item for item in raw_file_items if isinstance(item, dict)]
+        if isinstance(raw_file_items, list)
+        else []
+    )
+    flat_rows: List[Dict[str, Any]] = []
+    for file_item in file_items:
+        file_name_of_item: str = str(file_item.get("fileName", "") or "").strip()
+        file_rows: Any = file_item.get("details")
+        if not isinstance(file_rows, list):
+            continue
+        for row in file_rows:
+            if not isinstance(row, dict):
+                continue
+            merged_row: Dict[str, Any] = dict(row)
+            if file_name_of_item and not str(merged_row.get("fileName", "") or "").strip():
+                merged_row["fileName"] = file_name_of_item
+            flat_rows.append(merged_row)
+    if flat_rows:
+        rpt_details = flat_rows
+    item_statuses: List[str] = [str(item.get("itemStatus", "") or "").strip() for item in file_items]
     added_issue: bool = False
     added_pending: bool = False
     if isinstance(rpt_details, list):
@@ -912,6 +962,16 @@ def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
         issues.append("原始记录检测依据标准与报告不一致")
     if not added_issue and not added_pending and _is_pending_status(rpt_status):
         pending.append(rpt_reason or "原始记录检测依据标准无法比对，待确认")
+    if any(_is_pending_status(value) or not value for value in item_statuses):
+        if not issues:
+            added_pending = True
+            if not pending:
+                pending.append("原始记录检测依据标准无法比对（存在未提取到或待确认的原始记录），请人工确认")
+    elif item_statuses and any(value == "不通过" for value in item_statuses) and not issues:
+        issues.append("原始记录检测依据标准与报告不一致")
+    if not issues and not pending and "status" in rpt_obj and not rpt_status:
+        # 上游为空串（未执行）→ 无法审核，判待确认
+        pending.append(rpt_reason or "未提供有效原始记录，未执行检测依据标准一致性审核，请人工确认")
 
     if issues:
         status_text = "不通过"
@@ -1011,14 +1071,42 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
     rpt_status = str(rpt_obj.get("status", "") or "").strip()
     if rpt_status == "不合规":
         rpt_status = "不通过"
-    # 新契约：fileItem.details[{index,rptReviewValue,originReviewValue,subStatus,summary}]
-    # 已按文件折叠，明细按 fileIndex 顺序拼接并携带 fileName
+    # 新契约：fileItem[{fileIndex,fileName,itemStatus,details[{index,rptReviewValue,originReviewValue,subStatus,summary}]}]
+    # 兼容顶层 details 写法：fileItem 存在时按 fileIndex 顺序展平并补 fileName
     raw_details: Any = rpt_obj.get("details")
     detail_rows: List[Dict[str, Any]] = (
         [row for row in raw_details if isinstance(row, dict)]
         if isinstance(raw_details, list)
         else []
     )
+    raw_file_items: Any = rpt_obj.get("fileItem")
+    file_items: List[Dict[str, Any]] = (
+        [item for item in raw_file_items if isinstance(item, dict)]
+        if isinstance(raw_file_items, list)
+        else []
+    )
+    flat_rows: List[Dict[str, Any]] = []
+    for file_item in file_items:
+        file_name_of_item: str = str(file_item.get("fileName", "") or "").strip()
+        file_rows: Any = file_item.get("details")
+        if not isinstance(file_rows, list):
+            continue
+        for row in file_rows:
+            if not isinstance(row, dict):
+                continue
+            merged_row: Dict[str, Any] = dict(row)
+            if file_name_of_item and not str(merged_row.get("fileName", "") or "").strip():
+                merged_row["fileName"] = file_name_of_item
+            flat_rows.append(merged_row)
+    if flat_rows:
+        detail_rows = flat_rows
+    item_statuses: List[str] = [str(item.get("itemStatus", "") or "").strip() for item in file_items]
+    if any(_is_pending_status(value) or not value for value in item_statuses if value):
+        pending = True
+    elif item_statuses and any(not value for value in item_statuses):
+        pending = True
+    if any(value == "不通过" for value in item_statuses) and not detail_rows:
+        issues.append(f"{rpt_tag}｜报告仪器设备与原始记录不一致")
     diff_rows: List[Dict[str, Any]] = [
         row for row in detail_rows if str(row.get("subStatus", "") or "").strip() == "不一致"
     ]
@@ -1026,6 +1114,11 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
         row for row in detail_rows if _is_pending_status(row.get("subStatus"))
     ]
     if pending_rows or _is_pending_status(rpt_status):
+        pending = True
+    elif detail_rows and any(
+        not str(row.get("subStatus", "") or "").strip() for row in detail_rows
+    ):
+        # 一致性维度中出现「未取得数据」的空结论台次（旧契约）→ 无法比对，判待确认
         pending = True
     rpt_pass_summary: str = ""
     for row in diff_rows:
@@ -1044,6 +1137,13 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
     elif not diff_rows and detail_rows:
         first_summary: str = str(detail_rows[0].get("summary", "") or "").strip()
         rpt_pass_summary = first_summary or f"报告与原始记录仪器设备一致（共核对 {len(detail_rows)} 项）"
+
+    # 上游结论为空串（未执行/无可审核数据）且无任何明细 → 无法审核，判待确认
+    if not issues:
+        dev_not_run: bool = bool(dev_obj) and not dev_status and not dev_detail_rows
+        rpt_not_run: bool = bool(rpt_obj) and not rpt_status and not detail_rows and not file_items
+        if dev_not_run or rpt_not_run:
+            pending = True
 
     if issues:
         status_text = "不通过"
@@ -1130,9 +1230,7 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
     for row in details:
         sub_status = str(row.get("subStatus", "") or "").strip()
         if _is_pending_status(sub_status):
-            content_p: str = str(row.get("reviewContent", "") or "").strip()
-            summary_p: str = str(row.get("summary", "") or "").strip()
-            pending.append(f"{content_p}：{summary_p}" if content_p and summary_p else (summary_p or content_p or "日期逻辑无法判定，待确认"))
+            # B4：日期逻辑因输入缺失无法执行时静默跳过并按通过处理，不产生待确认
             continue
         if sub_status != "不通过":
             # B4：输入缺失导致规则无法执行时静默跳过并按通过处理
@@ -1153,6 +1251,9 @@ def _parse_date_audit(raw: str) -> Dict[str, Any]:
         status_text = "不通过" if issues else ("通过" if payload else "待确认")
     if not issues and pending:
         status_text = "待确认"
+    if not issues and status_text == "待确认":
+        # B4：日期维度不产生待确认，直接按通过处理
+        status_text = "通过"
 
     # 新格式已不含 tsummary，整体说明按 details 聚合生成
     if status_text == "待确认":
@@ -1212,10 +1313,7 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
                     continue
                 sub_status: str = str(detail.get("subStatus", "") or "").strip()
                 if sub_status and sub_status != "不通过":
-                    if _is_pending_status(sub_status):
-                        content_p: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
-                        summary_p: str = str(detail.get("summary", "") or "").strip()
-                        pending.append(f"{prefix}{content_p}：{summary_p}" if summary_p else f"{prefix}{content_p}：待确认")
+                    # B4：日期逻辑因输入缺失无法执行时静默跳过并按通过处理，不产生待确认
                     continue
                 content: str = str(detail.get("reviewContent", "") or "").strip() or "日期逻辑"
                 value: str = str(detail.get("reviewValue", "") or "").strip()
@@ -1234,6 +1332,9 @@ def _parse_origin_date_audit(raw: Any) -> Dict[str, Any]:
         status_text = "不通过" if issues else "通过"
     if not issues and pending:
         status_text = "待确认"
+    if not issues and status_text == "待确认":
+        # B4：日期维度不产生待确认，直接按通过处理
+        status_text = "通过"
     if status_text == "待确认":
         overall: str = "；".join(pending) or "原始记录日期逻辑审核无法判定，待人工确认"
     elif issues:
@@ -1671,7 +1772,7 @@ def _merge_env_dim(
 def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime: Runtime[Context]) -> SummaryAuditOutput:
     """
     title: 审核结果汇总
-    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（totalResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、结论由待确认归一为通过的条目单列且不计入问题数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度；报告侧标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）互不相关、已拆为两个独立子维度：前者构成「标准适配及废止审核」（按 details 的 subStatus 判定，结论二值化），后者新增「原始记录标准一致性审核」子维度归入多源数据审核分组
+    desc: 将 12 个子维度审核结果直接聚合，生成最终审核报告，并按资源库报告审核工作流 Report_Approval2_R 的结束节点变量结构输出审核结论与问题清单（totalResult/XXAudit 数组与 rptXXAudit 文本）；报告文档内容格式审核（rptContentAudit）与报告上下文一致性审核（rptContextAudit）在此合并为**单一**结构化 JSON 输出（结束节点变量仍为 rptContextAudit，label 固定为「报告基础信息审核」，结构为 label + status + details[index,reviewContent,reviewValue,subStatus,summary]，同 reviewValue 合并为一条、status 取两侧最差、待确认条目保留在明细中单列、计入「待确认项数」但不计入问题处数）；温湿度逻辑审核结果 originTepAudit 由温湿度逻辑审核节点输出，此处原样透传并作为「原始记录一致性审核」子维度；判定依据审核结果 originJudgAudit 由原始记录标准一致性审核节点输出，此处原样透传：有原始记录时计入原始记录一致性审核子维度，无原始记录时计入标准适配及废止审核子维度；报告侧标准有效性审核（rptStdAudit）与原始记录检测标准一致性审核（originStdAudit）互不相关、已拆为两个独立子维度：前者构成「标准适配及废止审核」（按 details 的 subStatus 判定，结论三态：通过/不通过/待确认），后者新增「原始记录标准一致性审核」子维度归入多源数据审核分组
     """
     ctx = runtime.context
     _ = ctx  # 保留上下文引用，用于链路追踪
@@ -1712,7 +1813,7 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
         else {}
     )
 
-    # 封面内容审核结果（结构化 JSON）：派生问题清单（结论只有通过/不通过，无待确认态）
+    # 封面内容审核结果（结构化 JSON）：派生问题清单（结论三态：通过/不通过/待确认）
     cover_payload = _parse_cover_audit(state.rptCoverAudit)
     cover_issues = _cover_issues(cover_payload)
     cover_status = _cover_status(cover_payload, cover_issues)

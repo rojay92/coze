@@ -2430,7 +2430,7 @@ def _to_content_payload(
     raw_status = str(result.get("status") or "").strip()
     # 顺序类条目被剔除后可能已无非合规项，此时不应再维持「不通过」（否则出现不通过却 0 条的矛盾）
     status = _status_with_pending(raw_status, unique_items)
-    # 对外结构：label + status(仅通过/不通过) + details[index/reviewContent/reviewValue/subStatus/summary]
+    # 对外结构：label + status(通过/不通过/待确认) + details[index/reviewContent/reviewValue/subStatus/summary]
     return build_content_audit_payload(slim_audit_items(unique_items), status, CONTENT_AUDIT_LABEL)
 
 
@@ -2543,7 +2543,7 @@ def _build_chunked_payload(
     if fail_count > 0:
         status = "不通过"
     elif items or failed_chunks > 0:
-        # 存在未成功扫描的分片时保留降级信号，出口统一归一为「通过」（对外只允许通过/不通过）
+        # 存在未成功扫描的分片时保留降级信号，出口为「待确认」（三态：通过/不通过/待确认）
         status = "待确认"
     else:
         status = "通过"

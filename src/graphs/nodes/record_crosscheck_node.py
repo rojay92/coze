@@ -58,7 +58,7 @@ def record_crosscheck_node(
                 records[position] if position < len(records) else records[-1]
             )
             details: List[Dict[str, Any]] = build_tep_details(finalized)
-            # 文件项结论二值化：任一条 detail 不通过即该份不通过，否则通过（取不到数据按通过处理）
+            # 文件项结论：任一条 detail 不通过即该份不通过，否则通过；取不到数据时按业务口径静默跳过、按通过处理（温湿度维度不产生待确认）
             item_status: str = (
                 STATUS_FAIL
                 if any(str(detail.get("subStatus", "") or "").strip() == STATUS_FAIL for detail in details)

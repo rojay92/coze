@@ -196,7 +196,8 @@ def rules_to_details(
     for rule in rules:
         if not isinstance(rule, dict):
             continue
-        sub_status: str = "通过" if safe_str(rule.get("status")) == "通过" else "不通过"
+        # B4：日期逻辑无法判定（规则因输入缺失未执行）时按通过处理，不产生待确认
+        sub_status: str = "不通过" if safe_str(rule.get("status")) == "不通过" else "通过"
         summary: str = safe_str(rule.get("summary"))
         if not summary:
             summary = pass_summary if sub_status == "通过" else FAIL_DETAIL_SUMMARY

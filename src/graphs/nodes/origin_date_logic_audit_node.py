@@ -184,7 +184,8 @@ def _origin_details(file_data: Dict[str, Any], file_index: int = 0) -> List[Dict
         for rule in raw_rules:
             if not isinstance(rule, dict):
                 continue
-            sub_status: str = "通过" if first_str(rule.get("status")) == "通过" else "不通过"
+            # B4：日期逻辑无法判定（规则因输入缺失未执行）时按通过处理，不产生待确认
+            sub_status: str = "不通过" if first_str(rule.get("status")) == "不通过" else "通过"
             summary: str = first_str(rule.get("summary"))
             if not summary:
                 summary = _PASS_SUMMARY if sub_status == "通过" else _FAIL_SUMMARY
