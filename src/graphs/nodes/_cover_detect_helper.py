@@ -20,7 +20,7 @@
   在调用大模型之前短路，避免正文首页被当成封面导致封面审核空转。
 """
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 logger_name = "cover_detect"
 
@@ -520,3 +520,112 @@ def extract_head_fields(text: str) -> Dict[str, str]:
         if value:
             fields[key] = value
     return fields
+
+
+# 检测单位字段的原文标签：只有「标签 + 值」成对出现，才认为该字段在封面被明确标注
+TEST_UNIT_LABELS: Tuple[str, ...] = ("检测单位", "检测机构", "检验单位", "检验机构", "试验单位")
+
+# 水印/流转水印片段：`公司名-姓名(部门)`，如「中大智能科技股份有限公司-赵丽(总部环境)」
+# 这类文字覆盖在每一页上，属于版式噪声，不是报告字段内容
+_WATERMARK_TOKEN_RE = re.compile(
+    r"[\u4e00-\u9fa5A-Za-z0-9]{2,30}?(?:股份有限公司|有限公司|集团|研究院|检测中心|检测站)"
+    r"\s*[-—–－]\s*[\u4e00-\u9fa5A-Za-z]{1,8}\s*[（(][^）)\n]{1,24}[）)]"
+)
+# 重复行判定：同一行出现 ≥ 该次数视为页眉/页脚/水印噪声（短行不参与）
+_REPEAT_LINE_MIN = 2
+_REPEAT_LINE_MIN_LEN = 4
+
+
+def _norm_ws(text: str) -> str:
+    """去掉全部空白，用于跨换行/多空格的比较"""
+    return re.sub(r"\s+", "", text or "")
+
+
+def strip_watermarks(text: str) -> Tuple[str, int]:
+    """剔除水印与重复版式噪声，返回 (处理后文本, 剔除的水印片段数)
+
+    仅用于「检测单位是否有原文标签」的校验，不改变送模文本与其他字段抽取结果。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return "", 0
+    removed: int = 0
+    cleaned_lines: List[str] = []
+    for raw_line in text.splitlines():
+        line: str = raw_line
+        pieces: List[str] = []
+        cursor: int = 0
+        for matched in _WATERMARK_TOKEN_RE.finditer(line):
+            pieces.append(line[cursor:matched.start()])
+            cursor = matched.end()
+            removed += 1
+        pieces.append(line[cursor:])
+        cleaned: str = "".join(pieces).strip()
+        if cleaned:
+            cleaned_lines.append(cleaned)
+
+    # 重复行（页眉/页脚/水印）：同一内容出现多次时只保留首次
+    counts: Dict[str, int] = {}
+    for line in cleaned_lines:
+        key: str = _norm_ws(line)
+        if len(key) >= _REPEAT_LINE_MIN_LEN:
+            counts[key] = counts.get(key, 0) + 1
+    kept: List[str] = []
+    seen_repeat: Set[str] = set()
+    for line in cleaned_lines:
+        key = _norm_ws(line)
+        if len(key) >= _REPEAT_LINE_MIN_LEN and counts.get(key, 0) >= _REPEAT_LINE_MIN:
+            if key in seen_repeat:
+                removed += 1
+                continue
+            seen_repeat.add(key)
+        kept.append(line)
+    return "\n".join(kept), removed
+
+
+def _contains_value(value_norm: str, window: str) -> bool:
+    """值是否落在候选窗口内：允许窗口是该值的片段（截断），但要求长度足够"""
+    window_norm: str = _norm_ws(window)
+    if not value_norm or not window_norm:
+        return False
+    if value_norm in window_norm:
+        return True
+    if window_norm in value_norm and len(window_norm) >= 4:
+        return True
+    return False
+
+
+def has_labeled_value(
+    text: str,
+    labels: Tuple[str, ...],
+    value: str,
+    window: int = 60,
+) -> bool:
+    """判断 value 是否在原文中与某个标签形成「标签+值」的对应关系
+
+    支持三种版式（文本抽取顺序不同导致的差异）：
+    1. 同一行、标签后跟值（`检测单位：XX公司`）；
+    2. 表格右列被拼到行首（`XX公司  检测单位`）；
+    3. 标签与值分处相邻两行（`检测单位` / `XX公司`）。
+
+    说明：只认标签邻域内的值，用于拦截「机构落款/公章/页眉页脚/水印里的公司名被
+    推断成检测单位」的情况；标签与值之间允许插入少量其他列内容（window 控制）。
+    """
+    value_norm: str = _norm_ws(value)
+    if not value_norm or not isinstance(text, str) or not text.strip():
+        return False
+    lines: List[str] = [line.strip() for line in text.splitlines() if line.strip()]
+    for index, line in enumerate(lines):
+        for label in labels:
+            pos: int = line.find(label)
+            while pos >= 0:
+                end: int = pos + len(label)
+                tail: str = line[end:end + window]
+                if _contains_value(value_norm, tail):
+                    return True
+                if pos >= 2 and _contains_value(value_norm, line[max(0, pos - window):pos]):
+                    return True
+                if len(_norm_ws(tail)) <= 3 and index + 1 < len(lines):
+                    if _contains_value(value_norm, lines[index + 1][:window]):
+                        return True
+                pos = line.find(label, end)
+    return False

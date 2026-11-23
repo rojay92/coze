@@ -22,11 +22,14 @@ from graphs.nodes._knowledge_helper import resolve_document_text
 from graphs.nodes._cover_detect_helper import (
     MAX_CANDIDATES,
     PAGE_TEXT_LIMIT,
+    TEST_UNIT_LABELS,
     decide_verdict,
     detect_single_page_body,
     extract_head_fields,
+    has_labeled_value,
     pick_candidates,
     rule_verdict,
+    strip_watermarks,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,6 +162,35 @@ def _fill_head_fields(cover: Dict[str, Any], text: str) -> Dict[str, str]:
         cover[key] = value
         filled[key] = value
     return filled
+
+
+def _drop_unlabeled_test_unit(cover: Dict[str, Any], text: str) -> Dict[str, str]:
+    """校验检测单位是否有原文标签支撑，无标签则丢弃并返回丢弃说明
+
+    背景：封面底部常有机构落款、公章（「XX公司 检测报告专用章」）以及满页流转水印
+    （`公司名-姓名(部门)`），模型会把这些机构名推断成「检测单位」，导致封面上根本没有
+    「检测单位」栏的报告也产出该审核项、并因 LIMS 无值而整单落到「待确认」。
+
+    口径：只有原文出现「检测单位/检测机构/检验单位/检验机构/试验单位」标签，且值与标签
+    构成同行或相邻行的对应关系时，才保留 testUnit；否则丢弃（宁可缺失，不做推断）。
+    """
+    value: str = _safe_str(cover.get("testUnit")).strip()
+    if not value:
+        return {}
+    clean_text, removed_noise = strip_watermarks(text)
+    if has_labeled_value(clean_text, TEST_UNIT_LABELS, value):
+        return {}
+    cover.pop("testUnit", None)
+    logger.info(
+        "丢弃无标签的检测单位：value=%s（已剔除水印/重复行 %d 处，原文未出现检测单位类标签）",
+        value,
+        removed_noise,
+    )
+    return {
+        "testUnit": (
+            f"原文未出现「检测单位/检测机构」标签，已丢弃机构落款、公章、页眉页脚或水印中的机构名「{value}」"
+        )
+    }
 
 
 def _evidence_of(scored: Dict[str, Any], verdict: str, reason: str) -> Dict[str, Any]:
@@ -390,6 +422,15 @@ def cover_extract_node(
                 if filled_recheck:
                     field_count = _count_fields(cover)
                     evidence["ruleFillFields"] = sorted(filled_recheck.keys())
+
+            # 检测单位必须「标签+值」成对出现：落款/公章/页眉页脚/水印里的机构名不算检测单位
+            verify_text: str = head_text
+            if len(candidates) > 1:
+                verify_text = head_text + "\n" + _safe_str(candidates[1].get("text"))
+            dropped: Dict[str, str] = _drop_unlabeled_test_unit(cover, verify_text)
+            if dropped:
+                evidence["droppedFields"] = dropped
+                field_count = _count_fields(cover)
         else:
             # 判定与抽取互斥：非封面不保留任何字段，coverData 为空字典
             cover = {}
