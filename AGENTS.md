@@ -1714,3 +1714,12 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **节点层**（`nodes/coding_audit_node.py`）：`_audit_side` 改用 `build_rule_cases` + `check_rule_cases`，按 `pass/fail/unknown` 三态分流：fail → 不通过明细、pass → 通过明细、unknown → 交大模型；旧式流水号（第2-3位非字母）仍只核长度。
 - **效果**：`BSL-GCS032-260105` → 通过（`长度与段位固定值均符合编码规则（17位，合法位数 17/18/19/20 位；…；第1位=B、第4位=-、第11位=-）`）；17/18/19/20 位（不加工地码）与 20/21/22/23/24 位（加工地码）编号及规则全部示例均通过；反例 `BSL-GCS0321260105` 仍判「第11位应为固定值「-」」不通过。
 - **校验**：新增 `src/tests/test_code_rule_cases.py`（8 项），`pytest src/tests` 827 通过 / 67 失败（失败项与 HEAD 基线完全一致，均为存量问题，非本次引入）。
+
+## 变更记录：检测结果表「无实测数值」误报治理（表格矩阵重建 + 视图隔离 + 表头噪声拦截，2026-11）
+
+- **根因**：多列表格页的 PDF 文本层按视觉行拼接，同一单元格内多个试件的实测值（如 `325` 与 `325` 两行）被拆到不同视觉行、并与下一行项目错位，审核模型据此误判「检测结果列无实测数值，仅标注符合」。
+- **表格矩阵重建**（新增 `nodes/_table_grid_helper.py`）：优先 `page.find_tables()` 取行列数，栅格边界由 bbox 经 `_fill_bounds` 补齐（合并单元格会吃掉内部边界），单元格文本按坐标用 words 回填（**不用 `table.extract()`，其按绘制顺序拼接会把 `-2.9` 拼成 `2 9 - .`**）；无 find_tables 时退化为 words 行/列聚类。后处理 `_postprocess_grid`：续行**先并入上一行**（要求上一行该列为空或数值，防止并到表头/跨项目），再考虑并入下一行；同值夹逼填充。`render_page_table_view` 仅在表头含 ≥2 个栏位特征词时输出 Markdown 视图。
+- **视图隔离（只给审核用）**：`_input_extract_helper` 对多列表格页追加【第N页·表格视图】（开关 `TABLE_GRID_VIEW`，默认开）；`input_extract_node` 用 `split_table_views` 把视图从正文剥离，存入 `extractionQuality.table_views`——**视图留在正文会污染字段抽取**；`doc_slice_node` 用 `attach_table_views` 按页码挂到分片，`loop_graph._model_text` 随分片送模；`format_audit_node` 回退整篇模式把视图拼回 prompt_text（总量 2 万字符上限）。
+- **数值回查守卫**（`format_audit_node._result_value_recall_items`）：仅对 match=不通过且命中「无实测数值/仅标注符合」类措辞的条目，按页号 + 项目名回原文 ±2 行找数字（排除 ≥≤<>± 比较值与序号本身）；找到 → 降「待确认」并注明疑为文本层错位，找不到 → 保留原不通过（真缺失不放行）。`config/format_audit_llm_cfg.json` 增加表格视图使用规则（`325/325` 是多试件实测值，不得判无数值；冲突以视图为准）。
+- **表头噪声拦截**：`_field_assembler.is_header_only_value` + `_value_acceptable` 拦截「单位/序号/检测项目/技术要求/检测结果/单项判定…」等栏位名作为任何字段的候选值；`structured_extract_node` 对模型直读的 archivesName/paramName/contentName/sampleName/testCategory/testUnit 再做一次清洗（置空 + 警告留痕），`config/structured_extract_llm_cfg.json` 同步补禁令。实测 `archivesName` 曾被抽成表头「单位」，导致资质范围审核出现「公路工程/钢筋/单位 超资质」误判。
+- **校验**：新增 `src/tests/test_table_grid_helper.py`（6 项）、`test_table_view_attach.py`（4 项）、`test_header_noise_values.py`（3 项）；`pytest src/tests` 847 通过 / 68 失败（与基线失败集合完全一致，无新增）；test_run（封面 + 正文 + 6 列双值检测结果表）格式异常不再报「无实测数值」、资质范围不再出现「/单位」，剩余格式异常为真实多余空格。

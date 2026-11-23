@@ -461,9 +461,27 @@ def _is_meaningful(value: str) -> bool:
     return bool(stripped)
 
 
+# 表格列头/栏位名词：表头行被误读成「标签：值」时，值会退化成「单位」「检测结果」这类栏位名
+# （实测 archivesName 被抽成表头「单位」），它们是表格结构而非字段内容，任何字段都不得取这些值
+_HEADER_ONLY_VALUES = {
+    "单位", "序号", "编号", "页码", "日期", "姓名", "备注", "说明", "结论", "判定", "单项判定",
+    "检测项目", "检验项目", "试验项目", "项目名称", "项目", "参数", "参数名称", "检测参数",
+    "技术要求", "技术条件", "标准值", "标准规定", "规定值", "允许偏差", "技术指标",
+    "检测结果", "检验结果", "试验结果", "实测值", "检测值", "检验值", "结果", "结果判定",
+    "检测依据", "检验依据", "检测方法", "试验方法", "方法标准", "仪器设备", "仪器编号",
+}
+
+
+def is_header_only_value(value: Any) -> bool:
+    """值整体就是表格列头/栏位名词（去空白后完全相等），视为表头噪声而非字段内容"""
+    return _norm(value) in _HEADER_ONLY_VALUES
+
+
 def _value_acceptable(field: str, value: str) -> bool:
     """按字段类型做合理性校验：日期字段必须是日期，编号字段必须含字母或数字"""
     if not _is_meaningful(value):
+        return False
+    if is_header_only_value(value):
         return False
     if field in _DATE_FIELDS:
         return _date_key(value) is not None

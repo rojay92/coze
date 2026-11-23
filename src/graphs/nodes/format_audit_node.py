@@ -40,6 +40,7 @@ from graphs.nodes._layout_extract_helper import match_field
 from graphs.nodes._field_assembler import field_state, match_target_field
 from graphs.nodes._field_state import find_na_block, find_na_row, is_placeholder_value, label_row_keys
 from graphs.nodes._extract_quality_helper import EMPTY_SLOT_PATTERNS
+from graphs.nodes._table_grid_helper import page_text_of, row_numbers_in_text
 
 logger = logging.getLogger(__name__)
 
@@ -899,6 +900,141 @@ def _page_text_looks_tabular(report_text: str, page: int) -> bool:
         if len(segments) >= 3:
             tabular += 1
     return tabular >= 3 and tabular / len(lines) >= 0.2
+
+
+# 「数据空缺」类结论：检测结果/实测值列被判「没填数值、只写判定词」
+# 这类结论在表格页上常由文本层列错位造成（窄列双值、合并单元格判定列被拼到相邻行），
+# 命中后回到原文按项目名回查数值：原文有值即判抽取伪影，降级待确认；原文确实无值才保留。
+_DATA_GAP_KEYWORDS: Tuple[str, ...] = (
+    "无实测数值",
+    "无实测值",
+    "未填实测值",
+    "未填写实测",
+    "未给出实测值",
+    "无实测数据",
+    "结果列为空",
+    "结果列无",
+    "结果栏为空",
+    "结果栏无",
+    "检测结果为空",
+    "仅标注符合",
+    "仅标注合格",
+    "仅写符合",
+    "只写符合",
+    "仅填符合",
+    "仅记录符合",
+)
+# 项目名候选：条目摘要里的括注，如「序号2（屈服强度）」
+_PROJECT_BRACKET_RE = re.compile(r"[（(]([\u4e00-\u9fa5]{2,12})[）)]")
+_PROJECT_LABEL_RE = re.compile(r"检测项目[为是：:]\s*([\u4e00-\u9fa5]{2,12})")
+# 序号：如「序号2」「第2行」
+_SEQ_TEXT_RE = re.compile(r"序号\s*(\d{1,3})")
+_PROJECT_STOPWORDS: Tuple[str, ...] = ("符合", "合格", "不合格", "不符合", "实测值", "无实测", "空值")
+# 单页回查窗口（行）：项目名所在行上下各 2 行
+_RECALL_WINDOW_LINES: int = 2
+
+
+def _item_project_name(item: Dict[str, Any]) -> str:
+    """从条目摘要里提取检测项目名（用于按行锚定回查数值）"""
+    summary: str = str(item.get("summary", "") or "")
+    if not summary:
+        return ""
+    for matched in _PROJECT_BRACKET_RE.finditer(summary):
+        candidate: str = matched.group(1).strip()
+        if any(word in candidate for word in _PROJECT_STOPWORDS):
+            continue
+        return candidate
+    labelled = _PROJECT_LABEL_RE.search(summary)
+    if labelled:
+        return labelled.group(1).strip()
+    return ""
+
+
+def _item_sequence_no(item: Dict[str, Any]) -> Optional[int]:
+    """从条目摘要里提取表格序号（用于排除「序号」本身被当成实测值）"""
+    summary: str = str(item.get("summary", "") or "")
+    matched = _SEQ_TEXT_RE.search(summary)
+    if not matched:
+        return None
+    try:
+        return int(matched.group(1))
+    except (TypeError, ValueError):
+        return None
+
+
+def _result_value_recall_items(
+    items: List[Dict[str, Any]], quality: Any, report_text: str = ""
+) -> List[Dict[str, Any]]:
+    """「结果列无实测数值」类结论的原文数值回查（抽取伪影拦截）
+
+    机制：文本层按视觉行拼接时，检测结果列的窄列双值（325/325）会被拆到相邻行/列，
+    模型只看到「符合」，于是判「无实测数值」。这里回到原文该页，按项目名锚定行并取附近数字，
+    排除技术要求列比较值（≥300、±4.5）与序号后，若仍能检出数值，即说明原文有值，
+    结论降级为「待确认」并在摘要写明检出值，交人工复核；检不出则保留原判定（真缺失不放行）。
+    """
+    if not report_text or not items:
+        return items
+    resolved: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            resolved.append(item)
+            continue
+        if _normalize_match(item.get("match")) != "不通过":
+            resolved.append(item)
+            continue
+        text_all: str = f"{item.get('field', '')}{item.get('type', '')}{item.get('summary', '')}"
+        if not any(keyword in text_all for keyword in _DATA_GAP_KEYWORDS):
+            resolved.append(item)
+            continue
+        project: str = _item_project_name(item)
+        if not project:
+            resolved.append(item)
+            continue
+        refs: List[int] = _item_page_refs(item)
+        if not refs:
+            resolved.append(item)
+            continue
+        seq: Optional[int] = _item_sequence_no(item)
+        evidence: str = ""
+        for page in refs:
+            page_text: str = page_text_of(report_text, page)
+            if not page_text:
+                continue
+            values: List[str] = []
+            for number in row_numbers_in_text(page_text, project, window=_RECALL_WINDOW_LINES):
+                text_number: str = number.strip()
+                if not text_number:
+                    continue
+                # 排除单字符数字（行号/序号）与条目自述的序号本身
+                if re.fullmatch(r"\d", text_number):
+                    continue
+                if seq is not None and text_number == str(seq):
+                    continue
+                values.append(text_number)
+            if values:
+                joined: str = "/".join(values[:4])
+                evidence = f"第{page}页「{project}」该行原文含数值 {joined}"
+                break
+        if not evidence:
+            resolved.append(item)
+            continue
+        summary: str = str(item.get("summary", "") or "").strip()
+        logger.info(
+            "格式审核：条目「%s」判「结果列无数值」，但原文回查到实测值（%s），降级待确认",
+            str(item.get("field", "") or ""),
+            evidence,
+        )
+        resolved.append(
+            {
+                **item,
+                "match": "待确认",
+                "summary": (
+                    f"{summary}（{evidence}，疑为 PDF 文本层按视觉行拼接导致结果列错位，"
+                    "请人工复核实测值）"
+                ),
+            }
+        )
+    return resolved
 
 
 def _downgrade_table_layout_items(
@@ -2416,6 +2552,7 @@ def _to_content_payload(
     )
     # 多列表格页上的「错位类」结论：文本层按视觉行拼接造成的抽取伪影，按口径直接剔除
     unique_items = _adjudicate_sequence_gap_items(unique_items, extraction_quality, report_text)
+    unique_items = _result_value_recall_items(unique_items, extraction_quality, report_text)
     unique_items = _downgrade_table_layout_items(unique_items, extraction_quality, report_text, drop=True)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     unique_items = _drop_self_dismissed_items(unique_items)
@@ -2527,6 +2664,7 @@ def _build_chunked_payload(
     # 表格页上的「编号/序号跳号」类结论：文本层编号序列不可信，直接剔除（不留待确认噪音）
     items = _adjudicate_sequence_gap_items(items, extraction_quality, report_text)
     # 多列表格页上的「错位类」结论：文本层按视觉行拼接造成的抽取伪影，按口径直接剔除
+    items = _result_value_recall_items(items, extraction_quality, report_text)
     items = _downgrade_table_layout_items(items, extraction_quality, report_text, drop=True)
     # 模型自述「无需处置/属抽取伪影」却仍标不通过的条目按口径丢弃
     items = _drop_self_dismissed_items(items)
@@ -2715,6 +2853,25 @@ def format_audit_node(state: FormatAuditInput, config: RunnableConfig, runtime: 
         tail_chars=FALLBACK_TAIL_CHARS,
         anchor_chars=FALLBACK_ANCHOR_CHARS,
     )
+    # 表格视图随抽取质量下传（正文已剥离，避免字段抽取误读表头）：回退整篇审核时按页补回，
+    # 供表内判定使用；总量设上限，防止多页表格把回退片段重新撑大
+    fallback_quality: Dict[str, Any] = state.extractionQuality if isinstance(state.extractionQuality, dict) else {}
+    fallback_views: Any = fallback_quality.get("table_views")
+    if isinstance(fallback_views, dict) and fallback_views:
+        view_blocks: List[str] = []
+        view_chars = 0
+        for raw_page in sorted(fallback_views, key=lambda k: str(k)):
+            view_text = str(fallback_views.get(raw_page) or "").strip()
+            if not view_text:
+                continue
+            if view_chars + len(view_text) > 20000:
+                logger.info("回退模式表格视图超出 20000 字符上限，其余页视图省略（仍由数值回查守卫兜底）")
+                break
+            view_blocks.append(f"【第{raw_page}页·表格视图】\n{view_text}")
+            view_chars += len(view_text)
+        if view_blocks:
+            prompt_text = f"{prompt_text}\n\n" + "\n\n".join(view_blocks)
+            logger.info("回退模式已附加表格视图：%d 页 / %d 字符", len(view_blocks), view_chars)
     logger.info(
         "文档内容格式审核回退模式输入瘦身：原文 %d 字符 → 片段 %d 字符（压缩 %.1f%%）",
         len(llm_text),

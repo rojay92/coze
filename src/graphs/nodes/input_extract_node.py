@@ -24,6 +24,7 @@ from graphs.nodes._extract_quality_helper import (
     verify_and_fill_empty_slots,
     page_quality_report,
 )
+from graphs.nodes._table_grid_helper import split_table_views
 from utils.file.file import File
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,8 @@ def extract_inputs_node(
             report_candidates = {}
         # 页级抽取质量自检：标注可疑页（空页/单字成行/数字单位断行/括号不配平/第二通道更完整/空槽未核实）
         # 多列表格页单独标记：这类页文本层按视觉行拼接，文字「错位」多为抽取伪影，审核侧据此降级待确认
+        # 表格视图单独保存：留在正文里会让字段抽取节点把表头（如「单位」）当成字段值
+        report_text, table_views = split_table_views(report_text)
         unresolved_slots = repair.get("unresolved")
         try:
             extraction_quality = page_quality_report(
@@ -107,6 +110,10 @@ def extract_inputs_node(
         except Exception as e:  # noqa: BLE001 - 质量自检失败不阻断抽取
             logger.warning("页级抽取质量自检失败（不影响抽取）：%s", e)
             extraction_quality = {}
+        if table_views:
+            extraction_quality = dict(extraction_quality or {})
+            extraction_quality["table_views"] = table_views
+            logger.info("表格视图：%d 页已单独保存，供格式审核使用（不进入字段抽取正文）", len(table_views))
 
     report_library: list = []
     if report_text and report_text.strip():

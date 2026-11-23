@@ -10,6 +10,7 @@ from graphs.state import DocSliceInput, DocSliceOutput
 from graphs.nodes._cover_flag import cover_enabled
 from graphs.nodes._doc_slice_helper import build_slices, save_chunks
 from graphs.nodes._table_row_helper import attach_table_rows
+from graphs.nodes._table_grid_helper import attach_table_views
 from graphs.nodes._knowledge_helper import resolve_document_text
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,11 @@ def doc_slice_node(state: DocSliceInput, config: RunnableConfig, runtime: Runtim
     # 表格行记录按页码挂到分片：分片扫描时随正文送模型，判定字段归属以行记录为准，
     # 避免文本层行拼接把相邻两行的单元格值当成同一字段（跨行误配）
     attach_table_rows(chunks, str(getattr(state, "reportTableRows", "") or ""))
+    # 表格视图只进审核分片：字段抽取正文已剥离视图，避免表头（如「单位」）被当成字段值
+    quality: Dict[str, Any] = state.extractionQuality if isinstance(state.extractionQuality, dict) else {}
+    views: Any = quality.get("table_views")
+    if isinstance(views, dict) and views:
+        attach_table_views(chunks, views)
     key = str(stats.get("cache_key", "") or "")
     chunk_count = int(stats.get("chunk_count", 0) or 0)
     batch_count = int(stats.get("batch_count", 0) or 0)

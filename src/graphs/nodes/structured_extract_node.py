@@ -22,6 +22,7 @@ from graphs.nodes._field_assembler import (
     build_candidates,
     render_prompt,
     _normalize_equipment_no,
+    is_header_only_value,
 )
 from graphs.nodes._verify_helper import verify_fields
 from graphs.nodes._evidence_guard_helper import compute_field_states
@@ -504,6 +505,15 @@ def structured_extract_node(
             logger.info("候选编号回填完成：引用 %d 个候选，无冲突", len(evidence_map))
         if evidence_issues:
             logger.warning("候选编号回填被拒绝/忽略（未改写字段，留痕待确认）：%s", evidence_issues)
+
+    # 表头噪声清洗：模型从正文表格里按「标签：值」直读时，可能把表头行的相邻单元格当成值
+    # （实测 archivesName 被抽成表头「单位」）。这类栏位名不是字段内容，统一清空并留痕，
+    # 让下游按「原文不存在该字段」处理，而不是拿「单位」去做资质范围/一致性比对
+    for field_name in ("archivesName", "paramName", "contentName", "sampleName", "testCategory", "testUnit"):
+        field_value: Any = result.get(field_name)
+        if isinstance(field_value, str) and is_header_only_value(field_value):
+            logger.warning("结构化抽取剔除表头噪声值：%s=%r（原文表格栏位名，非字段内容）", field_name, field_value)
+            result[field_name] = ""
 
     detection_standards = _normalize_standards(result)
     judg_standards = _normalize_judg_standards(result)

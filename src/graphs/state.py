@@ -962,6 +962,7 @@ class DocSliceInput(BaseModel):
     reportLibrary: list = Field(default=[], description="报告知识库文档ID列表，文本为空时从此读取")
     reportId: str = Field(default="", description="报告业务ID（用于缓存键兜底）")
     reportTableRows: str = Field(default="", description="报告表格行记录（一行一条、带页码与列名）：按页码挂到对应分片，供分片扫描按行归属判定字段")
+    extractionQuality: dict = Field(default={}, description="抽取质量信息：其中的 table_views（页号→表格视图）按页码挂到对应分片，供分片扫描还原本页表格矩阵")
 
 
 class DocSliceOutput(BaseModel):

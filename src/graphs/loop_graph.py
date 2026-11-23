@@ -147,9 +147,16 @@ def _model_text(chunk: Dict[str, Any]) -> str:
     marked = str(chunk.get("text_marked", "") or "")
     body = marked if marked.strip() else str(chunk.get("text", "") or "")
     rows = str(chunk.get("table_rows", "") or "").strip()
-    if not rows:
-        return body
-    return f"{body}\n\n【本分片表格行记录（一行一条；判定字段归属以本块为准）】\n{rows}\n"
+    if rows:
+        body = f"{body}\n\n【本分片表格行记录（一行一条；判定字段归属以本块为准）】\n{rows}\n"
+    # 表格视图（按页坐标还原的矩阵）只给审核用：字段抽取正文不含视图，避免表头被当成字段值
+    table_view = str(chunk.get("table_view", "") or "").strip()
+    if table_view:
+        body = (
+            f"{body}\n\n【本分片表格视图（按页面坐标还原的表格矩阵；表内判定以本块为准，"
+            f"「325/325」这类写法是同一单元格内多个试件的实测值，不属于无数值）】\n{table_view}\n"
+        )
+    return body
 
 
 def _scan_one_chunk(

@@ -32,6 +32,7 @@ from utils.file.file import File, FileOps, infer_file_category
 from graphs.nodes._llm_helper import get_text_content
 from graphs.nodes._extract_quality_helper import is_lone_label_line, is_orphan_value_line
 from graphs.nodes._continuity_restore import _env_on, reflow_two_column_blocks, restore_text
+from graphs.nodes._table_grid_helper import render_page_table_view
 from storage.database.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
@@ -657,6 +658,7 @@ def _extract_pdf_text_with_pages(file_obj: File) -> str:
         parts: List[str] = []
         engine_stat: Dict[str, int] = {}
         reconnect_total: int = 0
+        table_view_pages: List[int] = []
         for idx in range(1, len(reader.pages) + 1):
             candidates: List[Tuple[str, str]] = []
             if pym_doc is not None and idx - 1 < int(pym_doc.page_count):
@@ -707,6 +709,18 @@ def _extract_pdf_text_with_pages(file_obj: File) -> str:
             reconnect_total += reconnected
             engine_stat[engine] = engine_stat.get(engine, 0) + 1
             parts.append(f"【第{idx}页】\n{page_text}")
+            # 表格页追加「表格视图」：按文字坐标还原单元格矩阵，抵消按视觉行拼接造成的列错位
+            # （检测结果列的窄列双值、合并单元格判定列，纯文本会被拆到相邻行/列）
+            if _env_on("TABLE_GRID_VIEW") and pym_doc is not None:
+                try:
+                    page_obj: Any = pym_doc[idx - 1]
+                    if _page_is_multi_column(page_obj):
+                        table_view: str = render_page_table_view(page_obj)
+                        if table_view:
+                            parts.append(f"【第{idx}页·表格视图】\n{table_view}")
+                            table_view_pages.append(idx)
+                except Exception as table_error:  # noqa: BLE001
+                    logger.warning("第%d页表格视图生成失败：%s", idx, table_error)
         if pym_doc is not None:
             try:
                 pym_doc.close()
@@ -716,6 +730,12 @@ def _extract_pdf_text_with_pages(file_obj: File) -> str:
             logger.info("PDF 标签-值就近重连 %d 处（文本顺序错乱修复）", reconnect_total)
         if engine_stat:
             logger.info("PDF 按页抽取通道分布: %s", engine_stat)
+        if table_view_pages:
+            logger.info(
+                "PDF 表格视图：%d 页追加结构化表格（前10页 %s）",
+                len(table_view_pages),
+                table_view_pages[:10],
+            )
         return "\n\n".join(parts).strip()
     except Exception as exc:  # noqa: BLE001
         logger.warning("按页提取 PDF 文本失败，回退普通文本提取: %s", exc)
