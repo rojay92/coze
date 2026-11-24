@@ -2,10 +2,18 @@
 import re
 from typing import Any, Dict, List, Tuple
 
-# 仪器字段锚点：兼容"主要仪器设备名称及编号"在 OCR 中出现的空格/换行/缺字变体
-_ANCHOR = re.compile(r"主\s*要\s*仪\s*器\s*设\s*备\s*名?\s*称?\s*及?\s*编?\s*号?")
+# 仪器字段锚点：兼容"主要仪器设备名称及编号"/"主检仪器设备"在 OCR 中出现的空格/换行/缺字变体
+# （报告与原始记录的仪器清单标题两种写法都有，只认"主要"会让"主检仪器设备"整段漏抽）
+_ANCHOR = re.compile(r"主\s*(?:要|检)\s*仪\s*器\s*设\s*备\s*名?\s*称?\s*及?\s*编?\s*号?")
 # 仪器编号：ZDJC 前缀 + 若干连字符分段（支持 ZDJC-1999 / ZDJC-IV-FJ0368 / ZDJC-2020-TP0033）
 _CODE = re.compile(r"ZDJC(?:[-\u2010-\u2015]?[A-Z0-9]{1,6}){1,5}")
+# 段落式仪器清单：名称与括号编号配对（"电热鼓风恒温干燥箱(ZDJC-4579)、标准恒温水浴（ZDJC-4673）"）
+# 段落形态没有表格网格也没有换行分隔，只能按括号配对独立抽取
+_PAREN_PAIR = re.compile(
+    r"(?P<name>[A-Za-z0-9]{0,8}[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9（）()·\-]{0,38}?)"
+    r"\s*[（(]\s*(?P<code>ZDJC(?:[-\u2010-\u2015]?[A-Za-z0-9]{1,6}){1,5})\s*[)）]",
+    re.IGNORECASE,
+)
 # "仪器编号" 单元格锚点（表格形式：仪器型号|ZBL-S260|仪器编号|ZDJC-1999）
 _CODE_CELL = re.compile(r"仪\s*器\s*编\s*号\s*[|:：\s]*([A-Za-z0-9\-\u2010-\u2015]{4,25})")
 # 多仪器分隔符
@@ -16,6 +24,11 @@ _STOPS = ("序号", "检测日期", "混凝土类型", "实测", "构件名称",
 # （与 _origin_table_helper._RESIDUAL_LABELS 同源；本模块独立定义，避免与表格还原模块互相导入）
 # 这些碎片出现在仪器名前缀里会让下游「名称（编号）」比对出现「称及编号 水泥胶砂搅拌机」这类脏名
 _RESIDUAL_LABELS: Tuple[str, ...] = (
+    # 仪器清单标题本身（「1.4 主检仪器设备」折行后可能与首台仪器名连成一串）
+    "主要仪器设备名称及编号",
+    "主检仪器设备名称及编号",
+    "主要仪器设备",
+    "主检仪器设备",
     "仪器设备名称及编号",
     "名称及编号",
     "称及编号",
@@ -26,6 +39,24 @@ _RESIDUAL_LABELS: Tuple[str, ...] = (
 )
 # 残片两侧可能存在的分隔符（冒号、竖线、折线、顿号等）
 _RESIDUAL_TRIM: str = " \t:：|-—–－、,，;；"
+# 台账栏位名（非仪器本体名称）：「厂名/产地」「品种标、号/规格」这类复合栏位名被版式还原成
+# 名称后，会带着空编号流到 LIMS 查询，变成无意义的「待确认」明细，这里按「整串只由栏位词拼接」拦截
+_LABEL_ONLY = re.compile(
+    r"^(?:(?:"
+    r"厂名|厂址|厂家|生产厂|生产厂家|制造厂|制造厂家|制造商|产地|国别|国别产地"
+    r"|品种|品种标|品种标号|标号|牌号|号|规格|规格型号|型号|型号规格|名称"
+    r"|仪器|设备|仪器设备|仪器名称|设备名称|编号|唯一性编号|管理编号|资产编号|出厂编号"
+    r"|检测日期|检验日期|检定日期|试验日期|检定有效期|有效期|结论|说明|备注|数量|单位|序号"
+    r")[\/／、,，·\s]*)+$"
+)
+
+
+def is_field_label(name: str) -> bool:
+    """判断名称是否为台账栏位名（非仪器本体名称）"""
+    text: str = re.sub(r"\s+", "", str(name or ""))
+    if not text:
+        return True
+    return bool(_LABEL_ONLY.match(text))
 
 
 def normalize_code(code: str) -> str:
@@ -98,7 +129,11 @@ def clean_name(raw: str) -> str:
     name: str = str(raw or "").strip(" :：|-")
     # 去掉名称头部残留的栏目标签残片（"称及编号 水泥胶砂搅拌机" → "水泥胶砂搅拌机"）
     name = _strip_leading_residual(name)
-    name = re.sub(r"^[^\u4e00-\u9fa5]+", "", name)
+    # 只去首部的标点/符号残留，保留「20kN微机控制电子万能试验机」这类字母数字前缀，
+    # 否则报告侧与原始记录侧同一台仪器的名称会对不上，一致性审核会误判「名称不一致」
+    name = re.sub(r"^[^0-9A-Za-z\u4e00-\u9fa5]+", "", name)
+    # PDF 折行处常插入空格（「标准恒温水 浴」）：中文字符之间的空白一律去掉，避免同名仪器被拆成两台
+    name = re.sub(r"(?<=[\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])", "", name)
     # 去掉名称尾部残留的字段标签（"混凝土回弹仪 编号" → "混凝土回弹仪"）
     name = re.sub(r"\s*(?:仪器编号|设备编号|仪器名称|设备名称|型号|编号|名称)\s*$", "", name)
     # 去掉按编号切段后残留在名称首尾的孤立括号（"试验机（" → "试验机"）
@@ -112,7 +147,7 @@ def regex_extract(text: str) -> List[Tuple[str, str]]:
     if not text:
         return pairs
 
-    # 形态 1：以"主要仪器设备名称及编号"为锚点，向右取窗口
+    # 形态 1：以"主要仪器设备名称及编号/主检仪器设备"为锚点，向右取窗口
     for m in _ANCHOR.finditer(text):
         window = text[m.end(): m.end() + 140].replace("\n", " ").replace("|", " ")
         window = re.sub(r"\s+", " ", window).strip()
@@ -126,13 +161,27 @@ def regex_extract(text: str) -> List[Tuple[str, str]]:
             idx = window.find(stop)
             if idx > 0:
                 window = window[:idx]
-        for seg in _SEP.split(window):
+        segments: List[str] = _SEP.split(window)
+        # 窗口是被硬截断的：最后一段必然是「…和机（ZDJC-4678」这种半截记录，
+        # 用它会产生残缺名称与残缺编号（如 ZDJC-4），整段丢弃，由形态 3 完整配对兜底
+        if len(segments) > 1 and m.end() + 140 < len(text):
+            segments = segments[:-1]
+        for seg in segments:
             seg = seg.strip()
             cm = _CODE.search(seg)
             if not cm:
                 continue
             name = clean_name(seg[: cm.start()])
             pairs.append((name, cm.group(0)))
+
+    # 形态 3：段落式清单「名称（编号）、名称（编号）…」按括号配对逐台拆分
+    # 报告常把整批仪器写成一段顿号长文（无表格网格、无换行分隔），
+    # 形态 1 只吃锚点后 140 字窗口，装不下整段，这里对全文做配对抽取兜底。
+    # 先把「中文换行中文」的折行拼回去（「…电子万能\n试验机（ZDJC-4690）」），否则名称只剩「试验机」
+    flattened: str = re.sub(r"(?<=[\u4e00-\u9fa5])[ \t]*\n[ \t]*(?=[\u4e00-\u9fa5（(])", "", text)
+    for m in _PAREN_PAIR.finditer(flattened):
+        name = clean_name(_strip_leading_residual(m.group("name")))
+        pairs.append((name, m.group("code")))
 
     # 形态 2：表格单元格 "仪器编号|ZDJC-1999"
     for m in _CODE_CELL.finditer(text):
@@ -156,6 +205,12 @@ def dedup_pairs(pairs: List[Tuple[str, str]]) -> List[Dict[str, str]]:
             order.append(norm_code)
         elif not merged[norm_code] and name:
             merged[norm_code] = name
+        elif name and merged[norm_code] and name != merged[norm_code]:
+            # 同一编号出现两版名称：窗口截断产生的残名（「试验机」）与完整名（「20kN微机控制电子万能试验机」）
+            # 互为后缀时取更长的那一版，避免残名被下游拼成「试验机（ZDJC-4690）」
+            current: str = merged[norm_code]
+            if (current.endswith(name) or name.endswith(current)) and len(name) > len(current):
+                merged[norm_code] = name
     return [{"name": merged[c], "no": c} for c in order]
 
 
@@ -198,6 +253,12 @@ def merge_equipment(
         )
         if not code and not name:
             return
+        # 无编号的栏位名不是仪器（「厂名/产地」「品种标、号/规格」）：直接丢弃；
+        # 有编号但名称是栏位名的，只保留编号，避免下游拼出「厂名/产地（ZDJC-xxxx）」
+        if is_field_label(name):
+            name = ""
+            if not code:
+                return
         key = f"no:{code}" if code else f"name:{_norm_name(name)}"
         if key not in merged:
             merged[key] = {"name": name, "no": code}

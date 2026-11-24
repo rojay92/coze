@@ -22,6 +22,7 @@ from graphs.nodes._field_assembler import (
     build_candidates,
     render_prompt,
     _normalize_equipment_no,
+    is_equipment_label,
     is_header_only_value,
 )
 from graphs.nodes._verify_helper import verify_fields
@@ -372,11 +373,19 @@ def _normalize_equipment(result: dict) -> List[dict]:
                 name = it.strip()
             # 占位符（/ — 无）不是真实编号：统一归一为空串，供下游区分「有仪器无编号」与「编号已抽到」
             no = _normalize_equipment_no(no)
+            # 栏位名不是仪器：「厂名/产地」「品种标、号/规格」这类台账栏位会被版式还原成名称，
+            # 拿它们去查 LIMS 台账只会产出无意义的「待确认」明细，这里统一剔除并留痕
+            if is_equipment_label(name):
+                if name:
+                    logger.warning("结构化抽取剔除仪器栏位名：%r（原文表格栏位名，非仪器名称）", name)
+                name = ""
             if name or no:
                 items.append({"name": name, "no": no})
     if not items:
         name = _first_str(result.get("equipmentName"))
         no = _normalize_equipment_no(_first_str(result.get("equipmentNo")))
+        if is_equipment_label(name):
+            name = ""
         if name or no:
             items.append({"name": name, "no": no})
     return items

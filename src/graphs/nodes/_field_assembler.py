@@ -150,6 +150,8 @@ SCALAR_FIELDS: Tuple[str, ...] = tuple(field for field in FIELD_LABELS if field 
 EQUIPMENT_NAME_LABELS = ("仪器名称", "设备名称", "仪器设备名称", "名称")
 EQUIPMENT_NO_LABELS = ("唯一性编号", "仪器编号", "设备编号", "编号")
 EQUIPMENT_MODEL_LABELS = ("仪器型号", "规格型号", "型号", "型号规格")
+# 只写「仪器/设备/装置」的泛化表头：只能当名称列，不能当编号列/型号列
+_GENERIC_EQUIP_HEADERS = frozenset({"仪器", "设备", "装置"})
 
 # ===== 文本层仪器行兜底（PDF 无表格网格时使用） =====
 # 仪器唯一性编号形态：ZDJC-2957 / ZDJC-F064（兼容 OCR 把连字符识别成各种破折号）
@@ -158,7 +160,10 @@ _EQUIP_CODE_RE = re.compile(r"ZDJC(?:[-\u2010-\u2015]?[A-Z0-9]{1,6}){1,5}", re.I
 _EQUIP_TABLE_HEAD_RE = re.compile(
     r"(?:仪器|设备)\s*(?:投入|配备|清单)\s*(?:一览)?\s*表?"
     r"|(?:仪器|设备)\s*名\s*称"
-    r"|^(?:仪器设备|设备名称|仪器名称|主要仪器设备)$"
+    # 「主检仪器设备」是检测报告里仪器清单最常见的标题写法（与「主要仪器设备」一字之差），
+    # 早期只认「主要」导致该段既不进候选、也不进片段，整份报告的仪器全部漏抽
+    r"|主\s*(?:要|检)\s*仪\s*器\s*设\s*备"
+    r"|^(?:仪器设备|设备名称|仪器名称|主要仪器设备|主检仪器设备)$"
 )
 # 「唯一性编号」单独成行时只在附近有仪器/型号上下文时才认作表头，避免把人员表当成仪器表
 _EQUIP_NO_HEAD_RE = re.compile(r"^唯一性\s*(?:编\s*号|编\s*码)$")
@@ -168,8 +173,33 @@ _EQUIP_NON_NAME_CELLS = frozenset(
         "仪器设备", "仪器名称", "设备名称", "名称", "型号", "规格", "规格型号", "型号规格",
         "产地", "唯一性编号", "序号", "数量", "单位", "备注", "生产厂家", "出厂编号",
         "检定证书号", "检定有效期", "管理编号", "资产编号", "本次使用", "使用情况",
+        "检测日期", "检验日期", "检定日期", "试验日期", "检定结果", "结论", "说明",
+        "有效期", "品种", "品种标号", "标号", "牌号",
     }
 )
+# 栏位标签词：报告里的「厂名/产地」「品种标、号/规格」跟「检测日期」一样属于台账栏位名，
+# 只是被「/」「、」拼成了复合词。版式还原时它们经常落进仪器名称列，必须按「逐词全是标签词」拦截，
+# 否则这些栏位名会一路带着空编号流到 LIMS 台账查询，变成无意义的「待确认」明细
+_EQUIP_LABEL_TOKENS = frozenset(
+    {
+        "厂名", "厂址", "厂家", "生产厂", "生产厂家", "制造厂", "制造厂家", "制造商", "产地", "国别", "国别产地",
+        "品种", "品种标", "品种标号", "标号", "牌号", "号", "规格", "规格型号", "型号", "型号规格",
+        "名称", "仪器", "设备", "仪器设备", "仪器名称", "设备名称", "检测日期", "检验日期", "检定日期",
+        "试验日期", "检定有效期", "有效期", "结论", "说明", "备注", "数量", "单位", "序号", "编号",
+        "唯一性编号", "管理编号", "资产编号", "出厂编号", "检定证书号", "使用情况", "本次使用", "检定结果",
+    }
+)
+_EQUIP_LABEL_SPLIT_RE = re.compile(r"[\/／、,，&＋+·\s]+")
+# 段落式仪器清单：「电热鼓风恒温干燥箱（ZDJC-4579）、标准恒温水浴（ZDJC-4673）、…」
+# 报告把这批仪器写成顿号相连的长段落（不是表格网格，也不是「一行一台」），
+# 只能按「名称 + 括号编号」配对逐台拆开，否则整段一台都抽不到
+_EQUIP_PAREN_PAIR_RE = re.compile(
+    r"(?P<name>[A-Za-z0-9]{0,8}[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9（）()·\-]{0,38}?)"
+    r"\s*[（(]\s*(?P<code>ZDJC(?:[-\u2010-\u2015]?[A-Za-z0-9]{1,6}){1,5})\s*[)）]",
+    re.IGNORECASE,
+)
+# 段落缓冲区上限：仪器清单段落通常几百字，留足余量但避免把后文正文整段吞进来
+_EQUIP_PARAGRAPH_MAX_CHARS = 4000
 _EQUIP_ORIGIN_WORDS = frozenset(
     {"中国", "国产", "进口", "瑞典", "美国", "日本", "德国", "英国", "法国", "瑞士", "荷兰", "加拿大", "意大利", "韩国", "中国制造"}
 )
@@ -518,8 +548,15 @@ def _add_candidate(
     return True
 
 
-def _column_index(headers: List[str], labels: Tuple[str, ...]) -> int:
-    """在表头中找出目标列：优先完全相等，其次包含关系"""
+def _column_index(
+    headers: List[str], labels: Tuple[str, ...], allow_generic: bool = False
+) -> int:
+    """在表头中找出目标列：优先完全相等，其次包含关系
+
+    allow_generic 控制「仪器/设备/装置」这类泛化表头是否参与包含关系匹配：
+    仅仪器名称列允许（报告里常见只写「仪器」一列），编号列/型号列禁止，
+    否则「仪器」会被同时当成名称、编号、型号三列，产出 no==name 的脏数据。
+    """
     normalized: List[str] = [_norm(header) for header in headers]
     for label in labels:
         key: str = _norm(label)
@@ -529,7 +566,11 @@ def _column_index(headers: List[str], labels: Tuple[str, ...]) -> int:
     for label in labels:
         key = _norm(label)
         for index, header in enumerate(normalized):
-            if header and (key in header or header in key) and len(header) >= 2:
+            if not header or len(header) < 2:
+                continue
+            if not allow_generic and header in _GENERIC_EQUIP_HEADERS:
+                continue
+            if key in header or header in key:
                 return index
     return -1
 
@@ -546,6 +587,67 @@ def _normalize_equipment_no(value: Any) -> str:
     if not text or _PLACEHOLDER_NO_RE.match(text):
         return ""
     return re.sub(r"[\u2010-\u2015]", "-", text).replace(" ", "")
+
+
+def is_equipment_label(value: Any) -> bool:
+    """判断该取值是表格栏位名而不是仪器名称
+
+    报告里「厂名/产地」「品种标、号/规格」「检测日期」这类台账栏位名，会被版式还原成
+    仪器名称列的取值。它们逐词拆开后全部命中标签词表，按「全是标签词」判为栏位名并拦截；
+    只要出现一个非标签词（如「恒温干燥箱」）就认为可能是真实仪器名，予以放行。
+    """
+    text: str = _clean_value(value)
+    if not text:
+        return True
+    if text in _EQUIP_NON_NAME_CELLS or text in _HEADER_ONLY_VALUES or text in _EQUIP_ORIGIN_WORDS:
+        return True
+    tokens: List[str] = [token for token in _EQUIP_LABEL_SPLIT_RE.split(text) if token]
+    if not tokens:
+        return True
+    return all(token in _EQUIP_LABEL_TOKENS for token in tokens)
+
+
+def _strip_pair_name(raw: str) -> str:
+    """清理「名称（编号）」配对里的名称：去分隔符与尾部孤立括号（成对括注保留）"""
+    text: str = _clean_value(raw).strip(" \u3000、,，;；:：|-")
+    left: int = text.count("（") + text.count("(")
+    right: int = text.count("）") + text.count(")")
+    if left > right and text.endswith(("（", "(")):
+        text = text[:-1].rstrip()
+    return text
+
+
+def _is_equipment_paragraph_break(line: str) -> bool:
+    """仪器清单段落边界：新小节标题 / 新表标题 / 注释行
+
+    段落式仪器清单本身是多行长文本，不能套用 `_is_section_end`（那里「长于 40 字即结束」，
+    会把清单第一行就当成段落结束，整段仪器全丢）。
+    """
+    return bool(
+        re.match(r"^\s*\d{1,2}(?:\.\d{1,2})+\s*\S", line)
+        or re.match(r"^\s*[（(]?\s*[一二三四五六七八九十]+\s*[）)、.．]", line)
+        or re.match(r"^\s*表\s*\d+\s*[-－—.．]\s*\d+", line)
+        or re.match(r"^\s*(?:注|说明)\s*[:：]", line)
+    )
+
+
+def _collect_equipment_paragraph(lines: List[str], start: int, total: int) -> Tuple[str, int]:
+    """把仪器清单段落的连续行拼成一段文本，返回 (段落文本, 下一行位置)
+
+    PDF 文本层按版面宽度折行，常在「标准恒温水/浴（ZDJC-4673）」这种位置把「名称（编号）」
+    从中间切开，因此续行直接拼接、不加空格；遇到空行或新章节标题才停止。
+    """
+    buffer: str = ""
+    index: int = start
+    while index < total and len(buffer) < _EQUIP_PARAGRAPH_MAX_CHARS:
+        line: str = lines[index].strip()
+        if not line:
+            break
+        if _is_equipment_paragraph_break(line):
+            break
+        buffer += line
+        index += 1
+    return buffer, index
 
 
 def _is_section_end(line: str) -> bool:
@@ -570,6 +672,8 @@ def _equipment_name_from_tokens(raw: str) -> str:
         if not re.fullmatch(r"[\u4e00-\u9fa5（）()·\-]{2,20}", candidate):
             continue
         if candidate in _EQUIP_NON_NAME_CELLS or candidate in _EQUIP_ORIGIN_WORDS:
+            continue
+        if is_equipment_label(candidate):
             continue
         return candidate
     return ""
@@ -642,7 +746,7 @@ def _build_equipment_from_text(text: str) -> List[Dict[str, Any]]:
 
     def _append(name: str, code: str, page: int) -> None:
         clean_name: str = _clean_value(name)
-        if not clean_name or clean_name in _EQUIP_NON_NAME_CELLS or clean_name in _EQUIP_ORIGIN_WORDS:
+        if not clean_name or is_equipment_label(clean_name):
             return
         clean_no: str = _normalize_equipment_no(code)
         key: str = clean_no or _norm(clean_name)
@@ -677,6 +781,17 @@ def _build_equipment_from_text(text: str) -> List[Dict[str, Any]]:
             if not in_region:
                 index += 1
                 continue
+            # 段落式清单（「名称（编号）、名称（编号）…」）：先按括号配对整段拆台，
+            # 否则会被下一条「长段落即段落结束」的规则直接判定为区域结束，一台都抽不到
+            if _EQUIP_CODE_RE.search(line):
+                paragraph, next_index = _collect_equipment_paragraph(lines, index, total)
+                pair_count: int = 0
+                for matched in _EQUIP_PAREN_PAIR_RE.finditer(paragraph):
+                    _append(_strip_pair_name(matched.group("name")), matched.group("code"), page)
+                    pair_count += 1
+                if pair_count >= 2:
+                    index = max(index + 1, next_index)
+                    continue
             if _is_section_end(line):
                 in_region = False
                 index += 1
@@ -724,14 +839,14 @@ def _build_equipment(tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
     for table in tables or []:
         headers: List[str] = [str(header) for header in (table.get("headers") or [])]
-        name_index: int = _column_index(headers, EQUIPMENT_NAME_LABELS)
+        name_index: int = _column_index(headers, EQUIPMENT_NAME_LABELS, allow_generic=True)
         if name_index < 0:
             continue
         no_index: int = _column_index(headers, EQUIPMENT_NO_LABELS)
         model_index: int = _column_index(headers, EQUIPMENT_MODEL_LABELS)
         for row in table.get("rows") or []:
             name: str = _cell(row, name_index)
-            if not name or name in _EQUIP_NON_NAME_CELLS:
+            if not name or is_equipment_label(name):
                 continue
             records.append(
                 {

@@ -1568,6 +1568,19 @@ PYTHONPATH=/workspace/projects/src uv run pytest src/tests -q
 - **实现 3**：`state.py` 中 `equipmentList` 三处字段描述、`rpt_instrument_assemble_node` 节点说明同步更新为「含无编号项（no 为空串）」。`summary_audit_node._parse_dev_audit` 只采集 `subStatus=无效` 的行，提示行不影响汇总结论。
 - **测试**：`test_instrument_name_priority.py` 更新组装期望（`equipmentList` 含 `{"name":"无编号仪器","no":""}`），新增 `test_no_code_equipment_row_shown_without_affecting_status`（地质雷达/罗盘/地质锤 → 3 行明细、status=通过、地质锤行 subStatus 为空且 summary 含「无法查询 LIMS 台账」）。`pytest src/tests` **834 项全通过**。
 
+## 变更记录：仪器清单「段落式顿号列表」漏抽 + 台账栏位名冒充仪器（BGLQ11260389，2026-02）
+
+- **问题现象**：报告「1.4 主检仪器设备」把 18 台仪器写成顿号长段落（`电热鼓风恒温干燥箱(ZDJC-4579)、标准恒温水浴（ZDJC-4673）、…`，PDF 折行还会把名称切断），`reportData.equipment` 一台都没抽到；`rptDevAudit` 只产出两条明细 `厂名/产地`、`品种标、号/规格`（空编号），逐台命中 `_detail_row_no_code` → 全部「待确认·报告未提供唯一性编号」。
+- **根因 1（段落形态无通道）**：该段既不是表格网格（`_build_equipment` 走不到），也不是「一行一台」；文本层兜底 `_build_equipment_from_text` 即便进入区域，也会被 `_is_section_end`（>40 字即长段落＝区域结束）整段判定为区域结束 → 一台不产出。
+- **根因 2（标题口径）**：正则先验与区域起点锚点只认「主要仪器设备」，实际标题是「主**检**仪器设备」；`_anchor_helper` 的 `instrument` 规则要求「仪器+名称/编号/型号/规格」或「唯一性编号」，该标题同样不命中 → 报告第 8 页（中段）这段既不进候选表，也不进送模型的锚点片段。
+- **根因 3（栏位名冒充）**：模型在片段/表格行里只看到台账栏位名，「厂名/产地」「品种标、号/规格」被当成仪器名输出；`_EQUIP_NON_NAME_CELLS` 只做精确匹配（只收录「产地/规格/型号」单词），`structured_extract_node` 的表头噪声清洗只覆盖 6 个标量字段、不含 `equipment` 数组，提示词又允许「无编号条目照样输出」→ 栏位名一路流到 LIMS 查询。
+- **修复 1｜锚点口径**（`_field_assembler._EQUIP_TABLE_HEAD_RE`、`_equipment_extract_helper._ANCHOR`、`_anchor_helper._ANCHOR_RULES`）：统一改为「主(要|检)仪器设备」；`instrument` 规则补「仪器设备清单」；新增 `equipment_row` 锚点 `[（(]代码[)）]`，即便标题写法再变，只要正文出现「名称（ZDJC-xxxx）」形态就能把清单行捞进片段。
+- **修复 2｜段落式清单解析**（`_field_assembler`）：新增 `_EQUIP_PAREN_PAIR_RE`（名称＋括号编号配对，允许字母数字前缀如 `20kN…`）、`_collect_equipment_paragraph()`（按空白行/新章节/新表标题切段，最多 4000 字，允许跨行折行）、`_is_equipment_paragraph_break()`；`_build_equipment_from_text` 在区域内的含编号行先走「括号配对整段拆台」，配对成功即跳过「长段落＝区域结束」判定。原始记录侧 `_equipment_extract_helper` 同步新增 `_PAREN_PAIR` 形态 3（全文配对兜底）+ 折行拼接（`中文\n中文` 去换行）+ 截断窗口末段丢弃 + `dedup_pairs` 取更长名称，保证两侧同一台仪器名称一致。
+- **修复 3｜栏位名拦截**：`_field_assembler` 新增 `is_equipment_label()`（`_EQUIP_LABEL_TOKENS` + `_EQUIP_LABEL_SPLIT_RE`，按「/、，」拆词后**全是栏位词**才判噪声，真实仪器名不会被误杀），并接入 `_build_equipment` / `_build_equipment_from_text._append` / `_equipment_name_from_tokens`；`_equipment_extract_helper` 新增 `is_field_label()` 在 `merge_equipment` 里丢弃无编号栏位名（有编号时只保留编号）；`structured_extract_node._normalize_equipment` 对模型直读的 `equipment[].name` 再做一次清洗并 WARNING 留痕。
+- **修复 4｜表头泛化匹配收口**：`_column_index` 新增 `allow_generic`，只有仪器名称列允许「仪器」这类泛化表头参与包含匹配，编号列/型号列禁止——避免只写「仪器」一列的表把名称同时当编号/型号，产出 `no==name` 的脏数据。
+- **修复 5｜提示词**：`config/structured_extract_llm_cfg.json` 新增「# 仪器设备」块（段落式逐台拆开、折行按语义拼接、栏位名一律不输出、no 只取括号内或唯一性编号列）；`config/aux_structured_extract_llm_cfg.json` 定位区域补「主检仪器设备」，并新增 4.1/4.2 段落拆台与折行规则、栏位名禁令。
+- **验证**：新增 `src/tests/test_equipment_paragraph_list.py`（18 台全量还原 / 折行名称拼接 / 栏位名拦截与真实名放行 / 裸「仪器」表头 / 标准三列表头不回归 / 中段段落进片段 / 报告侧与原始记录侧名称一致 / 合并去噪）；`pytest src/tests` **887 项通过**（55 项历史遗留失败，改动前后一致），提示词快照已刷新。真实 PDF 回归（reportlab 生成同版式报告 → pymupdf 文本层 → `build_candidates`）产出 18 台候选；`test_run` 全链路 `rptDevAudit` 明细由 2 条栏位名变为 18 台真实仪器（`电热鼓风恒温干燥箱（ZDJC-4579）` … `沥青混合料渗水系数测定仪（ZDJC-4536）`），因测试环境 LIMS 无台账数据，逐台结论为「LIMS 台账未提供检定状态」待确认（预期）。
+
 ## 变更记录：检测项目表抽取修复（BGLQ04260325-ZJ1 类报告参数抽不到，2026-01）
 
 - **问题现象**：报告存在「检测项目：细度、标准稠度用水量、凝结时间、安定性、胶砂强度」，但资质范围审核展示「检测参数未抽取」。根因有两层：① 早期版本只读 `paramName`，该报告只有「检测项目」栏；② 抽取层会把检测项目表挤出片段，且只允许单值引用。
