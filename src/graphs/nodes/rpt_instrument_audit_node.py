@@ -78,10 +78,23 @@ def _device_list(items: Any) -> List[Dict[str, str]]:
     return result
 
 
-def _device_label(device: Dict[str, str]) -> str:
-    """把单台仪器拼为「名称（编号）」，缺失一侧时只保留另一侧"""
+def _device_label(device: Dict[str, Any]) -> str:
+    """把单台仪器拼为「名称（编号）」，缺失一侧时只保留另一侧
+
+    同编号合并多台时，名称位展示原文登记的全部名称（名称A/名称B），
+    保证「原始记录侧登记的仪器都列出来」，不因去重丢失原文名称。
+    """
     code: str = str(device.get("instrument_id", "") or "").strip()
+    raw_names: Any = device.get("alias_names")
     name: str = strip_dangling_brackets(str(device.get("instrument_name", "") or "").strip())
+    if isinstance(raw_names, list):
+        display_names: List[str] = []
+        for raw in raw_names:
+            text: str = strip_dangling_brackets(str(raw or "").strip())
+            if text and text not in display_names:
+                display_names.append(text)
+        if len(display_names) > 1:
+            name = "/".join(display_names)
     if name and code:
         return f"{name}（{code}）"
     return name or code
@@ -93,7 +106,7 @@ def _device_labels(devices: List[Dict[str, str]]) -> str:
     return "、".join(labels)
 
 
-def _device_key_of(device: Dict[str, str]) -> str:
+def _device_key_of(device: Dict[str, Any]) -> str:
     """文件内去重键：优先编号，编号缺失时退回名称"""
     code: str = _norm(str(device.get("instrument_id", "") or ""))
     if code:
@@ -103,15 +116,16 @@ def _device_key_of(device: Dict[str, str]) -> str:
 
 
 def _dedupe_in_file(
-    devices: List[Dict[str, str]],
-) -> Tuple[List[Dict[str, str]], Dict[str, List[str]]]:
+    devices: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:
     """单份文件内去重（不跨文件）：同编号（无编号按名称）只保留一台
 
     返回 (去重后的仪器清单, 同编号下的全部归一化名称)：
     同一编号出现多个不同名称时合并为一台，名称取首个非空，其余名称进入别名表，
-    比对时任一名称与报告侧相等即视为名称一致，避免脏数据被放大成多条差异。
+    比对时任一名称与报告侧相等即视为名称一致，避免脏数据被放大成多条差异；
+    原文登记的全部名称同时写入 alias_names，供明细行展示（不丢原文名称）。
     """
-    merged: Dict[str, Dict[str, str]] = {}
+    merged: Dict[str, Dict[str, Any]] = {}
     aliases: Dict[str, List[str]] = {}
     order: List[str] = []
     for device in devices:
@@ -121,14 +135,18 @@ def _dedupe_in_file(
         code: str = str(device.get("instrument_id", "") or "").strip()
         name: str = str(device.get("instrument_name", "") or "").strip()
         if key not in merged:
-            merged[key] = {"instrument_id": code, "instrument_name": name}
+            merged[key] = {"instrument_id": code, "instrument_name": name, "alias_names": [name] if name else []}
             order.append(key)
             if name:
                 aliases[key] = [_norm(name)]
             continue
-        current: Dict[str, str] = merged[key]
+        current: Dict[str, Any] = merged[key]
         if not current.get("instrument_name") and name:
             current["instrument_name"] = name
+        existed_names: List[str] = list(current.get("alias_names") or [])
+        if name and name not in existed_names:
+            existed_names.append(name)
+        current["alias_names"] = existed_names
         normalized: str = _norm(name)
         if normalized:
             names: List[str] = aliases.setdefault(key, [])
@@ -393,9 +411,9 @@ def _file_item(details: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"itemStatus": _item_status(details), "details": details}
 
 
-def _audit_single(rpt_dev: List[Dict[str, str]], file_data: Dict[str, Any]) -> Dict[str, Any]:
+def _audit_single(rpt_dev: List[Dict[str, Any]], file_data: Dict[str, Any]) -> Dict[str, Any]:
     """对单份原始记录做仪器一致性审核：先做文件内去重，再以本份仪器为主侧逐台核对报告"""
-    org_dev: List[Dict[str, str]]
+    org_dev: List[Dict[str, Any]]
     alias_map: Dict[str, List[str]]
     org_dev, alias_map = _dedupe_in_file(_device_list(file_data.get("equipment")))
 
@@ -411,7 +429,7 @@ def rpt_instrument_audit_node(
 ) -> RptInstrumentAuditOutput:
     """
     title: 原始记录仪器一致性审核
-    desc: 以原始记录文件为主侧，逐份核对每份原始记录文件抽到的仪器设备是否在报告中存在且名称一致：① 比对粒度——按文件逐份独立审核，各份结论互不参考、互不补全，单份文件内按「编号优先、无编号退回名称」去重（不跨文件去重，同一台仪器在多份文件出现则各份各自判定）；② 判定规则——原始记录侧每台仪器到报告清单中查找：编号命中且名称（归一化后，仅格式层：去空白/全角转半角/括号统一/裁首尾孤立括号/大写）严格相等 → 一致；同编号名称不同（含简称、型号混写）→ 不一致；编号未命中但报告有同名仪器（编号不同或未写编号）→ 不一致；编号与名称都未命中 → 不一致；任一侧未填写名称、或原始记录未填写编号等「字段有栏位但值缺失」导致无法比对的情形 → 待确认；③ 报告侧有、原始记录侧没有的仪器不判定、不计数、不输出任何明细；④ 原始记录侧没有仪器时：无仪器栏位、或两侧均无仪器数据属于不参与比对，不产出任何明细；原文含仪器栏位但未抽取到仪器数据属于数据缺失，判待确认；⑤ 无效文件（valid=False）不产出明细，由有效性收口节点统一剔除；输出 originDevAudit（JSON 字符串：label + status(各份最差：不通过>待确认>通过) + fileItem[{fileIndex,fileName,itemStatus,details[{index,rptReviewValue,originReviewValue,subStatus,summary}]}]），rptReviewValue 为报告侧「名称（编号）」、originReviewValue 为原始记录侧「名称（编号）」，subStatus 取值为 一致/不一致/待确认，status/itemStatus 取值为 通过/不通过/待确认；未提供任何原始记录时输出待确认且 fileItem 为空；比对为纯确定性逻辑，不调用大模型
+    desc: 以原始记录文件为主侧，逐份核对每份原始记录文件抽到的仪器设备是否在报告中存在且名称一致：① 比对粒度——按文件逐份独立审核，各份结论互不参考、互不补全，单份文件内按「编号优先、无编号退回名称」去重（不跨文件去重，同一台仪器在多份文件出现则各份各自判定）；② 判定规则——原始记录侧每台仪器到报告清单中查找：编号命中且名称（归一化后，仅格式层：去空白/全角转半角/括号统一/裁首尾孤立括号/大写）严格相等 → 一致；同编号名称不同（含简称、型号混写）→ 不一致；编号未命中但报告有同名仪器（编号不同或未写编号）→ 不一致；编号与名称都未命中 → 不一致；任一侧未填写名称、或原始记录未填写编号等「字段有栏位但值缺失」导致无法比对的情形 → 待确认；③ 报告侧有、原始记录侧没有的仪器不判定、不计数、不输出任何明细（以原始记录侧为准）；④ **明细全量列出**：原始记录侧每台仪器逐台产出一行，与报告一致的同样列出（不压缩差异）；同一编号在单份文件内合并为一台，名称位展示原文登记的全部名称（名称A/名称B），不丢原文名称；⑤ 原始记录侧没有仪器时仍产出说明行——原文含仪器栏位但未抽取到数据判待确认，无该栏位/栏位为空/两侧均无数据产出一条「未参与比对」说明行（结论一致，不制造问题）；⑥ 无效文件（valid=False）产出一条待确认说明行并保留 fileIndex/fileName（注明未执行审核），不再静默跳过；⑦ 未提供任何原始记录时产出一条说明行（fileIndex=0、待确认），fileItem 不为空；输出 originDevAudit（JSON 字符串：label + status(各份最差：不通过>待确认>通过) + fileItem[{fileIndex,fileName,itemStatus,details[{index,rptReviewValue,originReviewValue,subStatus,summary}]}]），rptReviewValue 为报告侧「名称（编号）」、originReviewValue 为原始记录侧「名称（编号）」，subStatus 取值为 一致/不一致/待确认，status/itemStatus 取值为 通过/不通过/待确认；比对为纯确定性逻辑，不调用大模型
     """
     _ = config, runtime
 
@@ -420,21 +438,33 @@ def rpt_instrument_audit_node(
 
     items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     if not items:
-        logger.info("仪器一致性审核：未提供原始记录结构化数据，结论标记待确认（未执行审核）")
-        payload_absent: Dict[str, Any] = {
-            "label": _LABEL,
-            "status": _STATUS_PENDING,
-            "fileItem": [],
+        logger.info("仪器一致性审核：未提供原始记录结构化数据，产出说明行并标记待确认（未执行审核）")
+        absent_item: Dict[str, Any] = {
+            "fileIndex": 0,
+            "fileName": "",
+            "itemStatus": _STATUS_PENDING,
+            "details": _pending_details("未提供原始记录文件，未参与仪器一致性比对，请人工确认"),
         }
-        return RptInstrumentAuditOutput(originDevAudit=json.dumps(payload_absent, ensure_ascii=False))
+        payload_absent: str = build_grouped_result(_LABEL, [absent_item], default_status=_STATUS_PENDING)
+        return RptInstrumentAuditOutput(originDevAudit=payload_absent)
 
     file_items: List[Dict[str, Any]] = []
     for item in items:
         if not item.valid:
             logger.info(
-                "第 %s 份原始记录无效（%s），跳过仪器一致性审核",
+                "第 %s 份原始记录无效（%s），未执行仪器一致性审核，保留说明行",
                 item.fileIndex,
                 item.validReason or "未说明原因",
+            )
+            file_items.append(
+                {
+                    "fileIndex": item.fileIndex,
+                    "fileName": item.fileName,
+                    "itemStatus": "",
+                    "details": _pending_details(
+                        f"该份原始记录无效（{item.validReason or '未说明原因'}），未执行仪器一致性审核，请人工确认"
+                    ),
+                }
             )
             continue
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}

@@ -197,14 +197,17 @@ def test_files_are_independent() -> None:
     assert second["itemStatus"] == "不通过"
 
 
-def test_invalid_file_is_skipped() -> None:
-    """无效原始记录文件不产出明细"""
+def test_invalid_file_kept_with_note() -> None:
+    """无效原始记录文件不再静默消失：保留说明行（不参与状态计算）"""
     payload = _audit(
         REPORT_DEVICES,
         [_file(1, [{"no": "ZDJC-1234", "name": "电子天平"}], valid=False)],
     )
-    assert payload["fileItem"] == []
-    assert payload["status"] == "通过"
+    items = payload["fileItem"]
+    assert len(items) == 1
+    assert items[0]["itemStatus"] == ""
+    assert "未执行仪器一致性审核" in items[0]["details"][0]["summary"]
+    assert payload["status"] == "待确认"
 
 
 def test_report_name_missing_keeps_code_only_pass() -> None:

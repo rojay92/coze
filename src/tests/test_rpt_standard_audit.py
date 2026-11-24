@@ -97,9 +97,9 @@ def test_same_code_diff_name_fails() -> None:
     assert "名称不一致" in payload["details"][0]["summary"]
 
 
-def test_missing_in_report_fails() -> None:
+def test_missing_in_report_pending() -> None:
     payload = _std_payload(_rpt([STD_A]), {"detectionStandards": [STD_B]})
-    assert payload["itemStatus"] == "不通过"
+    assert payload["itemStatus"] == "待确认"
     assert "报告中未标注该检测依据" in payload["details"][0]["summary"]
 
 
@@ -113,13 +113,13 @@ def test_same_name_diff_code_fails() -> None:
 def test_no_origin_std_passes_with_note() -> None:
     payload = _std_payload(_rpt([STD_A]), {})
     assert payload["itemStatus"] == "通过"
-    assert "未标注检测依据" in payload["details"][0]["summary"]
+    assert "该份原始记录无检测依据栏位" in payload["details"][0]["summary"]
 
 
 def test_both_sides_empty_passes() -> None:
     payload = _std_payload([], {})
     assert payload["itemStatus"] == "通过"
-    assert "均未解析出检测依据" in payload["details"][0]["summary"]
+    assert "均无检测依据栏位" in payload["details"][0]["summary"]
 
 
 # ---------------------------------------------------------------- 整节点
@@ -138,16 +138,24 @@ def test_report_extra_standard_ignored() -> None:
     assert all("JGJ/T 23-2011" not in row["rptReviewValue"] for row in rows)
 
 
-def test_invalid_file_skipped() -> None:
+def test_invalid_file_kept_with_note() -> None:
+    """无效文件不再静默消失：保留说明行（不参与状态），有效文件照常审核"""
     payload = _run(
         [STD_A],
         [({"detectionStandards": [STD_A]}, False), ({"detectionStandards": [STD_A]}, True)],
     )
     assert payload["status"] == "通过"
-    assert [item["fileIndex"] for item in payload["fileItem"]] == [2]
+    items = payload["fileItem"]
+    assert [item["fileIndex"] for item in items] == [1, 2]
+    assert items[0]["itemStatus"] == ""
+    assert "未执行标准一致性审核" in items[0]["details"][0]["summary"]
+    assert items[1]["itemStatus"] == "通过"
 
 
-def test_no_origin_files_passes() -> None:
+def test_no_origin_files_pending_with_note() -> None:
+    """未提供原始记录：产出说明行并标记待确认，不臆造通过"""
     payload = _run([STD_A], [])
-    assert payload["status"] == "通过"
-    assert payload["fileItem"] == []
+    assert payload["status"] == "待确认"
+    items = payload["fileItem"]
+    assert len(items) == 1
+    assert "未提供原始记录文件" in items[0]["details"][0]["summary"]

@@ -8,8 +8,14 @@ from langgraph.runtime import Runtime
 
 from coze_coding_utils.runtime_ctx.context import Context
 from graphs.state import EntrustConsistencyInput, EntrustConsistencyOutput, OriginBaseDataItem
-from graphs.nodes._audit_utils import build_skipped_payload, has_content
-from graphs.nodes._validity_flag import is_entrust_broken
+from graphs.nodes._audit_utils import ENTRUST_INVALID_SKIP_REASON, has_content
+from graphs.nodes._validity_flag import (
+    FLAG_NOT_FOUND,
+    MSG_ENTRUST_INVALID,
+    MSG_NO_ENTRUST,
+    is_entrust_broken,
+    read_flag_status,
+)
 from graphs.nodes._entrust_compare import FieldSources, build_payload, origin_views
 
 logger = logging.getLogger(__name__)
@@ -87,30 +93,46 @@ _PARAM_LABEL: str = "委托单检测项目参数一致性审核"
 def entrust_consistency_node(state: EntrustConsistencyInput, config: RunnableConfig, runtime: Runtime[Context]) -> EntrustConsistencyOutput:
     """
     title: 委托单基础信息一致性审核
-    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个固定字段逐项比对，并拆成两个输出变量：① entrustContextAudit（label=委托单基础信息一致性审核）覆盖 5 项——工程名称、委托单位、建设单位、施工单位、监理单位；② entrustParamAudit（label=委托单检测项目参数一致性审核）覆盖 2 项——检测项目、检测参数。两变量格式一致（JSON 字符串：label + status(通过/不通过/待确认) + details[{index,reviewContent,rptReviewValue,originReviewValue(带原始记录文件名),entrustReviewValue,subStatus(一致/不一致/待确认),summary}]），details 均按「原始记录份数 × 字段」平铺、index 各自从 1 连续；任一方整份数据缺失时该子项取值写「报告/原始记录/委托单文件不存在」并判待确认（数据缺失无法比对），字段级缺失写「未提取到」判待确认（有栏位但值缺失），三方均无该字段（完全无栏位或占位符）则不产出该项（不判定、不判待确认），两侧均有值且不同才判不一致；subStatus 取值为 一致/不一致/待确认，status 取值为 通过/不通过/待确认，按 不一致>待确认>一致 取最差（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）；当委托单不可用（InvalidEntrust.status∈{1,2}：1=未获取到 / 2=委托单无效）时，本节点直接跳过上述两个维度，输出 {"label":...,"status":"待确认","skipped":true,"skippedReason":"委托单无效，跳过审核","details":[]}（未执行审核，计入待确认）
+    desc: 从 reportData（报告）、entrustData（委托单）、originBaseData（原始记录，逐份）三方数据中按 7 个固定字段逐项比对，并拆成两个输出变量：① entrustContextAudit（label=委托单基础信息一致性审核）覆盖 5 项——工程名称、委托单位、建设单位、施工单位、监理单位；② entrustParamAudit（label=委托单检测项目参数一致性审核）覆盖 2 项——检测项目、检测参数。**明细口径为全量列出**：details 按「原始记录份数 × 字段」平铺、index 各自从 1 连续，无论是否一致、无论三方是否有该栏位都产出一行（三方均无该栏位写「无此栏位」、结论一致、不制造问题）；两侧均有值且不同才判不一致。字段级缺失写「未提取到」判待确认（有栏位但值缺失）、整份数据缺失写「报告/原始记录/委托单文件不存在」判待确认（数据缺失无法比对）；subStatus 取值为 一致/不一致/待确认，status 取值为 通过/不通过/待确认，按 不一致>待确认>一致 取最差（样品信息 10 个字段由「委托单样品信息一致性审核」节点产出 entrustSampleAudit）；当委托单不可用（InvalidEntrust.status∈{1,2}：1=未获取到 / 2=委托单无效）时，**仍按 7 个固定字段全量产出明细**（委托单侧取值写「未获取到委托单文件」/「委托单无效」、subStatus=待确认），并在结果中附加 skipped/skippedReason 留痕，不清空 details
     """
     ctx = runtime.context
     _ = config
     _ = ctx
 
-    if is_entrust_broken(state.InvalidEntrust):
-        logger.warning("委托单不可用（InvalidEntrust.status=1 未获取到 / 2 委托单无效），跳过委托单基础信息一致性审核与委托单检测项目参数一致性审核")
-        return EntrustConsistencyOutput(
-            entrustContextAudit=json.dumps(build_skipped_payload(_CONTEXT_LABEL), ensure_ascii=False),
-            entrustParamAudit=json.dumps(build_skipped_payload(_PARAM_LABEL), ensure_ascii=False),
-        )
-
     sd: Dict[str, Any] = state.reportData if isinstance(state.reportData, dict) else {}
-    esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
-
-    if not has_content(esd):
-        logger.warning("委托单基础信息一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判一致")
-
     origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     views: List[Tuple[int, str, Dict[str, Any]]] = origin_views(origin_items)
 
-    context_payload: Dict[str, Any] = build_payload(sd, esd, views, _CONTEXT_FIELD_SOURCES, _CONTEXT_LABEL)
-    param_payload: Dict[str, Any] = build_payload(sd, esd, views, _PARAM_FIELD_SOURCES, _PARAM_LABEL)
+    if is_entrust_broken(state.InvalidEntrust):
+        flag: str = read_flag_status(state.InvalidEntrust)
+        broken_reason: str = MSG_NO_ENTRUST if flag == FLAG_NOT_FOUND else MSG_ENTRUST_INVALID
+        logger.warning(
+            "委托单不可用（%s），仍按固定字段全量列出委托单基础信息/检测项目参数一致性审核明细",
+            broken_reason,
+        )
+        context_payload: Dict[str, Any] = build_payload(
+            sd, {}, views, _CONTEXT_FIELD_SOURCES, _CONTEXT_LABEL,
+            entrust_broken_reason=broken_reason,
+        )
+        param_payload: Dict[str, Any] = build_payload(
+            sd, {}, views, _PARAM_FIELD_SOURCES, _PARAM_LABEL,
+            entrust_broken_reason=broken_reason,
+        )
+        for payload in (context_payload, param_payload):
+            payload["skipped"] = True
+            payload["skippedReason"] = ENTRUST_INVALID_SKIP_REASON
+        return EntrustConsistencyOutput(
+            entrustContextAudit=json.dumps(context_payload, ensure_ascii=False),
+            entrustParamAudit=json.dumps(param_payload, ensure_ascii=False),
+        )
+
+    esd: Dict[str, Any] = state.entrustData if isinstance(state.entrustData, dict) else {}
+
+    if not has_content(esd):
+        logger.warning("委托单基础信息一致性审核：未取到委托单结构化数据，逐字段按「委托单文件不存在」说明并判待确认")
+
+    context_payload = build_payload(sd, esd, views, _CONTEXT_FIELD_SOURCES, _CONTEXT_LABEL)
+    param_payload = build_payload(sd, esd, views, _PARAM_FIELD_SOURCES, _PARAM_LABEL)
 
     logger.info(
         "委托单基础信息一致性审核完成：原始记录 %d 份；entrustContextAudit 明细 %d 条/结论 %s；entrustParamAudit 明细 %d 条/结论 %s",

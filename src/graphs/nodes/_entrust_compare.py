@@ -155,17 +155,53 @@ def _display(values: Sequence[str]) -> str:
     return "、".join(shown)
 
 
+# 样品信息在原始记录中的扁平候选键（与 _SAMPLE_FIELD_SOURCES 的 origin 侧取值路径对齐）：
+# 结构化数据可能是 sample 数组，也可能是把样品字段直接挂在 fileData 上的扁平结构，
+# 判定「是否提供样品信息」时两种形态都要覆盖，避免扁平结构被误判为「未提供样品信息」。
+_FLAT_SAMPLE_KEYS: Tuple[str, ...] = (
+    "sampleName",
+    "sampleLevel",
+    "sampleGrade",
+    "sampleAmount",
+    "sampleCount",
+    "factoryDate",
+    "manufactureDate",
+    "productionDate",
+    "batchNo",
+    "batchEntrance",
+    "representativeParts",
+    "representPart",
+    "sampleShape",
+    "sampleState",
+    "manufacturer",
+    "producer",
+    "specificationModel",
+    "specModel",
+    "specification",
+    "agePeriod",
+    "age",
+)
+
+
 def _has_sample_info(origin_data: Dict[str, Any]) -> bool:
-    """原始记录是否提供了样品信息（sample 数组至少一项有非空取值）"""
+    """原始记录是否提供了样品信息（sample 数组或扁平样品字段至少一项有非空取值）"""
     rows: Any = origin_data.get("sample")
-    if not isinstance(rows, list):
-        return False
-    for row in rows:
-        if isinstance(row, dict):
-            for raw in row.values():
-                if raw is not None and str(raw).strip():
-                    return True
-        elif row is not None and str(row).strip():
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict):
+                for raw in row.values():
+                    if raw is not None and str(raw).strip() and not _is_blank_marker(raw):
+                        return True
+            elif row is not None and str(row).strip() and not _is_blank_marker(row):
+                return True
+    for key in _FLAT_SAMPLE_KEYS:
+        if key not in origin_data:
+            continue
+        raw = origin_data.get(key)
+        if raw is None:
+            continue
+        texts: List[str] = _texts(raw)
+        if any(text.strip() and not _is_blank_marker(text) for text in texts):
             return True
     return False
 
@@ -312,17 +348,46 @@ def _detail_entry(
     }
 
 
+def _entrust_broken_entry(
+    label: str,
+    values: Dict[str, Tuple[bool, List[str]]],
+    side_exists: Dict[str, bool],
+    file_name: str,
+    reason: str,
+) -> Dict[str, Any]:
+    """委托单不可用（未获取到/无效）时的明细：仍按全量字段产出一行，值守恒展示
+
+    报告侧、原始记录侧照常展示取值；委托单侧写不可用原因；结论按待确认。
+    """
+    report_text: str = _side_display("report", values["report"], side_exists["report"], file_name)
+    origin_text: str = _side_display("origin", values["origin"], side_exists["origin"], file_name)
+    if side_exists["origin"] and values["origin"][0] and file_name:
+        origin_text = f"{origin_text}（{file_name}）"
+    return {
+        "reviewContent": label,
+        "rptReviewValue": report_text,
+        "originReviewValue": origin_text,
+        "entrustReviewValue": reason,
+        "subStatus": _SUB_PENDING,
+        "summary": f"委托单不可用（{reason}），无法比对「{label}」，需人工确认",
+    }
+
+
 def build_details(
     report_data: Dict[str, Any],
     entrust_data: Dict[str, Any],
     views: Sequence[Tuple[int, str, Dict[str, Any]]],
     fields: FieldSources,
     sample_missing_same: bool = False,
+    entrust_broken_reason: str = "",
 ) -> List[Dict[str, Any]]:
     """按「原始记录份数 × 字段清单」产出全部明细（index 由 build_payload 统一补齐）
 
     sample_missing_same=True 时：某份原始记录完全没有样品信息（现场检测等）→ 该份文件的字段
     写「未提供样品信息」并按一致处理，不产出问题。
+
+    entrust_broken_reason 非空时（委托单未获取到/无效）：仍按字段清单全量产出明细，
+    委托单侧取值写该原因、结论按待确认，保证「所有项都列出」不因委托单不可用而清空。
     """
     entries: List[Dict[str, Any]] = []
     for _file_index, file_name, origin_data in views:
@@ -347,7 +412,11 @@ def build_details(
                 for side in _SIDES
             }
             entry: Dict[str, Any] | None
-            if origin_sample_missing:
+            if entrust_broken_reason:
+                entry = _entrust_broken_entry(
+                    label, values, dict(side_exists), file_name, entrust_broken_reason
+                )
+            elif origin_sample_missing:
                 entry = _sample_missing_entry(label, values, file_name)
             else:
                 entry = _detail_entry(label, values, dict(side_exists), file_name)
@@ -363,10 +432,11 @@ def build_payload(
     fields: FieldSources,
     label: str,
     sample_missing_same: bool = False,
+    entrust_broken_reason: str = "",
 ) -> Dict[str, Any]:
     """产出完整审核 JSON：label + status（不一致→不通过；否则有待确认→待确认；否则通过）+ details（index 连续）"""
     entries: List[Dict[str, Any]] = build_details(
-        report_data, entrust_data, views, fields, sample_missing_same
+        report_data, entrust_data, views, fields, sample_missing_same, entrust_broken_reason
     )
     details: List[Dict[str, Any]] = []
     for position, entry in enumerate(entries, start=1):

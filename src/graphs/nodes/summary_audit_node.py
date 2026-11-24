@@ -40,6 +40,7 @@ DIM_DATE = "报告日期逻辑审核"
 DIM_ORIGIN_DATE = "原始记录日期逻辑审核"
 DIM_RESULT = "报告结果一致性审核"
 DIM_INSTRUMENT = "仪器适配与超期审核"
+DIM_ORIGIN_INSTRUMENT = "原始记录仪器一致性审核"
 DIM_STANDARD = "标准适配及废止审核"
 DIM_ORIGIN_STANDARD = "原始记录标准一致性审核"
 DIM_CODING = "编码合规审核"
@@ -893,6 +894,148 @@ def _parse_std_audit(std_raw: str) -> Dict[str, Any]:
     }
 
 
+def _payload_rows(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """取审核结果的全部明细行（优先 fileItem 分组平铺并注入 fileName，其次顶层 details）"""
+    rows: List[Dict[str, Any]] = []
+    file_items: Any = payload.get("fileItem")
+    if isinstance(file_items, list):
+        for file_item in file_items:
+            if not isinstance(file_item, dict):
+                continue
+            file_name: str = str(file_item.get("fileName", "") or "").strip()
+            file_rows: Any = file_item.get("details")
+            if not isinstance(file_rows, list):
+                continue
+            for row in file_rows:
+                if not isinstance(row, dict):
+                    continue
+                merged_row: Dict[str, Any] = dict(row)
+                if file_name and not str(merged_row.get("fileName", "") or "").strip():
+                    merged_row["fileName"] = file_name
+                rows.append(merged_row)
+    if rows:
+        return rows
+    details: Any = payload.get("details")
+    if isinstance(details, list):
+        for row in details:
+            if isinstance(row, dict):
+                rows.append(dict(row))
+    return rows
+
+
+def _row_text(row: Dict[str, Any], default_note: str) -> str:
+    """明细行的问题/待确认描述：优先 summary，其次两侧取值，统一带文件名前缀"""
+    note: str = str(row.get("summary", "") or "").strip()
+    rpt_value: str = str(row.get("rptReviewValue", "") or "").strip()
+    org_value: str = str(row.get("originReviewValue", "") or "").strip()
+    body: str = note or default_note.format(rpt=rpt_value or "未提取", org=org_value or "未提取")
+    file_name: str = str(row.get("fileName", "") or "").strip()
+    return f"{file_name}｜{body}" if file_name else body
+
+
+def _parse_origin_dev_audit(raw: Any) -> Dict[str, Any]:
+    """解析原始记录仪器一致性审核（originDevAudit）为独立子维度
+
+    口径：以原始记录侧为准全量列出（每份文件的每台仪器一行，一致项同样列出），
+    明细全量透传到子维度 details，问题/待确认仅取不一致/待确认行。
+    """
+    payload: Dict[str, Any] = {}
+    if isinstance(raw, dict):
+        payload = raw
+    else:
+        text: str = str(raw or "").strip()
+        if text.startswith("{"):
+            try:
+                parsed: Any = json.loads(text)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (ValueError, TypeError):
+                logger.warning("originDevAudit（原始记录仪器一致性审核）非合法 JSON，忽略该维度结果")
+    if not payload:
+        return {}
+
+    rows: List[Dict[str, Any]] = _payload_rows(payload)
+    issues: List[str] = []
+    pending: List[str] = []
+    for row in rows:
+        sub_status: str = str(row.get("subStatus", "") or "").strip()
+        if sub_status == "不一致":
+            issues.append(_row_text(row, "报告「{rpt}」与原始记录「{org}」仪器不一致"))
+        elif _is_pending_status(sub_status):
+            pending.append(_row_text(row, "报告「{rpt}」与原始记录「{org}」仪器无法比对"))
+
+    status_text: str = str(payload.get("status", "") or "").strip()
+    if status_text == "不合规":
+        status_text = "不通过"
+    if _is_pending_status(status_text):
+        status_text = "待确认"
+    if status_text not in ("通过", "不通过", "待确认"):
+        status_text = "不通过" if issues else ("待确认" if pending else "通过")
+    if issues:
+        status_text = "不通过"
+    elif pending:
+        status_text = "待确认"
+    if status_text == "不通过":
+        overall: str = "；".join(issues)
+    elif status_text == "待确认":
+        overall = "；".join(pending) or "原始记录仪器无法与报告比对，待人工确认"
+    else:
+        overall = f"原始记录登记仪器均与报告一致（共 {len(rows)} 条明细）"
+    return {
+        "passed": status_text == "通过",
+        "issues": issues,
+        "status": status_text,
+        "overall_summary": overall,
+        "reason": overall if status_text == "待确认" else "",
+        "pending": pending,
+        "checks": [],
+        "details": rows,
+    }
+
+
+def _merge_origin_std_dim(std_dim: Dict[str, Any], judg_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """把判定依据审核并入「原始记录标准一致性审核」维度（检测依据 + 判定依据全量明细）"""
+    base: Dict[str, Any] = (
+        dict(std_dim)
+        if std_dim
+        else {"issues": [], "pending": [], "status": "", "details": [], "passed": False}
+    )
+    judg_issues, judg_pending, judg_status = _judg_dim_parts(judg_payload)
+    judg_rows: List[Dict[str, Any]] = _payload_rows(judg_payload)
+    for row in judg_rows:
+        row["reviewContent"] = "判定依据"
+
+    issues: List[str] = list(base.get("issues") or []) + list(judg_issues)
+    pending: List[str] = list(base.get("pending") or []) + list(judg_pending)
+    details: List[Dict[str, Any]] = list(base.get("details") or []) + judg_rows
+    status_text: str = _worse_status(
+        str(base.get("status", "") or "").strip(), judg_status
+    )
+    if issues:
+        status_text = "不通过"
+    elif pending and status_text != "不通过":
+        status_text = "待确认"
+    if status_text == "不通过":
+        overall: str = "；".join(issues)
+    elif status_text == "待确认":
+        overall = "；".join(pending) or "原始记录标准无法与报告比对，待人工确认"
+    else:
+        overall = f"原始记录检测依据与判定依据均与报告一致（共 {len(details)} 条明细）"
+    merged: Dict[str, Any] = dict(std_dim)
+    merged.update(
+        {
+            "passed": status_text == "通过",
+            "issues": issues,
+            "status": status_text,
+            "overall_summary": overall,
+            "reason": overall if status_text == "待确认" else "",
+            "pending": pending,
+            "details": details,
+        }
+    )
+    return merged
+
+
 def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
     """解析原始记录检测标准一致性审核（originStdAudit）：与报告侧标准有效性审核互不相关，单独构成一个维度
 
@@ -985,6 +1128,14 @@ def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
         overall = "；".join(pending)
     else:
         overall = "原始记录检测依据标准与报告一致"
+    detail_rows: List[Dict[str, Any]] = []
+    if isinstance(rpt_details, list):
+        for row in rpt_details:
+            if not isinstance(row, dict):
+                continue
+            detail_row: Dict[str, Any] = dict(row)
+            detail_row.setdefault("reviewContent", "检测依据")
+            detail_rows.append(detail_row)
     return {
         "passed": status_text == "通过",
         "issues": issues,
@@ -993,6 +1144,7 @@ def _parse_origin_std_audit(rpt_raw: str) -> Dict[str, Any]:
         "reason": overall if status_text == "待确认" else "",
         "pending": pending,
         "checks": [],
+        "details": detail_rows,
     }
 
 
@@ -1188,7 +1340,7 @@ def _parse_dev_audit(dev_raw: str, rpt_raw: str) -> Dict[str, Any]:
                 f"仪器有效性审核通过（共核对 {len(dev_detail_rows)} 台仪器，"
                 f"有效 {valid_rows} 台、未取得检定状态 {empty_rows} 台）"
             )
-        overall = rpt_pass_summary or dev_pass_summary or "报告与原始记录仪器设备一致"
+        overall = rpt_pass_summary or dev_pass_summary or "仪器有效性审核通过"
 
     labels: List[str] = []
     if dev_obj:
@@ -1860,7 +2012,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 报告侧标准有效性审核（rptStdAudit）与原始记录标准一致性审核（originStdAudit）互不相关，各自构成独立维度
     std_dim = _parse_std_audit(state.rptStdAudit)
     origin_std_dim = _parse_origin_std_audit(origin_std_raw)
-    dev_dim = _parse_dev_audit(state.rptDevAudit, origin_dev_raw)
+    # 原始记录仪器一致性审核独立成维度（明细全量列出）；「仪器适配与超期审核」只保留报告侧结论
+    dev_dim = _parse_dev_audit(state.rptDevAudit, "")
+    origin_dev_dim = _parse_origin_dev_audit(origin_dev_raw)
     # 原始记录侧仅保留温湿度逻辑审核：环境条件（温度/湿度）审核结论直接构成「原始记录一致性审核」子维度
     # originTepAudit 为 fileItem 分组 JSON；无有效文件明细时不参与汇总
     env_issues, env_pending, env_status = env_audit_parts(state.originTepAudit)
@@ -1880,7 +2034,8 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
             "origin" if flatten_grouped_items(state.originJudgAudit) else "no_origin"
         )
     if judg_branch_name == "origin":
-        record_dim = _merge_env_dim(record_dim, judg_issues, judg_pending, judg_status)
+        # 判定依据并入「原始记录标准一致性审核」维度（检测依据 + 判定依据全量明细）
+        origin_std_dim = _merge_origin_std_dim(origin_std_dim, judg_payload)
     elif judg_branch_name == "no_origin":
         std_dim = _merge_env_dim(std_dim, judg_issues, judg_pending, judg_status)
     dim_specs = [
@@ -1904,6 +2059,9 @@ def summary_audit_node(state: SummaryAuditInput, config: RunnableConfig, runtime
     # 避免汇总里出现「未执行」的空占位（该维度为无封面时的正常业务结果）
     if not str(state.rptCoverAudit or "").strip():
         dim_specs = [spec for spec in dim_specs if spec[1] != DIM_COVER]
+    # 原始记录仪器一致性审核：仅在上游产出结果时作为独立子维度参与汇总
+    if origin_dev_dim:
+        dim_specs.append(("多源数据审核", DIM_ORIGIN_INSTRUMENT, origin_dev_dim))
 
     # 按类别聚合（三态：通过 / 需确认 / 不通过）
     cat_summaries: Dict[str, Any] = {}

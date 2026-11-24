@@ -117,6 +117,7 @@ def _basis_item(code: str, name: str) -> _Basis:
         "key": key,
         "label": _join_name_code(raw_name, shown_code),
         "aliases": [norm_name] if norm_name else [],
+        "raw_names": [raw_name] if raw_name else [],
     }
 
 
@@ -188,7 +189,11 @@ def _judg_state(data: Any, text: str = "") -> Tuple[List[str], str]:
 
 
 def _dedupe_in_file(items: List[_Basis]) -> List[_Basis]:
-    """单份文件内去重：同标准号合并为一条，多名称进别名表（不跨文件）"""
+    """单份文件内去重：同标准号合并为一条，多名称进别名表（不跨文件）
+
+    合并后名称位展示原文登记的全部名称（名称A/名称B），保证「原始记录侧登记的标准都列出来」，
+    不因去重丢失原文名称；aliases 仍为归一化名称集合，比对逻辑不变。
+    """
     merged: Dict[str, _Basis] = {}
     order: List[str] = []
     for item in items:
@@ -198,6 +203,7 @@ def _dedupe_in_file(items: List[_Basis]) -> List[_Basis]:
         if key not in merged:
             entry: _Basis = dict(item)
             entry["aliases"] = list(item.get("aliases") or [])
+            entry["raw_names"] = list(item.get("raw_names") or [])
             merged[key] = entry
             order.append(key)
             continue
@@ -207,9 +213,23 @@ def _dedupe_in_file(items: List[_Basis]) -> List[_Basis]:
         if norm_name and norm_name not in aliases:
             aliases.append(norm_name)
         entry["aliases"] = aliases
+        raw_name: str = str(item.get("name") or "").strip()
+        raw_names: List[str] = list(entry.get("raw_names") or [])
+        if raw_name and raw_name not in raw_names:
+            raw_names.append(raw_name)
+        entry["raw_names"] = raw_names
         if not entry.get("name") and item.get("name"):
             entry["name"] = item.get("name")
             entry["label"] = item.get("label") or entry.get("label")
+    for key in order:
+        entry = merged.get(key)
+        if not isinstance(entry, dict):
+            continue
+        raw_names = list(entry.get("raw_names") or [])
+        if len(raw_names) > 1:
+            merged_names: str = "/".join(raw_names)
+            entry["raw_names"] = raw_names
+            entry["label"] = _join_name_code(merged_names, str(entry.get("code") or ""))
     return [merged[key] for key in order if key in merged]
 
 
@@ -563,7 +583,7 @@ def rpt_standard_audit_node(
 ) -> RptStandardAuditOutput:
     """
     title: 原始记录标准一致性审核
-    desc: 以每份原始记录文件为主侧，逐份核对检测依据/判定依据是否在报告中存在且一致；单文件内去重、不跨文件汇总/补全；报告多出的依据不判定不计数；无效文件跳过
+    desc: 以每份原始记录文件为主侧，逐份核对检测依据（originStdAudit）/判定依据（originJudgAudit）是否在报告中存在且一致；单文件内去重、不跨文件汇总/补全；**明细全量列出**——原始记录侧每条依据逐条产出一行，与报告一致的同样列出（不压缩差异），同一标准号在单份文件内合并为一条但名称位展示原文登记的全部名称（名称A/名称B），不丢原文名称；报告多出的依据不判定不计数（以原始记录侧为准）；无该栏位/两侧均无依据时产出一条「未参与比对」说明行；原文含栏位但未抽取到依据判待确认；无效文件（valid=False）产出一条待确认说明行并保留 fileIndex/fileName（注明未执行审核），不再静默跳过；未提供任何原始记录时各产出一条说明行（fileIndex=0、待确认），fileItem 不为空
     """
     _ = (config, runtime)  # 纯确定性逻辑，不调用大模型
 
@@ -579,13 +599,26 @@ def rpt_standard_audit_node(
 
     origin_items: List[OriginBaseDataItem] = list(state.originBaseData or [])
     if not origin_items:
+        logger.info("标准一致性审核：未提供原始记录结构化数据，产出说明行并标记待确认（未执行审核）")
+        absent_std: Dict[str, Any] = {
+            "fileIndex": 0,
+            "fileName": "",
+            "itemStatus": _STATUS_PENDING,
+            "details": _with_index(
+                [_pending_row("", "", "未提供原始记录文件，未参与检测依据一致性比对，请人工确认")]
+            ),
+        }
+        absent_judg: Dict[str, Any] = {
+            "fileIndex": 0,
+            "fileName": "",
+            "itemStatus": _STATUS_PENDING,
+            "details": _with_index(
+                [_pending_row("", "", "未提供原始记录文件，未参与判定依据一致性比对，请人工确认")]
+            ),
+        }
         return RptStandardAuditOutput(
-            originStdAudit=build_grouped_result(
-                _LABEL_STD, [], default_status=_STATUS_PENDING
-            ),
-            originJudgAudit=build_grouped_result(
-                _LABEL_JUDG, [], default_status=_STATUS_PENDING
-            ),
+            originStdAudit=build_grouped_result(_LABEL_STD, [absent_std], default_status=_STATUS_PENDING),
+            originJudgAudit=build_grouped_result(_LABEL_JUDG, [absent_judg], default_status=_STATUS_PENDING),
         )
 
     std_results: List[_Row] = []
@@ -593,9 +626,26 @@ def rpt_standard_audit_node(
     for item in origin_items:
         if not item.valid:
             logger.info(
-                "rpt_standard_audit: skip invalid origin file index=%s name=%s",
+                "rpt_standard_audit: 第 %s 份原始记录无效（%s），保留说明行",
                 item.fileIndex,
-                item.fileName,
+                item.validReason or "未说明原因",
+            )
+            invalid_note: str = f"该份原始记录无效（{item.validReason or '未说明原因'}），未执行标准一致性审核，请人工确认"
+            std_results.append(
+                {
+                    "fileIndex": item.fileIndex,
+                    "fileName": item.fileName,
+                    "itemStatus": "",
+                    "details": _with_index([_pending_row("", "", invalid_note)]),
+                }
+            )
+            judg_results.append(
+                {
+                    "fileIndex": item.fileIndex,
+                    "fileName": item.fileName,
+                    "itemStatus": "",
+                    "details": _with_index([_pending_row("", "", invalid_note)]),
+                }
             )
             continue
         file_data: Dict[str, Any] = item.fileData if isinstance(item.fileData, dict) else {}
