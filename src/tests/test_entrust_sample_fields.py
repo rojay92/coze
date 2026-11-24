@@ -310,9 +310,12 @@ def test_origin_without_sample_is_consistent() -> None:
         assert "按一致处理" in row["summary"]
 
 
-def test_origin_without_sample_and_others_empty_produces_no_item() -> None:
-    """原始记录无样品、报告与委托单也没有该字段取值 → 不产出该子项（不制造空比对）"""
+def test_origin_without_sample_and_others_empty_lists_pending_rows() -> None:
+    """原始记录无样品信息且他方也无值 → 逐字段产出一行、判待确认（数据缺失需人工确认）"""
     origin_no_sample: Dict[str, Any] = {"testResults": [{"item": "回弹值", "result": "42.3"}], "sample": []}
     payload = _run({"engName": "某工程"}, origin_no_sample, {"engName": "某工程"})
-    assert payload["details"] == []
-    assert payload["status"] == "通过"
+    assert payload["details"]
+    assert all(row["subStatus"] == "待确认" for row in payload["details"])
+    assert "该份原始记录无样品信息栏位" in payload["details"][0]["originReviewValue"]
+    assert "未参与比对" in payload["details"][0]["summary"]
+    assert payload["status"] == "待确认"

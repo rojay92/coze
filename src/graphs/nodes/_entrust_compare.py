@@ -5,12 +5,13 @@
 - `stage_multi_entrust_sync_node`：样品信息 10 字段 → `entrustSampleAudit`
 
 口径约定：
-1. 某侧整份数据缺失 → 该侧取值写「报告/原始记录/委托单文件不存在」，该子项按**一致**处理；
-2. 某侧有数据但字段缺失 → 该侧取值写「未提取到」，该子项判**不一致**；
-3. 三方均无该字段（且无缺侧）→ **不产出**该子项；
+1. 某侧整份数据缺失 → 该侧取值写「报告/原始记录/委托单文件不存在」，该子项按**待确认**处理；
+2. 某侧有数据但字段缺失 → 该侧取值写「未提取到」，该子项判**待确认**；
+3. 三方均无该字段（没有栏位）→ **仍产出**该子项，取值写「无此栏位」，结论按**一致**（未参与比对，不制造问题）；
 4. 多值字段按分隔符拆分、归一化后按集合比对；原始记录侧展示值统一带「（文件名）」；
 5. 原始记录未提供样品信息（现场检测等无样品记录）→ 该份文件的样品字段写「未提供样品信息」，
-   按**一致**处理、不产出问题（仅对调用方显式开启 `sample_missing_same` 时生效）。
+   按**一致**处理、不产出问题（仅对调用方显式开启 `sample_missing_same` 时生效）；
+   若报告与委托单同时也没有取值，则写「该份原始记录无样品信息栏位」并按**待确认**产出，保证全量列出。
 """
 import re
 import unicodedata
@@ -169,15 +170,32 @@ def _has_sample_info(origin_data: Dict[str, Any]) -> bool:
     return False
 
 
+def _absent_display(side: str, exists: bool, file_name: str) -> str:
+    """无该栏位时的展示值：整侧缺文件仍写「XX文件不存在」，否则写「无此栏位」"""
+    if not exists:
+        if side == "origin" and file_name:
+            return f"{_SIDE_MISSING_TEXT[side]}（{file_name}）"
+        return _SIDE_MISSING_TEXT[side]
+    return "无此栏位"
+
+
 def _sample_missing_entry(
     label: str,
     values: Dict[str, Tuple[bool, List[str]]],
     file_name: str,
-) -> Dict[str, Any] | None:
-    """原始记录未提供样品信息时的子项：报告/委托单均无取值则不产出，否则判待确认（无法比对）"""
+) -> Dict[str, Any]:
+    """原始记录未提供样品信息时的子项：全部列出，报告/委托单也无值时同样产出（待确认）"""
     others: List[str] = ["report", "entrust"]
     if not any(values[side][0] for side in others):
-        return None
+        origin_absent: str = "该份原始记录无样品信息栏位" + (f"（{file_name}）" if file_name else "")
+        return {
+            "reviewContent": label,
+            "rptReviewValue": "无此栏位",
+            "originReviewValue": origin_absent,
+            "entrustReviewValue": "无此栏位",
+            "subStatus": _SUB_PENDING,
+            "summary": f"未参与比对：该份原始记录无样品信息栏位，报告与委托单亦无该栏位，无法比对「{label}」，需人工确认",
+        }
     origin_text: str = "未提供样品信息" + (f"（{file_name}）" if file_name else "")
     return {
         "reviewContent": label,
@@ -216,19 +234,26 @@ def _detail_entry(
     values: Dict[str, Tuple[bool, List[str]]],
     side_exists: Dict[str, bool],
     file_name: str,
-) -> Dict[str, Any] | None:
-    """产出单条明细（「原始记录份数 × 字段」平铺）
+) -> Dict[str, Any]:
+    """产出单条明细（「原始记录份数 × 字段」平铺，全量列出）
 
     口径（B1/B2/B3）：
-    - 三方均无该字段（没有栏位）→ 返回 None，不进行比对、不产出条目
+    - 三方均无该字段（没有栏位）→ 仍产出一条，取值写「无此栏位」、按一致处理（不制造问题）
     - 单侧缺文件 / 字段级未提取到 / 有栏位但取值空白 → 待确认（数据缺失无法比对）
     - 三方都有值且不同 → 不一致；相同 → 一致
     """
     missing_file_sides: List[str] = [side for side in _SIDES if not side_exists[side]]
     present_sides: List[str] = [side for side in _SIDES if values[side][0]]
     if not present_sides:
-        # 三方均没有该栏位：不比对、不出条目
-        return None
+        # 三方均没有该栏位：仍列出该项，取值写「无此栏位」，结论按一致（未参与比对）
+        return {
+            "reviewContent": label,
+            "rptReviewValue": _absent_display("report", side_exists["report"], file_name),
+            "originReviewValue": _absent_display("origin", side_exists["origin"], file_name),
+            "entrustReviewValue": _absent_display("entrust", side_exists["entrust"], file_name),
+            "subStatus": _SUB_SAME,
+            "summary": f"三方均无「{label}」栏位，未参与比对",
+        }
     # 有栏位但取值为空白（抽取到空字符串/未抽到值）
     blank_sides: List[str] = [
         side

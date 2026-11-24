@@ -68,7 +68,7 @@ def test_report_only_devices_are_ignored() -> None:
 
 
 def test_empty_record_is_pass() -> None:
-    """原始记录侧没有仪器：按通过处理，不因报告有仪器而报不一致"""
+    """原始记录侧没有仪器：按通过处理并产出说明行，不因报告有仪器而报不一致"""
     payload = _audit(REPORT_DEVICES, [_file(1, [])])
     assert payload["status"] == "通过"
     item = payload["fileItem"][0]
@@ -76,24 +76,24 @@ def test_empty_record_is_pass() -> None:
     rows = item["details"]
     assert len(rows) == 1
     assert rows[0]["subStatus"] == "一致"
-    assert "按通过处理" in rows[0]["summary"]
+    assert "无仪器栏位，未参与比对" in rows[0]["summary"]
 
 
 def test_empty_record_but_field_had_value_hints_manual_review() -> None:
-    """原文有仪器栏位但没抽到：仍按通过，但提示人工复核"""
+    """原文有仪器栏位但没抽到：待确认，提示人工复核"""
     payload = _audit(
         REPORT_DEVICES,
         [_file(1, [], field_state={"equipment": "value"})],
     )
-    assert payload["status"] == "通过"
-    assert "建议人工复核" in payload["fileItem"][0]["details"][0]["summary"]
+    assert payload["status"] == "待确认"
+    assert "未抽取到仪器数据" in payload["fileItem"][0]["details"][0]["summary"]
 
 
 def test_empty_record_and_empty_report_is_pass() -> None:
-    """两侧都没有仪器数据：一致处理"""
+    """两侧都没有仪器数据：通过处理并产出说明行"""
     payload = _audit([], [_file(1, [])])
     assert payload["status"] == "通过"
-    assert "按一致处理" in payload["fileItem"][0]["details"][0]["summary"]
+    assert "无仪器栏位，未参与比对" in payload["fileItem"][0]["details"][0]["summary"]
 
 
 def test_record_device_missing_in_report_is_diff() -> None:
@@ -123,13 +123,14 @@ def test_same_code_different_name_is_diff() -> None:
     assert "名称不一致" in row["summary"]
 
 
-def test_record_without_code_name_hit_is_pass() -> None:
-    """原始记录未写编号、名称与报告一致：一致"""
+def test_record_without_code_name_hit_is_pending() -> None:
+    """原始记录未写编号、名称与报告一致：名称命中但无法核编号，判待确认"""
     payload = _audit(
         REPORT_DEVICES,
         [_file(1, [{"name": "雷氏夹测定仪"}])],
     )
-    assert payload["status"] == "通过"
+    assert payload["status"] == "待确认"
+    assert "未填写仪器编号" in payload["fileItem"][0]["details"][0]["summary"]
 
 
 def test_record_without_code_name_miss_is_diff() -> None:

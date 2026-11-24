@@ -326,8 +326,23 @@ def _audit_rows(org_items: List[_Basis], index: _Index, unit: str) -> List[_Row]
                 rpt_names.discard("")
                 # 任一侧没有名称时只核标准号；两侧都有名称则必须名称也一致
                 if not rpt_names or not aliases:
+                    rows.append(
+                        _same_row(
+                            _labels_of(exact),
+                            label,
+                            f"原始记录引用「{label}」标准号与报告一致（任一侧未填写名称，仅核对标准号）",
+                        )
+                    )
                     continue
                 if any(alias in rpt_names for alias in aliases):
+                    # 一致项同样逐条列出（以原始记录侧为主，不做差异压缩）
+                    rows.append(
+                        _same_row(
+                            _labels_of(exact),
+                            label,
+                            f"原始记录引用「{label}」与报告一致",
+                        )
+                    )
                     continue
                 rows.append(
                     _diff_row(
@@ -362,8 +377,16 @@ def _audit_rows(org_items: List[_Basis], index: _Index, unit: str) -> List[_Row]
                 _pending_row("", label, f"原始记录引用了「{label}」，报告中未标注该{unit}，无法比对，请人工确认")
             )
             continue
-        # 无标准号：只按名称比对
-        if _name_hits(by_name, aliases):
+        # 无标准号：只按名称比对，命中即一致（同样逐条列出）
+        name_hits = _name_hits(by_name, aliases)
+        if name_hits:
+            rows.append(
+                _same_row(
+                    _labels_of(name_hits),
+                    label,
+                    f"原始记录引用「{label}」（未写标准号），报告中同名标准为「{_labels_of(name_hits)}」，按名称判定一致",
+                )
+            )
             continue
         rows.append(
             _pending_row("", label, f"原始记录引用了「{label}」（未写标准号），报告中未登记该标准，无法比对，请人工确认")
@@ -405,10 +428,10 @@ def _std_payload(rpt_items: List[_Basis], file_data: Dict[str, Any]) -> _Row:
     org_items: List[_Basis] = _dedupe_in_file(_basis_list(file_data.get("detectionStandards")))
     if not org_items:
         if not rpt_items:
-            # B2：两侧均无检测依据栏位 → 不进行比对，不产出明细
-            return _file_item([])
+            # 两侧均无检测依据栏位 → 仍产出一条说明行（未参与比对）
+            return _file_item(_note_details("该份原始记录与报告均无检测依据栏位，未参与比对"))
         if _field_state(file_data, "detectionStandards") == STATE_VALUE:
-            # B2：原文含栏位但未抽到标准值 → 无法比对，待确认
+            # 原文含栏位但未抽到标准值 → 无法比对，待确认
             return _file_item(
                 _with_index(
                     [
@@ -420,8 +443,10 @@ def _std_payload(rpt_items: List[_Basis], file_data: Dict[str, Any]) -> _Row:
                     ]
                 )
             )
-        # B2：无该栏位或占位符 → 不进行比对
-        return _file_item([])
+        # 无该栏位或占位符 → 仍产出一条说明行（原始记录侧无数据，不参与比对）
+        return _file_item(
+            _note_details("该份原始记录无检测依据栏位，未参与比对", _labels_of(rpt_items))
+        )
     return _file_item(_compare_details(org_items, rpt_items, "检测依据"))
 
 
@@ -434,8 +459,16 @@ def _judg_compare(
     """单份文件的判定依据审核核心（含栏位三态）"""
     if org_items:
         if rpt_state == JUDG_STATE_ABSENT:
-            # B3：报告侧无「判定依据」栏（单侧多出）→ 不判定、不出明细
-            return _file_item([])
+            # 报告侧无「判定依据」栏 → 仍以原始记录为主逐条列出，判待确认（无法比对）
+            rows = [
+                _pending_row(
+                    "",
+                    str(item.get("label") or ""),
+                    f"报告无「判定依据」栏，该份原始记录引用「{item.get('label') or ''}」无法比对，待人工确认",
+                )
+                for item in org_items
+            ]
+            return _file_item(_with_index(rows))
         if rpt_state == JUDG_STATE_EMPTY:
             # B2：报告侧有栏位但未填写 → 无法比对，待确认
             rows = [
@@ -462,11 +495,11 @@ def _judg_compare(
         return _file_item(_with_index(rows))
 
     if not rpt_items:
-        # B2：两侧均无判定依据内容 → 不进行比对
-        return _file_item([])
+        # 两侧均无判定依据内容 → 仍产出一条说明行（未参与比对）
+        return _file_item(_note_details("该份原始记录与报告均无判定依据内容，未参与比对"))
     if org_state == JUDG_STATE_ABSENT:
-        # B2：原始记录无该栏位或为占位符 → 不进行比对
-        return _file_item([])
+        # 原始记录无该栏位或为占位符 → 产出一条说明行（未参与比对）
+        return _file_item(_note_details("该份原始记录无判定依据栏位，未参与比对", _labels_of(rpt_items)))
     # B2：原始记录有栏位但未填写 → 无法比对，待确认
     return _file_item(
         _with_index(

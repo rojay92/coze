@@ -65,11 +65,11 @@ def _run(report: List[Any], files: List[Any]) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- 单份文件
 def test_partial_coverage_passes() -> None:
-    """本份文件只引用报告中的一部分标准 → 通过（不再拿报告全集减本份子集）"""
+    """本份文件只引用报告中的一部分标准 → 通过；引用项逐条列出（一致，全量展示）"""
     payload = _std_payload(_rpt([STD_A, STD_B]), {"detectionStandards": [STD_A]})
     assert payload["itemStatus"] == "通过"
     assert [row["subStatus"] for row in payload["details"]] == ["一致"]
-    assert "均与报告一致" in payload["details"][0]["summary"]
+    assert "与报告一致" in payload["details"][0]["summary"]
 
 
 def test_in_file_duplicates_are_deduped() -> None:

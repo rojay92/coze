@@ -215,7 +215,29 @@ def _audit_rows(
                     )
                     continue
                 if any(value in report_names for value in names):
+                    # 编号与名称均命中 → 一致项同样逐台列出（以原始记录侧为主，不做差异压缩）
+                    rows.append(
+                        {
+                            "rptReviewValue": _device_labels(candidates),
+                            "originReviewValue": org_text,
+                            "subStatus": _SUB_SAME,
+                            "summary": f"原始记录登记仪器「{org_text}」与报告台账一致",
+                        }
+                    )
                     continue
+                # 编号命中但名称不一致 → 不一致，且必须明示「名称不一致」，不得误报为「未登记」
+                rows.append(
+                    {
+                        "rptReviewValue": _device_labels(candidates),
+                        "originReviewValue": org_text,
+                        "subStatus": _SUB_DIFF,
+                        "summary": (
+                            f"原始记录登记仪器「{org_text}」，报告中同编号仪器为"
+                            f"「{_device_labels(candidates)}」，名称不一致，请人工确认"
+                        ),
+                    }
+                )
+                continue
             name_hits: List[Dict[str, str]] = _name_hits(by_name, names)
             if name_hits:
                 rows.append(
@@ -319,10 +341,10 @@ def _compare_details(
 
 
 def _empty_details(file_data: Dict[str, Any], rpt_dev: List[Dict[str, str]]) -> List[Dict[str, Any]]:
-    """原始记录侧没有仪器时的处理
+    """原始记录侧没有仪器时的处理（全量列出：任何情况都产出一条说明行）
 
     - 原文含仪器栏位但未抽取到 → 数据缺失无法比对，产出「待确认」明细
-    - 未登记仪器设备 / 两侧均无数据 → 不参与比对，不产出明细
+    - 无该栏位 / 栏位为空 / 两侧均无数据 → 产出一条「一致」说明行（未参与比对，不改变结论）
     """
     states: Any = file_data.get("fieldState")
     state: str = ""
@@ -331,7 +353,27 @@ def _empty_details(file_data: Dict[str, Any], rpt_dev: List[Dict[str, str]]) -> 
     if state == "value":
         return _pending_details(_EMPTY_NOT_EXTRACTED)
     _ = rpt_dev
-    return []
+    if state == "blank":
+        return _with_index(
+            [
+                {
+                    "rptReviewValue": "",
+                    "originReviewValue": "",
+                    "subStatus": _SUB_SAME,
+                    "summary": "该份原始记录仪器栏位为空，未参与比对",
+                }
+            ]
+        )
+    return _with_index(
+        [
+            {
+                "rptReviewValue": "",
+                "originReviewValue": "",
+                "subStatus": _SUB_SAME,
+                "summary": "该份原始记录无仪器栏位，未参与比对",
+            }
+        ]
+    )
 
 
 def _item_status(details: List[Dict[str, Any]]) -> str:

@@ -193,12 +193,14 @@ def test_values_differ_is_inconsistent() -> None:
     assert "报告「XX工程」" in rows["工程名称"]["summary"]
 
 
-def test_all_sides_missing_field_is_skipped() -> None:
-    """三方数据都在但都没有的字段不审核：不出现在 details"""
+def test_all_sides_missing_field_listed_as_no_column() -> None:
+    """三方都没有的字段也要列出（全量展示）：取值「无此栏位」、判一致、不改变维度结论"""
     payload = _run({"engName": "XX工程"}, {"engName": "XX工程"}, {"engNameNew": "XX工程"})
     rows = _by_content(payload)
-    assert "监理单位" not in rows
-    assert "批号" not in rows
+    assert rows["监理单位"]["subStatus"] == "一致"
+    assert rows["监理单位"]["originReviewValue"] == "无此栏位"
+    assert "未参与比对" in rows["监理单位"]["summary"]
+    assert rows["建设单位"]["rptReviewValue"] == "无此栏位"
     assert payload["status"] == "通过"
 
 

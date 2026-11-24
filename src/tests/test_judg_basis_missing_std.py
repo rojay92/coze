@@ -76,10 +76,11 @@ def test_judg_payload_report_has_extra_standard_passes() -> None:
 
 
 def test_judg_payload_same_multi_standards_passes() -> None:
-    """两侧都是同两条 → 汇总一条一致明细、通过（回归，不能被改动影响）"""
+    """两侧都是同两条 → 逐条一致明细、通过（以原始记录侧为准全量列出）"""
     payload = _judg_payload(ORIGIN_JUDG, ORIGIN_JUDG)
     assert payload["itemStatus"] == "通过"
-    assert [row["subStatus"] for row in payload["details"]] == ["一致"]
+    assert [row["subStatus"] for row in payload["details"]] == ["一致", "一致"]
+    assert [row["originReviewValue"] for row in payload["details"]] == ["GB 8076-2008", "JT/T 523-2022"]
 
 
 def test_judg_payload_unrecognized_second_item_not_merged() -> None:

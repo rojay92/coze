@@ -19,11 +19,14 @@ def test_norm_ignores_dangling_bracket() -> None:
 
 
 def test_audit_rows_no_false_positive_on_dangling_bracket() -> None:
-    """历史脏数据（名称尾部带「（」）也应判一致，不再输出不一致明细"""
+    """历史脏数据（名称尾部带「（」）判一致，但仍逐台列出（以原始记录侧为准全量展示）"""
     org = _device_list([{"name": "电脑全自动水泥抗折抗压试验机（", "no": "ZDJC-4376"}])
     rpt = _device_list([{"name": "电脑全自动水泥抗折抗压试验机", "no": "ZDJC-4376"}])
-    assert _audit_rows(org, rpt) == []
-    assert _audit_rows(rpt, org) == []
+    rows = _audit_rows(org, rpt)
+    assert [row["subStatus"] for row in rows] == ["一致"]
+    assert "ZDJC-4376" in rows[0]["originReviewValue"]
+    rows_rev = _audit_rows(rpt, org)
+    assert [row["subStatus"] for row in rows_rev] == ["一致"]
 
 
 def test_audit_rows_keeps_real_name_mismatch() -> None:
