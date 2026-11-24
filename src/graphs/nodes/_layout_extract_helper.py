@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from io import BytesIO
 
 import pymupdf
+import openpyxl
 
 from utils.file.file import File, FileOps
 from graphs.nodes._extract_quality_helper import is_lone_label_line
@@ -222,6 +223,44 @@ def _fields_from_docx(
                 header: List[str] = rows[0] if len(rows) >= 2 and _looks_like_header(rows[0]) else []
                 body: List[List[str]] = rows[1:] if header else rows
                 tables_out.append({"page": 0, "headers": header, "rows": body})
+    return fields
+
+
+def _url_suffix(url: str) -> str:
+    """取文件后缀：去查询串/锚点后转小写，避免对象存储 URL 带 `?sign=…` 时后缀判断失败"""
+    raw: str = str(url or "").strip().split("?")[0].split("#")[0].lower()
+    dot: int = raw.rfind(".")
+    if dot < 0 or dot < raw.rfind("/"):
+        return ""
+    return raw[dot:]
+
+
+def _fields_from_xlsx(
+    file_obj: File,
+    tables_out: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, List[str]]:
+    """xlsx/xls 单元格直取：逐 sheet 逐行做标签-值配对（对象模型最可靠，不依赖版式与文本顺序）
+
+    原始记录/台账类文件常以 Excel 提供（一行「标签 | 值」或多列表头），
+    直接读单元格可彻底避免「文本层线性化把标签与值拆行」造成的字段错配。
+    """
+    fields: Dict[str, List[str]] = {}
+    content: bytes = FileOps.read_bytes(file_obj)
+    if not content:
+        return fields
+    workbook = openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
+    try:
+        for sheet in workbook.worksheets:
+            for row in sheet.iter_rows(values_only=True):
+                cells: List[str] = [_clean_cell(cell) for cell in (row or ())]
+                cells = [cell for cell in cells if cell]
+                if not cells:
+                    continue
+                _pair_cells(cells, fields)
+                if tables_out is not None:
+                    tables_out.append({"page": 0, "headers": [], "rows": [list(cells)]})
+    finally:
+        workbook.close()
     return fields
 
 
@@ -501,23 +540,32 @@ def extract_table_fields(
     """抽取「标签 → 值」结构化字段表，供真假缺失交叉校验使用
 
     解析顺序：
-    1. docx：直接读文档表格（列关联最可靠）；
+    1. docx/xlsx：直接读文档表格或单元格（对象模型，列关联最可靠）；
     2. pdf：对疑似表格页做表格网格识别，按行列坐标装配（修复文本层线性化导致的标签/值错配）；
     3. 文本层：`标签：值` 与 `a | b | c | d` 行兜底，并为网格结果补充候选值。
     任何异常都只记录日志并返回已解析到的部分，绝不抛出。
     """
     grid_fields: Dict[str, List[str]] = {}
     text_fields: Dict[str, List[str]] = {}
+    source: str = "none"
     if file_obj is not None:
         try:
-            url: str = str(file_obj.url or "").strip().lower()
-            if url.endswith(".docx") or url.endswith(".doc"):
+            suffix: str = _url_suffix(str(file_obj.url or ""))
+            if suffix in (".docx", ".doc"):
                 grid_fields = _fields_from_docx(file_obj, tables_out)
-            elif url.endswith(".pdf"):
+                source = "docx-cell" if grid_fields else "none"
+            elif suffix in (".xlsx", ".xls"):
+                grid_fields = _fields_from_xlsx(file_obj, tables_out)
+                source = "xlsx-cell" if grid_fields else "none"
+            elif suffix == ".pdf":
                 grid_fields = _fields_from_pdf_grid(file_obj, text, tables_out)
+                source = "pdf-grid" if grid_fields else "none"
+            else:
+                source = "none"
         except Exception as error:  # noqa: BLE001 - 结构化抽取失败不应中断审核
-            logger.warning("表格网格结构化失败，回退文本层解析：%s", error)
+            logger.warning("表格结构抽取失败，回退文本层解析：%s", error)
             grid_fields = {}
+            source = "none"
     try:
         text_fields = _fields_from_text(text)
     except Exception as error:  # noqa: BLE001
@@ -525,9 +573,9 @@ def extract_table_fields(
         text_fields = {}
     fields: Dict[str, List[str]] = _merge_field_tables(grid_fields, text_fields)
     logger.info(
-        "表格结构化：网格字段 %d 个（来源=%s），文本层字段 %d 个，合并后 %d 个",
+        "表格结构化：结构化字段 %d 个（来源=%s），文本层字段 %d 个，合并后 %d 个",
         len(grid_fields),
-        "pdf/docx-grid" if grid_fields else "none",
+        source,
         len(text_fields),
         len(fields),
     )

@@ -16,6 +16,7 @@ from graphs.state import (
 )
 from graphs.nodes._doc_text_cache import read_doc_text, store_doc_text
 from graphs.nodes._input_extract_helper import extract_file_text, store_knowledge_doc
+from graphs.nodes._origin_table_helper import build_table_block
 from tools.env_condition_extract import file_name_of
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ def origin_input_extract_node(
 ) -> OriginInputExtractOutput:
     """
     title: 原始记录数据提取
-    desc: 逐份提取原始记录文件文本（文字层/多模态OCR/扫描版PDF逐页OCR兜底），按文件分组输出 originTexts：每项含 fileName（原始记录文件名称）、fileText（该文件提取出的全文或 cache:// 引用）、hasText（是否提取到文本）、error（失败原因）；多份文件时在文本开头写入带文件名的边界标记防止下游串页；单份文件失败只标记该文件不中断整体；文本成功提取后尽力存入知识库，知识库异常不影响主流程
+    desc: 逐份提取原始记录文件文本（文字层/多模态OCR/扫描版PDF逐页OCR兜底），按文件分组输出 originTexts：每项含 fileName（原始记录文件名称）、fileText（该文件提取出的全文或 cache:// 引用）、hasText（是否提取到文本）、error（失败原因）；多份文件时在文本开头写入带文件名的边界标记防止下游串页；单份文件失败只标记该文件不中断整体；文本抽取后对 docx/xlsx 做单元格直取、对 PDF 做表格网格坐标还原，生成「【表格结构化】标签 | 值」前置块写入同一份文本（结构化失败自动回退纯文本流），修复标签与值被拆行导致的字段/仪器名错配；文本成功提取后尽力存入知识库，知识库异常不影响主流程
     integrations: 大语言模型
     """
     ctx = runtime.context
@@ -70,6 +71,11 @@ def origin_input_extract_node(
             )
             continue
 
+        # L0/L1：docx、xlsx 单元格直取 + PDF 表格网格坐标 → 前置结构块
+        # （结构化失败/无结构化数据时返回空串，自动回退纯文本流，不影响抽取主流程）
+        table_block: str = build_table_block(file_obj, text)
+        if table_block:
+            text = f"{table_block}\n{text}"
         if len(raw_files) > 1:
             text = f"{_ORIGIN_FILE_MARKER.format(index=index, file_name=file_name or '未命名')}\n{text}"
         records.append(
