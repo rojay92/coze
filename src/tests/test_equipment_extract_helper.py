@@ -96,3 +96,45 @@ def test_strip_dangling_brackets_rules() -> None:
     assert strip_dangling_brackets("压力试验机（数显）") == "压力试验机（数显）"
     assert strip_dangling_brackets("（压力试验机）") == "（压力试验机）"
     assert strip_dangling_brackets("") == ""
+
+
+def test_regex_extract_strips_residual_label_prefix() -> None:
+    """「主要仪器设备名称及编号」被 PDF 文本层拆行后，残片「称及编号」不得并入仪器名称"""
+    cases = [
+        "主要仪器设备名称及编号 | 称及编号 水泥胶砂搅拌机（ZDJC-4550）",
+        "主要仪器设备名称及编号\n名称及编号 水泥胶砂搅拌机（ZDJC-4550）",
+        "主要仪器设备 名称及编号 称及编号 水泥胶砂搅拌机（ZDJC-4550）",
+        "主要仪器设备名称及编号\n称及编号\n水泥胶砂搅拌机（ZDJC-4550）",
+    ]
+    for text in cases:
+        assert dedup_pairs(regex_extract(text)) == [
+            {"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"}
+        ]
+    # 残片夹在多台仪器中间时：既不污染名称，也不得截断后续仪器
+    items = dedup_pairs(
+        regex_extract(
+            "主要仪器设备名称及编号：\n"
+            "称及编号 水泥胶砂搅拌机（ZDJC-4550）、称及编号 水泥净浆搅拌机（ZDJC-4551）"
+        )
+    )
+    assert items == [
+        {"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"},
+        {"name": "水泥净浆搅拌机", "no": "ZDJC-4551"},
+    ]
+
+
+def test_merge_lets_clean_model_name_override_residual_regex_name() -> None:
+    # 正则先验带栏目标签残片（脏名）→ 模型干净名可以覆盖
+    assert merge_equipment(
+        [{"name": "称及编号 水泥胶砂搅拌机", "no": "ZDJC-4550"}],
+        [{"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"}],
+    ) == [{"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"}]
+    # 正则名本身干净时不被模型覆盖（保持既有契约）
+    assert merge_equipment(
+        [{"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"}],
+        [{"name": "水泥胶砂搅拌机（数显）", "no": "ZDJC-4550"}],
+    ) == [{"name": "水泥胶砂搅拌机", "no": "ZDJC-4550"}]
+    # 模型侧脏名同样在出口清理
+    assert merge_equipment(
+        [], [{"name": "名称及编号 水泥净浆搅拌机", "no": "ZDJC-4551"}]
+    ) == [{"name": "水泥净浆搅拌机", "no": "ZDJC-4551"}]

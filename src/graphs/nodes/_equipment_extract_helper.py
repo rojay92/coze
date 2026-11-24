@@ -12,6 +12,20 @@ _CODE_CELL = re.compile(r"仪\s*器\s*编\s*号\s*[|:：\s]*([A-Za-z0-9\-\u2010-
 _SEP = re.compile(r"[、，,;；]")
 # 字段截断词（避免把后续字段内容当作仪器名）
 _STOPS = ("序号", "检测日期", "混凝土类型", "实测", "构件名称", "测点", "附加声明")
+# 栏目标签残片：「主要仪器设备名称及编号」被 PDF 文本层按基线拆行后剩下的碎片
+# （与 _origin_table_helper._RESIDUAL_LABELS 同源；本模块独立定义，避免与表格还原模块互相导入）
+# 这些碎片出现在仪器名前缀里会让下游「名称（编号）」比对出现「称及编号 水泥胶砂搅拌机」这类脏名
+_RESIDUAL_LABELS: Tuple[str, ...] = (
+    "仪器设备名称及编号",
+    "名称及编号",
+    "称及编号",
+    "称及名称",
+    "及编号",
+    "名称及",
+    "称及",
+)
+# 残片两侧可能存在的分隔符（冒号、竖线、折线、顿号等）
+_RESIDUAL_TRIM: str = " \t:：|-—–－、,，;；"
 
 
 def normalize_code(code: str) -> str:
@@ -54,9 +68,36 @@ def strip_dangling_brackets(raw: str) -> str:
     return text
 
 
+def _strip_leading_residual(name: str) -> str:
+    """剥离名称头部的栏目标签残片（「称及编号 水泥胶砂搅拌机」→「水泥胶砂搅拌机」）
+
+    PDF 文本层把「主要仪器设备名称及编号」拆成「主要仪器设备」+「称及编号」后，锚点正则
+    只能吃到「主要仪器设备」，向右窗口正好从残片开始；残片一旦并入名称，下游拼
+    「名称（编号）」就会与报告侧不一致（误报），这里做确定性剥离，支持连续残片。
+    """
+    text: str = str(name or "").strip().strip(_RESIDUAL_TRIM)
+    changed: bool = True
+    while changed:
+        changed = False
+        for label in _RESIDUAL_LABELS:
+            if text.startswith(label):
+                text = text[len(label):].lstrip(_RESIDUAL_TRIM)
+                changed = True
+                break
+    return text
+
+
+def _has_residual_label(name: str) -> bool:
+    """名称头部是否残留栏目标签残片（用于判断先验名是否为脏名）"""
+    text: str = str(name or "").strip().strip(_RESIDUAL_TRIM)
+    return any(text.startswith(label) for label in _RESIDUAL_LABELS)
+
+
 def clean_name(raw: str) -> str:
-    """清理仪器名称：去除分隔符、前置非中文字符、尾部字段标签（如"编号"）与孤立括号"""
-    name = raw.strip(" :：|-")
+    """清理仪器名称：剥离头部栏目标签残片、去除分隔符、前置非中文字符、尾部字段标签（如"编号"）与孤立括号"""
+    name: str = str(raw or "").strip(" :：|-")
+    # 去掉名称头部残留的栏目标签残片（"称及编号 水泥胶砂搅拌机" → "水泥胶砂搅拌机"）
+    name = _strip_leading_residual(name)
     name = re.sub(r"^[^\u4e00-\u9fa5]+", "", name)
     # 去掉名称尾部残留的字段标签（"混凝土回弹仪 编号" → "混凝土回弹仪"）
     name = re.sub(r"\s*(?:仪器编号|设备编号|仪器名称|设备名称|型号|编号|名称)\s*$", "", name)
@@ -74,6 +115,12 @@ def regex_extract(text: str) -> List[Tuple[str, str]]:
     # 形态 1：以"主要仪器设备名称及编号"为锚点，向右取窗口
     for m in _ANCHOR.finditer(text):
         window = text[m.end(): m.end() + 140].replace("\n", " ").replace("|", " ")
+        window = re.sub(r"\s+", " ", window).strip()
+        # 锚点只吃到「主要仪器设备」时，窗口开头是「称及编号」这类栏目标签残片；
+        # 残片也可能夹在仪器列表中间（同栏折行），统一剔除：既不并入名称，也不截断后续仪器
+        window = _strip_leading_residual(window)
+        for label in _RESIDUAL_LABELS:
+            window = window.replace(label, " ")
         window = re.sub(r"\s+", " ", window).strip()
         for stop in _STOPS:
             idx = window.find(stop)
@@ -145,7 +192,10 @@ def merge_equipment(
         if not isinstance(raw, dict):
             return
         code = normalize_code(_pick(raw, ("no", "equipmentNo", "instrument_id", "编号")))
-        name = strip_dangling_brackets(_pick(raw, ("name", "equipmentName", "instrument_name", "名称")))
+        # 两侧来源（正则先验 / 模型）统一剥离头部栏目标签残片，保证出口名称干净
+        name = strip_dangling_brackets(
+            _strip_leading_residual(_pick(raw, ("name", "equipmentName", "instrument_name", "名称")))
+        )
         if not code and not name:
             return
         key = f"no:{code}" if code else f"name:{_norm_name(name)}"
@@ -154,7 +204,11 @@ def merge_equipment(
             order.append(key)
             return
         current = merged[key]
-        if not current.get("name") and name:
+        current_name: str = str(current.get("name") or "")
+        if not current_name and name:
+            current["name"] = name
+        elif name and _has_residual_label(current_name) and not _has_residual_label(name):
+            # 先验名带栏目标签残片（脏名）时，用模型给出的干净名称覆盖，避免一致性审核误报
             current["name"] = name
 
     for item in regex_items:
