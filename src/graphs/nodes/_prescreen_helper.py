@@ -47,6 +47,19 @@ DUP_DEFAULTS: Dict[str, Any] = {
     "fixed_line_edge_lines": 3,  # 页首页尾参与判定的行数
     "similar_ratio": 0.95,       # 近似重复提示阈值（仅提示，不构成结论）
     "similar_max_pairs": 20,     # 近似重复最多提示的对数
+    # 表格表头（列名行）识别：跨页续表的重复表头属正常排版，不得判为「记录重复」
+    "header_min_segments": 3,        # 表头至少切出的列名段数
+    "header_segment_max_len": 6,     # 单个列名段的字数上限（超过视为正文短语）
+    "header_min_word_hits": 2,       # 至少命中的通用列名词数
+    "header_col_whitelist": [
+        "序号", "编号", "项目", "检测项目", "检验项目", "检查项目", "测试项目",
+        "检测参数", "检验参数", "参数", "单位", "量纲",
+        "技术指标", "技术要求", "指标要求", "标准要求", "规范要求", "限值", "标准值", "规定值",
+        "检测结果", "检验结果", "实测值", "实测", "结果", "平均值", "代表值",
+        "单项评定", "单项判定", "评定", "判定", "结论", "合格判定",
+        "备注", "说明", "样品编号", "样品名称", "检测方法", "检验方法", "依据",
+        "仪器设备", "仪器编号", "设备名称", "部位", "测点", "测区", "构件编号",
+    ],
 }
 
 
@@ -67,6 +80,22 @@ def _as_float(raw: Any, default: float, low: float, high: float) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return default
     return min(high, max(low, float(raw)))
+
+
+def _as_str_list(raw: Any, default: List[str], cap: int = 200) -> List[str]:
+    """读取字符串列表配置：非法结构回退默认值，元素去空白/去重/截断，全空也回退默认值"""
+    if not isinstance(raw, list):
+        return list(default)
+    items: List[str] = []
+    for entry in raw:
+        if not isinstance(entry, str):
+            continue
+        text: str = entry.strip()
+        if text and text not in items:
+            items.append(text)
+        if len(items) >= cap:
+            break
+    return items or list(default)
 
 
 def _dup_config_path(path: str = "") -> str:
@@ -107,6 +136,19 @@ def load_dup_config(path: str = "") -> Dict[str, Any]:
     config["similar_ratio"] = _as_float(raw.get("similar_ratio"), DUP_DEFAULTS["similar_ratio"], 0.8, 1.0)
     config["similar_max_pairs"] = _as_int(
         raw.get("similar_max_pairs"), DUP_DEFAULTS["similar_max_pairs"], 0, 200
+    )
+    # 表头（列名行）识别参数：缺失/非法时回退默认词表与阈值
+    config["header_min_segments"] = _as_int(
+        raw.get("header_min_segments"), DUP_DEFAULTS["header_min_segments"], 2, 12
+    )
+    config["header_segment_max_len"] = _as_int(
+        raw.get("header_segment_max_len"), DUP_DEFAULTS["header_segment_max_len"], 2, 20
+    )
+    config["header_min_word_hits"] = _as_int(
+        raw.get("header_min_word_hits"), DUP_DEFAULTS["header_min_word_hits"], 1, 6
+    )
+    config["header_col_whitelist"] = _as_str_list(
+        raw.get("header_col_whitelist"), list(DUP_DEFAULTS["header_col_whitelist"])
     )
     return config
 
@@ -263,10 +305,99 @@ def _is_fixed_line(line: str) -> bool:
     return bool(_FIXED_LINE_RE.search(line or ""))
 
 
+# 表头列名分隔符：空白/全角空格/制表符/竖线/斜杠/顿号等（PDF 抽取与表格列名的常见形态）
+_HEADER_SPLIT_RE = re.compile(r"[\s\u3000|｜/／\\、,，;；]+")
+
+
+def _has_digit(text: str) -> bool:
+    """行内是否含数字：数据行的必要特征（表头列名行、纯文字说明行没有数字）"""
+    return bool(re.search(r"\d", text or ""))
+
+
+def _header_words(cfg: Dict[str, Any]) -> List[str]:
+    """取表头通用列名词表，按长度降序（整行组合切分时优先匹配长词）"""
+    raw: Any = cfg.get("header_col_whitelist", DUP_DEFAULTS["header_col_whitelist"])
+    words: List[str] = _as_str_list(raw, list(DUP_DEFAULTS["header_col_whitelist"]))
+    return sorted(words, key=len, reverse=True)
+
+
+def _header_by_segments(text: str, cfg: Dict[str, Any]) -> bool:
+    """列名分段判定：切出的段数够多、每段够短、且命中通用列名词数达到阈值"""
+    segments: List[str] = [seg for seg in _HEADER_SPLIT_RE.split(text) if seg]
+    min_segments: int = int(
+        cfg.get("header_min_segments", DUP_DEFAULTS["header_min_segments"]) or 3
+    )
+    if len(segments) < min_segments:
+        return False
+    max_len: int = int(
+        cfg.get("header_segment_max_len", DUP_DEFAULTS["header_segment_max_len"]) or 6
+    )
+    if any(len(seg) > max_len for seg in segments):
+        return False
+    words: Set[str] = set(_header_words(cfg))
+    hits: int = sum(1 for seg in segments if seg in words)
+    min_hits: int = int(cfg.get("header_min_word_hits", DUP_DEFAULTS["header_min_word_hits"]) or 2)
+    return hits >= min_hits
+
+
+def _header_by_composition(text: str, cfg: Dict[str, Any]) -> bool:
+    """整行组合判定：PDF 把列名挤成一行（无分隔符）时，整行能否被列名词完整切分"""
+    rest: str = _normalize_fingerprint(text)
+    if not rest or len(rest) > 80:
+        return False
+    words: List[str] = _header_words(cfg)
+    size: int = len(rest)
+    # best[i]：前缀 rest[:i] 能被列名词完整切分时用掉的词数，-1 表示切不动
+    best: List[int] = [-1] * (size + 1)
+    best[0] = 0
+    for index in range(size):
+        if best[index] < 0:
+            continue
+        for word in words:
+            end: int = index + len(word)
+            if end <= size and rest.startswith(word, index) and best[end] < best[index] + 1:
+                best[end] = best[index] + 1
+    min_hits: int = int(cfg.get("header_min_word_hits", DUP_DEFAULTS["header_min_word_hits"]) or 2)
+    return best[size] >= min_hits
+
+
+def _is_header_line(line: str, config: Optional[Dict[str, Any]] = None) -> bool:
+    """表格表头（列名行）判定
+
+    「检测项目 单位 技术指标 检测结果 单项评定 备注」这类列名行在跨页续表中会重复出现，
+    属正常排版。判据为「无数字 + 无句读 + 列名分段/整行组合命中」，任一条不满足即不认为是表头。
+    """
+    text: str = (line or "").strip()
+    if len(text) < 4 or _has_digit(text) or _SENTENCE_PUNCT_RE.search(text):
+        return False
+    cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
+    if isinstance(config, dict):
+        cfg.update(config)
+    return _header_by_segments(text, cfg) or _header_by_composition(text, cfg)
+
+
+def _group_weak_reason(group: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    """组级复核：判断该重复组能否作为「检测过程记录重复」结论
+
+    返回空串表示证据成立；`header` 表示整组都是表头列名行（跨页续表，正常排版）；
+    `no_data` 表示仅空格/标点差异且组内没有任何数据行（版式抽取伪影）。
+    只在**整组**都不成立时才降级，避免正文重复被表头规则误伤。
+    """
+    raw_lines: Any = group.get("lines")
+    lines: List[str] = [str(line) for line in raw_lines] if isinstance(raw_lines, list) else []
+    if lines and all(_is_header_line(line, cfg) for line in lines):
+        return "header"
+    evidence: str = str(group.get("evidence", "") or "")
+    if evidence != "verbatim" and not any(_has_digit(line) for line in lines):
+        return "no_data"
+    return ""
+
+
 def data_duplicate_groups(
     text: str,
     page_spans: Optional[List[Dict[str, Any]]] = None,
     config: Optional[Dict[str, Any]] = None,
+    keep_weak: bool = False,
 ) -> List[Dict[str, Any]]:
     """数据级重复检测：只有「整行文字与数值都一致」才算真重复
 
@@ -274,7 +405,10 @@ def data_duplicate_groups(
     1. 指纹为**整行**归一化文本（去空白/标点，保留数字），不做前缀截断，避免长条文前缀碰撞；
     2. 排除报告编号/页码/共N页等关键词固定行，以及「跨页高频 + 位于页首页尾」的页眉页脚行；
     3. 默认只认跨页重复（同页重复多为表格/版式抽取伪影），可用 cross_page_only 关闭；
-    4. 返回可自证分组的证据：组内原文、逐行真实页码、是否逐字一致。
+    4. 返回可自证分组的证据：组内原文、逐行真实页码、是否逐字一致；
+    5. 组级复核：整组都是表格表头列名行（跨页续表）或「仅空格/标点差异且无任何数据行」的组
+       不产出结论（keep_weak=True 时以 weak_reason 标记一并返回，供提示使用）；
+    6. 正文重复（逐字一致，或含数据行的跨页重复）不受上述复核影响。
     """
     cfg: Dict[str, Any] = dict(DUP_DEFAULTS)
     if isinstance(config, dict):
@@ -325,7 +459,28 @@ def data_duplicate_groups(
             }
         )
     groups.sort(key=lambda group: int(group.get("count", 0)), reverse=True)
-    return groups[:max_groups]
+    strong: List[Dict[str, Any]] = []
+    weak: List[Dict[str, Any]] = []
+    for group in groups:
+        reason: str = _group_weak_reason(group, cfg)
+        if reason:
+            group["weak_reason"] = reason
+            weak.append(group)
+            continue
+        strong.append(group)
+    if keep_weak:
+        return strong[:max_groups] + weak[:max_groups]
+    return strong[:max_groups]
+
+
+def weak_duplicate_groups(
+    text: str,
+    page_spans: Optional[List[Dict[str, Any]]] = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """弱重复组（仅提示，不产出结论）：跨页续表表头、无数据行的空格/标点差异组"""
+    groups: List[Dict[str, Any]] = data_duplicate_groups(text, page_spans, config, keep_weak=True)
+    return [group for group in groups if str(group.get("weak_reason", "") or "")]
 
 
 def same_page_repeat_groups(
@@ -475,6 +630,17 @@ def hint_signals(
     same_page_groups: List[Dict[str, Any]] = same_page_repeat_groups(text, spans, cfg)
     if same_page_groups:
         hints.append(f"同页重复{len(same_page_groups)}组（多为抽取伪影，仅提示）")
+
+    # 跨页续表表头 / 无数据行的空格标点差异：属版式重复，只作提示，不产出「记录重复」结论
+    weak_groups: List[Dict[str, Any]] = weak_duplicate_groups(text, spans, cfg)
+    if weak_groups:
+        header_like: int = sum(
+            1 for group in weak_groups if str(group.get("weak_reason", "") or "") == "header"
+        )
+        if header_like:
+            hints.append(f"跨页续表表头{header_like}组（正常排版，仅提示）")
+        if len(weak_groups) > header_like:
+            hints.append(f"疑似版式重复{len(weak_groups) - header_like}组（无数据行，仅提示）")
 
     # 近似重复：文字高度相似但不完全一致，需模型确认
     pairs: List[Tuple[str, str, float]] = near_duplicate_pairs(text, spans, cfg)

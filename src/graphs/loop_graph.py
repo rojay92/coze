@@ -322,7 +322,11 @@ def _sample_page(group: Dict[str, Any], index: int) -> str:
 
 
 def _build_dup_issue(chunk: Dict[str, Any], groups: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """把数据级重复组转成一条「检测过程记录重复」问题（含真实页码与原文样本）"""
+    """把数据级重复组转成一条「检测过程记录重复」问题（含真实页码与原文样本）
+
+    证据分级：逐字重复 → 不通过；仅空格/标点差异（弱证据）→ 待确认，
+    避免续表表头/版式抽取伪影被直接判成不符项。
+    """
     real_pages: List[int] = []
     keys: List[str] = []
     counts: List[int] = []
@@ -349,7 +353,7 @@ def _build_dup_issue(chunk: Dict[str, Any], groups: List[Dict[str, Any]]) -> Dic
         f"A：{sample_a}{_sample_page(first, 0)}；B：{sample_b}{_sample_page(first, 1)}"
     )
     if evidence != "verbatim":
-        summary += "；A、B 仅空格/标点差异，数值与文字一致"
+        summary += "；A、B 仅空格/标点差异、数值与文字一致（弱证据，需人工确认是否为跨页续表/版式重复）"
 
     real_page_text: str = _page_text(real_pages)
     return {
@@ -360,7 +364,7 @@ def _build_dup_issue(chunk: Dict[str, Any], groups: List[Dict[str, Any]]) -> Dic
         "type": "其他",
         "page": real_page_text or str(chunk.get("pages", "") or ""),
         "scope": "context",
-        "match": "不通过",
+        "match": "不通过" if evidence == "verbatim" else "待确认",
         "source": "rule",
         "dup_key": keys,
         "dup_evidence": evidence,

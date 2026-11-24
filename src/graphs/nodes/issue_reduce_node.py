@@ -184,7 +184,7 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     口径（与规则侧单一 owner 对齐）：
     1. 带 `dup_key` 的规则条目：按组指纹跨分片去重，组数即「处数」；
     2. 无 `dup_key` 的模型条目：不计处数、一律降级为「待确认（未核实）」；
-    3. 只有拿到 verbatim/data 级证据才判「不通过」，否则「待确认」。
+    3. 只有拿到逐字重复（verbatim）证据才判「不通过」，弱证据与无证据一律「待确认」。
     """
     rule_items: List[Tuple[Dict[str, Any], List[str]]] = []
     model_items: List[Dict[str, Any]] = []
@@ -240,10 +240,13 @@ def _merge_duplication(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             }
         )
 
-    # 证据分级：有 verbatim/data 级证据才判「不通过」，证据缺失一律「待确认」
-    verbatim_evidenced: bool = any(evidence in ("verbatim", "data") for evidence in evidences)
+    # 证据分级：只有逐字重复才判「不通过」；仅空格/标点差异属弱证据，降为「待确认」交人工判定
+    verbatim_evidenced: bool = "verbatim" in evidences
+    data_evidenced: bool = "data" in evidences
     if verbatim_evidenced:
-        evidence_text = "其中含逐字重复" if "verbatim" in evidences else "仅空格/标点存在差异，数值与文字一致"
+        evidence_text = "其中含逐字重复"
+    elif data_evidenced:
+        evidence_text = "仅空格/标点存在差异、数值与文字一致（弱证据，需人工确认是否为跨页续表/版式重复）"
     else:
         evidence_text = "未提供逐条并列证据，需人工核对"
 

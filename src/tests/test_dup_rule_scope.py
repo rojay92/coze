@@ -24,8 +24,9 @@ from graphs.nodes._prescreen_helper import (  # noqa: E402
     page_at_offset,
     rule_signals,
     same_page_repeat_groups,
+    weak_duplicate_groups,
 )
-from graphs.nodes.issue_reduce_node import _is_duplication_item  # noqa: E402
+from graphs.nodes.issue_reduce_node import _is_duplication_item, _merge_duplication  # noqa: E402
 from graphs.nodes._issue_merge_helper import slim_audit_items  # noqa: E402
 from graphs.loop_graph import _build_dup_issue  # noqa: E402
 
@@ -207,3 +208,143 @@ def test_slim_audit_items_keeps_duplicate_summary_stable() -> None:
     )
     assert slimmed[0]["summary"] == summary
     assert set(slimmed[0].keys()) == {"aNo", "field", "type", "match", "summary"}
+
+
+# ---------------- 7. 跨页续表表头不判「记录重复」 ----------------
+
+# BGLQ11260389 实测形态：跨页续表重复的列名行（25 字，正好卡在 min_len 门槛上）
+TABLE_HEADER = "检测项目 单位 技术指标 检测结果 单项评定 备注"
+ROW_P6 = "混凝土抗压强度 MPa ≥30.0 32.5 合格 无异常"
+ROW_P7 = "钢筋保护层厚度 mm ≤25 22 合格 无异常"
+
+
+def test_continued_table_header_not_judged_as_duplicate() -> None:
+    """第 6 页表格在页中开始、第 7 页续表重复表头且数据行不同 → 不得判「记录重复」"""
+    page6 = "\n".join(
+        [
+            "第6页 检测过程记录如下，本节记录混凝土抗压强度检测情况，说明试件制作与养护条件。",
+            "试件按规范要求制作，标准养护至规定龄期后进行抗压试验，加载速率满足规范要求。",
+            "试验设备经检定合格，检定证书在有效期内，试验环境温度与湿度满足规范要求。",
+            "试件尺寸与数量满足规范要求，检测过程由两名持证人员共同完成并签字确认。",
+            TABLE_HEADER,
+            ROW_P6,
+            "本节记录完毕，检测数据经复核无误。",
+            "原始记录与报告数据保持一致。",
+        ]
+    )
+    page7 = "\n".join(
+        [
+            TABLE_HEADER,
+            ROW_P7,
+            "第7页 检测过程记录如下，本节记录钢筋保护层厚度检测情况，说明测区布置与测点数量。",
+            "测区按构件均匀布置，每个测区读取若干测点并取平均值作为该构件代表值。",
+            "检测结果满足设计要求，未发现保护层厚度不足的情况。",
+        ]
+    )
+    text, spans = _build_doc([page6, page7])
+    # 修复前：跨页两次出现 → 成组并判「不通过」
+    assert data_duplicate_groups(text, spans) == []
+    assert [signal for signal in rule_signals(text, spans) if "重复" in signal] == []
+    weak = weak_duplicate_groups(text, spans)
+    assert len(weak) == 1
+    assert weak[0]["weak_reason"] == "header"
+    assert any("续表表头" in hint for hint in hint_signals(text, spans))
+
+
+def test_header_with_duplicated_data_rows_still_detected() -> None:
+    """表头连同数据行整块跨页重复仍属真重复，不能被表头规则放掉"""
+    tail = ["本节记录完毕，检测数据经复核无误。", "原始记录与报告数据保持一致。", "检测过程符合规范要求。"]
+    page_a = "\n".join(
+        [
+            "第1页 检测过程记录如下，说明检测方法与依据。",
+            "试件按规范要求制作与养护，试验过程符合规范要求。",
+            "试验设备经检定合格且在有效期内。",
+            TABLE_HEADER,
+            ROW_P6,
+        ]
+        + tail
+    )
+    page_b = "\n".join(
+        [
+            "第2页 检测过程记录如下，说明续页测量方式。",
+            "测量按规范要求进行，数据记录完整。",
+            "测点布置满足规范要求。",
+            TABLE_HEADER,
+            ROW_P6,
+        ]
+        + tail
+    )
+    text, spans = _build_doc([page_a, page_b])
+    groups = data_duplicate_groups(text, spans)
+    assert len(groups) == 1
+    assert groups[0]["lines"][0] == ROW_P6
+    assert groups[0]["evidence"] == "verbatim"
+    # 表头那一组仍被识别为弱重复（仅提示），不产出结论
+    assert [group["weak_reason"] for group in weak_duplicate_groups(text, spans)] == ["header"]
+
+
+def test_data_level_duplicate_without_data_line_is_weak() -> None:
+    """仅空格/标点差异且组内无数据行 → 版式抽取伪影，只提示不产出结论"""
+    line_a = "本次检测过程按规范要求组织实施，现场检查与室内试验同步开展，未发现异常情况。"
+    line_b = "本次检测过程按规范要求组织实施、 现场检查与室内试验同步开展，未发现异常情况。"
+    text, spans = _build_doc([line_a, line_b])
+    assert data_duplicate_groups(text, spans) == []
+    weak = weak_duplicate_groups(text, spans)
+    assert len(weak) == 1
+    assert weak[0]["weak_reason"] == "no_data"
+    assert any("版式重复" in hint for hint in hint_signals(text, spans))
+
+
+def test_punctuation_difference_with_data_line_still_counted() -> None:
+    """含数据行的空格/标点差异仍成组（保留结论能力），只是证据等级为 data"""
+    line_a = RECORD_A + "，符合设计要求。"
+    line_b = RECORD_A + " 符合设计要求。"
+    text, spans = _build_doc([line_a, line_b])
+    groups = data_duplicate_groups(text, spans)
+    assert len(groups) == 1
+    assert groups[0]["evidence"] == "data"
+    assert weak_duplicate_groups(text, spans) == []
+
+
+# ---------------- 8. 证据分级：弱证据降为「待确认」 ----------------
+
+
+def test_dup_issue_match_graded_by_evidence() -> None:
+    """规则产出层：逐字重复 → 不通过；仅空格/标点差异 → 待确认"""
+    text, spans = _build_doc(["首页：\n" + RECORD_A, "尾页：\n" + RECORD_A])
+    verbatim_issue = _build_dup_issue({"chunk_id": 1, "pages": "1-2"}, data_duplicate_groups(text, spans))
+    assert verbatim_issue["match"] == "不通过"
+    assert verbatim_issue["dup_evidence"] == "verbatim"
+
+    line_a = RECORD_A + "，符合设计要求。"
+    line_b = RECORD_A + " 符合设计要求。"
+    data_text, data_spans = _build_doc([line_a, line_b])
+    data_issue = _build_dup_issue(
+        {"chunk_id": 2, "pages": "1-2"}, data_duplicate_groups(data_text, data_spans)
+    )
+    assert data_issue["match"] == "待确认"
+    assert "跨页续表" in str(data_issue["summary"])
+
+
+def test_merge_duplication_graded_by_evidence() -> None:
+    """合并层：只有 verbatim 证据判「不通过」，data 级弱证据降为「待确认」"""
+    base: Dict[str, Any] = {
+        "field": "检测过程记录重复",
+        "type": "其他",
+        "summary": "本片段检出 2 条文字一致的重复行",
+        "chunk_id": 1,
+        "pages": "6-7",
+        "page": "6-7",
+        "scope": "context",
+        "match": "不通过",
+    }
+    data_item = dict(base, dup_key=["头单位技术指标检测结果单项评定备注"], dup_evidence="data", dup_pages=[6, 7])
+    merged = _merge_duplication([data_item])
+    assert merged[0]["match"] == "待确认"
+    assert "跨页续表" in str(merged[0]["summary"])
+
+    verbatim_item = dict(base, dup_key=["某条记录"], dup_evidence="verbatim", dup_pages=[6, 7])
+    merged_verbatim = _merge_duplication([verbatim_item])
+    assert merged_verbatim[0]["match"] == "不通过"
+    assert "逐字重复" in str(merged_verbatim[0]["summary"])
+
